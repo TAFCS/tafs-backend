@@ -12,7 +12,7 @@ import { FOOTER_AREAS, fitFooterLine } from '../documents/campus-footer';
  * TAFSD-510: admit card (VI–X) and statement of entry (every other class).
  * TAFSD-528: both follow the A Level Sr I statement of entry the school signed off
  * (scripts/exam-docs-sample.cjs, StatementOfEntry): set in Times, school name and
- * document title in Stencil. A statement of entry always has a back page: the
+ * document title in the school font (Template Caps SSi, TAFSD-627). A statement of entry always has a back page: the
  * segment's Notice to Candidates (exam-notices.ts) and then the schedule's results /
  * PTM line. An admit card is one page. Every page ends with "PAGE # 01 OF 02".
  *
@@ -29,14 +29,16 @@ import { FOOTER_AREAS, fitFooterLine } from '../documents/campus-footer';
 Font.registerHyphenationCallback((word) => [word]);
 
 /**
- * Stencil is a commercial font (Microsoft Office / Adobe), so it is not on npm; the
- * school's copy lives in fonts/. Without the file the headings fall back to Times Bold.
+ * TAFSD-627: the school's own font is Template Caps SSi (Southern Software), a
+ * commercial font that is not on npm, so the school's copy lives in fonts/. It sets
+ * the school name and the document title. Without the file the headings fall back
+ * to Times Bold.
  */
-const STENCIL_FILE = ['Stencil.ttf', 'Stencil.otf', 'STENCIL.TTF']
+const SCHOOL_FONT_FILE = ['Template_Caps_SSi.ttf']
     .map((f) => path.join(process.cwd(), 'fonts', f))
     .find((f) => fs.existsSync(f));
-if (STENCIL_FILE) Font.register({ family: 'Stencil', src: STENCIL_FILE });
-export const HEADING_FONT = STENCIL_FILE ? 'Stencil' : 'Times-Bold';
+if (SCHOOL_FONT_FILE) Font.register({ family: 'Template Caps SSi', src: SCHOOL_FONT_FILE });
+export const HEADING_FONT = SCHOOL_FONT_FILE ? 'Template Caps SSi' : 'Times-Bold';
 
 const LOGOS = path.join(process.cwd(), 'logos');
 export const EXAM_LOGO = {

@@ -1,8 +1,10 @@
 # Fonts
 
-`Stencil.ttf` (or `Stencil.otf`) goes here. TAFSD-528 sets the school name and the
-title of admit cards and statements of entry in Stencil; `ExamDocumentPDF.tsx`
-registers the file when it is present and falls back to Times Bold when it is not.
+`Template_Caps_SSi.ttf` is the school's own font (Template Caps SSi, Southern
+Software), supplied by the school on 29 Nov 2026 (TAFSD-627). Statements of entry
+and admit cards set the school name and the document title in it.
+`src/modules/exam-documents/ExamDocumentPDF.tsx` registers the file when it is
+present and falls back to Times Bold when it is not.
 
-Stencil is a commercial font (Microsoft Office / Adobe) and is not on npm, so the
-school's licensed copy is committed here. The Dockerfile's `COPY . .` ships it.
+It is a commercial font and is not on npm, so the school's licensed copy is
+committed here. The Dockerfile's `COPY . .` ships it.
