@@ -64,7 +64,7 @@ tables, and these rules do not apply to the academic ones.
     through 1Bill, banking apps or the CC number.
     It copies the academic FeeChallanPDF layout and colours exactly: no colour,
     box or field the academic challan lacks. It differs only where the rules
-    above say so (title line, Validity instead of Due Date, no late-fee rows,
+    above say so (title line, Validity instead of Due Date and in the Due Date's red, no late-fee rows,
     other open EC vouchers instead of arrears, the EC policies).
 13. **Server-side.** Every rule is enforced in the shared service functions, which
     every path (single, bulk, reissue, pages) goes through; never only in the UI.

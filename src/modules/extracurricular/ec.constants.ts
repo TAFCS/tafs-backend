@@ -51,7 +51,7 @@ export const EC_ALLOW_REISSUE_BEFORE_EXPIRY = false;
 export const EC_DEFAULT_VALIDITY_DAYS = 15;
 
 /** Bump whenever EcChallanPDF.tsx changes, so every cached unpaid render is redrawn. */
-export const EC_PDF_TEMPLATE_VERSION = 2;
+export const EC_PDF_TEMPLATE_VERSION = 3;
 
 /** Search feeders return at most this many rows (webapp Rule 2). */
 export const EC_SEARCH_LIMIT = 20;

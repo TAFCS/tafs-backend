@@ -242,8 +242,8 @@ const ChallanCopy = ({ copyType, data, isLast }: { copyType: string; data: EcVou
                         <Text style={styles.value}>{s.sectionName}</Text>
                     </View>
                     <View style={{ flex: 0.95, alignItems: 'flex-end' }}>
-                        <Text style={[styles.label, { textAlign: 'right', color: '#d97706' }]}>Validity</Text>
-                        <Text style={[styles.value, { textAlign: 'right', color: '#d97706' }]}>{ddmmyyyy(data.expiryDate)}</Text>
+                        <Text style={[styles.label, { textAlign: 'right', color: '#dc2626' }]}>Validity</Text>
+                        <Text style={[styles.value, { textAlign: 'right', color: '#dc2626' }]}>{ddmmyyyy(data.expiryDate)}</Text>
                     </View>
                 </View>
                 <View style={{ marginTop: 2, borderTopWidth: 0.5, borderTopColor: '#efefef', paddingTop: 2 }}>
