@@ -21,8 +21,10 @@ import type { EcVoucherPdfData } from './ec-voucher-pdf.types';
  *     printed as a payment reference (a UBL counter resolves a CC to the
  *     ACADEMIC voucher, so the challan says plainly it can't be paid that way).
  *
- * The geometry, styles, HRow and QrCodeView are copied from FeeChallanPDF.tsx
- * (they are private there); keep the two looking alike when either changes.
+ * The geometry, styles, colours, HRow and QrCodeView are copied from
+ * FeeChallanPDF.tsx (they are private there); keep the two looking alike when
+ * either changes. Nothing here gets a colour or box the academic challan
+ * doesn't have: the only differences are the ones listed above.
  */
 
 const LOGO_PATH = path.join(process.cwd(), 'src', 'assets', 'logo.png');
@@ -71,8 +73,6 @@ const CHALLAN_WIDTH = '85%';
 const COLUMN_WIDTH = '15%';
 const LONG_TABLE_ROWS = 24;
 const isLong = (rows?: unknown[]) => (rows?.length ?? 0) > LONG_TABLE_ROWS;
-
-const EC_ORANGE = '#c2410c';
 
 type HCellSpec = { node: React.ReactNode; align?: 'left' | 'right' | 'center'; color?: string };
 
@@ -125,8 +125,6 @@ const styles = StyleSheet.create({
     schoolInfo: { alignItems: 'center', marginBottom: 3 },
     schoolName: { fontSize: 10, fontWeight: 'bold', color: '#1a1a1a', letterSpacing: 0.2 },
     schoolAddress: { fontSize: 6, color: '#333333', marginTop: 0 },
-    titleBand: { backgroundColor: EC_ORANGE, paddingVertical: 2.5, marginBottom: 4, borderRadius: 2, alignItems: 'center' },
-    titleBandText: { color: '#ffffff', fontSize: 7, fontWeight: 'bold', letterSpacing: 1, fontFamily: 'Helvetica-Bold' },
     studentSection: { flexDirection: 'column', backgroundColor: '#f9f9f9', padding: 4, borderRadius: 4, marginBottom: 4, borderWidth: 0.5, borderColor: '#555555', gap: 2 },
     studentCol: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' },
     label: { fontSize: 5, textTransform: 'uppercase', color: '#333333', fontWeight: 'bold' },
@@ -149,11 +147,9 @@ const styles = StyleSheet.create({
     bankNoteContainer: { backgroundColor: '#f8fafc', padding: 4, marginBottom: 4, borderWidth: 0.5, borderColor: '#cbd5e1', borderRadius: 2 },
     bankNoteLabel: { fontSize: 5.5, fontWeight: 'bold', color: '#1a1a1a', marginBottom: 1 },
     bankNoteText: { fontSize: 5.5, color: '#1a1a1a', fontWeight: 'bold' },
-    payNotice: { borderWidth: 0.5, borderColor: EC_ORANGE, backgroundColor: '#fff7ed', padding: 3, marginTop: 4, borderRadius: 2 },
-    payNoticeText: { fontSize: 5, color: '#7c2d12', fontWeight: 'bold', textAlign: 'center' },
     footer: { marginTop: 8, flexDirection: 'column' },
     historySection: { marginBottom: 8 },
-    historyTitle: { fontSize: 6, fontWeight: 'bold', color: '#1e293b', backgroundColor: '#f1f5f9', padding: '2px 4px', marginBottom: 3, textTransform: 'uppercase', borderLeftWidth: 2, borderLeftColor: EC_ORANGE, borderLeftStyle: 'solid' },
+    historyTitle: { fontSize: 6, fontWeight: 'bold', color: '#1e293b', backgroundColor: '#f1f5f9', padding: '2px 4px', marginBottom: 3, textTransform: 'uppercase', borderLeftWidth: 2, borderLeftColor: '#334155', borderLeftStyle: 'solid' },
     historyTable: { width: '100%', borderWidth: 0.5, borderColor: '#475569' },
 });
 
@@ -193,11 +189,8 @@ const ChallanCopy = ({ copyType, data, isLast }: { copyType: string; data: EcVou
                     <Text style={styles.academicSession}>{formatAcademicSessionLabel(data.academicYear)}</Text>
                     <Text style={styles.schoolAddress}>{(data.bank.name || '').toUpperCase()}</Text>
                     <Text style={styles.schoolAddress}>COLLECTION A/C {data.bank.account}</Text>
+                    <Text style={[styles.schoolAddress, { fontWeight: 'bold', color: '#1a1a1a' }]}>EXTRACURRICULAR FEE VOUCHER</Text>
                 </View>
-            </View>
-
-            <View style={styles.titleBand}>
-                <Text style={styles.titleBandText}>EXTRACURRICULAR FEE VOUCHER</Text>
             </View>
 
             <View style={styles.studentSection}>
@@ -232,10 +225,8 @@ const ChallanCopy = ({ copyType, data, isLast }: { copyType: string; data: EcVou
                         <Text style={styles.label}>GR#</Text>
                         <Text style={styles.value}>{s.grNumber}</Text>
                     </View>
-                    <View style={{ flex: 0.95, alignItems: 'flex-end' }}>
-                        <Text style={[styles.label, { textAlign: 'right', color: '#dc2626' }]}>Valid Till</Text>
-                        <Text style={[styles.value, { textAlign: 'right', color: '#dc2626' }]}>{ddmmyyyy(data.expiryDate)}</Text>
-                    </View>
+                    {/* The academic Due Date sits here; EC has none (no due date, no late fee). */}
+                    <View style={{ flex: 0.95, alignItems: 'flex-end' }} />
                 </View>
                 <View style={styles.studentCol}>
                     <View style={{ flex: 1.85, paddingRight: 2 }}>
@@ -251,8 +242,8 @@ const ChallanCopy = ({ copyType, data, isLast }: { copyType: string; data: EcVou
                         <Text style={styles.value}>{s.sectionName}</Text>
                     </View>
                     <View style={{ flex: 0.95, alignItems: 'flex-end' }}>
-                        <Text style={[styles.label, { textAlign: 'right' }]}>Late Fee</Text>
-                        <Text style={[styles.value, { textAlign: 'right' }]}>NONE</Text>
+                        <Text style={[styles.label, { textAlign: 'right', color: '#d97706' }]}>Validity</Text>
+                        <Text style={[styles.value, { textAlign: 'right', color: '#d97706' }]}>{ddmmyyyy(data.expiryDate)}</Text>
                     </View>
                 </View>
                 <View style={{ marginTop: 2, borderTopWidth: 0.5, borderTopColor: '#efefef', paddingTop: 2 }}>
@@ -287,32 +278,26 @@ const ChallanCopy = ({ copyType, data, isLast }: { copyType: string; data: EcVou
                             <Text style={[styles.colAmount, { color: '#16a34a' }]}>-{rs(data.amountPaid)}</Text>
                         </View>
                         <View style={[styles.totalRow, { marginTop: 0, borderBottomWidth: 0.5, borderBottomColor: '#333333', paddingBottom: 2 }]}>
-                            <Text style={[styles.colDesc, { fontWeight: 'bold', color: EC_ORANGE }]}>BALANCE PAYABLE</Text>
-                            <Text style={[styles.colAmount, { fontWeight: 'bold', fontSize: 9, color: EC_ORANGE }]}>{rs(data.balance)}</Text>
+                            <Text style={[styles.colDesc, { fontWeight: 'bold' }]}>BALANCE PAYABLE BY VALIDITY DATE</Text>
+                            <Text style={[styles.colAmount, { fontWeight: 'bold', fontSize: 9 }]}>{rs(data.balance)}</Text>
                         </View>
                     </>
                 ) : (
                     <View style={[styles.totalRow, { borderBottomWidth: 0.5, borderBottomColor: '#333333', paddingBottom: 2, marginTop: 4 }]}>
-                        <Text style={[styles.colDesc, { fontWeight: 'bold', color: EC_ORANGE }]}>TOTAL PAYABLE</Text>
-                        <Text style={[styles.colAmount, { fontWeight: 'bold', fontSize: 9, color: EC_ORANGE }]}>{rs(data.totalAmount)}</Text>
+                        <Text style={[styles.colDesc, { fontWeight: 'bold' }]}>PAYABLE BY VALIDITY DATE</Text>
+                        <Text style={[styles.colAmount, { fontWeight: 'bold', fontSize: 9 }]}>{rs(data.totalAmount)}</Text>
                     </View>
                 )}
-                <View style={styles.payNotice}>
-                    <Text style={styles.payNoticeText}>PAYABLE UP TO {ddmmyyyy(data.expiryDate)} ONLY · NO LATE FEE · NOT ADDED TO THE TUITION FEE VOUCHER</Text>
-                </View>
             </View>
 
             <View style={styles.footerContainer}>
                 <View style={styles.bankNoteContainer}>
                     <Text style={styles.bankNoteLabel}>NOTE FOR BANK:</Text>
-                    <Text style={styles.bankNoteText}>
-                        THESE FUNDS ARE INTENDED FOR THE AMERICAN FOUNDATION SCHOOL&apos;S ACCOUNT {data.bank.iban || data.bank.account}
-                        {data.bank.title ? ` (${data.bank.title.toUpperCase()})` : ''}. ACCEPT AT THE COUNTER AGAINST THIS VOUCHER ONLY.
-                    </Text>
+                    <Text style={styles.bankNoteText}>THESE FUNDS ARE INTENDED FOR THE AMERICAN FOUNDATION SCHOOL&apos;S ACCOUNT {data.bank.iban || data.bank.account} HELD WITH GULISTAN-E-JAUHAR.</Text>
                 </View>
 
                 <View style={styles.footer}>
-                    <Text style={{ fontSize: 5, fontWeight: 'bold', marginBottom: 2 }}>IMPORTANT:</Text>
+                    <Text style={{ fontSize: 5, fontWeight: 'bold', marginBottom: 2 }}>IMPORTANT POLICIES:</Text>
                     <Text style={styles.instructions}>1. THIS IS AN EXTRACURRICULAR FEE VOUCHER, SEPARATE FROM THE TUITION FEE VOUCHER. PAY IT ON ITS OWN.</Text>
                     <Text style={styles.instructions}>2. NO LATE FEE APPLIES. THIS VOUCHER CAN BE PAID ONLY UP TO THE VALID-TILL DATE; AFTER THAT IT IS VOID AND THE ACCOUNTS OFFICE CAN REISSUE IT.</Text>
                     <Text style={styles.instructions}>3. AMOUNTS ON THIS VOUCHER ARE NEVER ADDED TO THE TUITION FEE VOUCHER OR CARRIED FORWARD AS ARREARS.</Text>
@@ -332,7 +317,7 @@ const ChallanCopy = ({ copyType, data, isLast }: { copyType: string; data: EcVou
 
                     <View style={{ flexDirection: 'row', alignItems: 'flex-end', marginTop: 1, borderTopWidth: 0.5, borderTopColor: '#efefef', paddingTop: 0.5 }}>
                         <Text style={[styles.generatedBy, { flex: 1 }]}>
-                            GENERATED BY {data.generatedByName.toUpperCase()} · {formatPktTimestamp(data.generatedAt)}
+                            GENERATED BY {data.generatedByName} · {formatPktTimestamp(data.generatedAt)}
                         </Text>
                     </View>
                 </View>
@@ -378,7 +363,7 @@ export const EcChallanPDF = ({ data }: { data: EcVoucherPdfData }) => (
                                                     ]}
                                                 />
                                             ))}
-                                            <HRow cols={[2.7, 0.9]} variant="total" cells={[{ node: 'NOT INCLUDED ABOVE' }, { node: rs(rows.reduce((n, v) => n + v.balance, 0)), align: 'right' }]} />
+                                            <HRow cols={[2.7, 0.9]} variant="total" cells={[{ node: 'TOTAL OUTSTANDING' }, { node: rs(rows.reduce((n, v) => n + v.balance, 0)), align: 'right' }]} />
                                         </>
                                     ) : (
                                         <HRow cols={[1]} last cells={[{ node: 'None', align: 'center' }]} />
@@ -389,24 +374,26 @@ export const EcChallanPDF = ({ data }: { data: EcVoucherPdfData }) => (
                     </View>
                 </View>
 
-                {/* PAYMENT HISTORY (LAST 3 EC PAYMENTS) */}
+                {/* PAYMENT HISTORY (LAST 3 PAYMENTS), laid out as the academic one */}
                 <View style={styles.historySection} wrap={isLong(data.payments)}>
-                    <Text style={styles.historyTitle}>{'PAYMENT HISTORY\n(LAST 3 EXTRACURRICULAR PAYMENTS)'}</Text>
+                    <Text style={styles.historyTitle}>
+                        {data.payments.length === 0 ? 'PAYMENT HISTORY' : `PAYMENT HISTORY\n(LAST ${data.payments.length} PAYMENT${data.payments.length === 1 ? '' : 'S'})`}
+                    </Text>
                     <View style={styles.historyTable}>
                         {(() => {
-                            const COLS = [0.95, 1.6, 0.8, 0.8];
+                            const COLS = [0.95, 1.9, 0.8, 0.75];
                             const rows = data.payments;
                             return (
                                 <>
                                     <View fixed={isLong(rows)}>
-                                        <HRow cols={COLS} variant="header" cells={[{ node: 'DATE' }, { node: 'VOUCHER #' }, { node: 'METHOD' }, { node: 'AMOUNT', align: 'right' }]} />
+                                        <HRow cols={COLS} variant="header" cells={[{ node: 'DATE' }, { node: 'HEAD' }, { node: 'METHOD' }, { node: 'AMOUNT', align: 'right' }]} />
                                     </View>
                                     {rows.length > 0 ? (
                                         <>
                                             {rows.map((p, idx) => (
-                                                <HRow key={idx} cols={COLS} cells={[{ node: ddmmyyyy(p.date) }, { node: p.voucherNumber }, { node: methodLabel(p.method) }, { node: rs(p.amount), align: 'right' }]} />
+                                                <HRow key={idx} cols={COLS} cells={[{ node: ddmmyyyy(p.date) }, { node: p.head }, { node: methodLabel(p.method) }, { node: rs(p.amount), align: 'right' }]} />
                                             ))}
-                                            <HRow cols={[3.35, 0.8]} variant="total" cells={[{ node: 'TOTAL SHOWN' }, { node: rs(rows.reduce((n, p) => n + p.amount, 0)), align: 'right' }]} />
+                                            <HRow cols={[3.65, 0.75]} variant="total" cells={[{ node: 'TOTAL DEPOSITED' }, { node: rs(rows.reduce((n, p) => n + p.amount, 0)), align: 'right' }]} />
                                         </>
                                     ) : (
                                         <HRow cols={COLS} last cells={[{ node: '-' }, { node: '-' }, { node: '-' }, { node: '-', align: 'right' }]} />
@@ -422,15 +409,15 @@ export const EcChallanPDF = ({ data }: { data: EcVoucherPdfData }) => (
                     <Text style={styles.historyTitle}>SIBLINGS</Text>
                     <View style={styles.historyTable}>
                         {(() => {
-                            const COLS = [0.85, 1.05, 0.9, 2.0];
+                            const COLS = [0.85, 1.05, 0.9, 2.0, 1.2];
                             return (
                                 <>
                                     <View fixed={isLong(data.siblings)}>
-                                        <HRow cols={COLS} variant="header" cells={[{ node: 'CC' }, { node: 'GR' }, { node: 'LVL' }, { node: 'NAME' }]} />
+                                        <HRow cols={COLS} variant="header" cells={[{ node: 'CC' }, { node: 'GR' }, { node: 'LVL' }, { node: 'NAME' }, { node: 'STATUS' }]} />
                                     </View>
                                     {data.siblings.length > 0 ? (
                                         data.siblings.map((s, idx) => (
-                                            <HRow key={idx} cols={COLS} last={idx === data.siblings.length - 1} cells={[{ node: s.cc }, { node: s.grNumber }, { node: s.className }, { node: s.fullName }]} />
+                                            <HRow key={idx} cols={COLS} last={idx === data.siblings.length - 1} cells={[{ node: s.cc }, { node: s.grNumber }, { node: s.className }, { node: s.fullName }, { node: 'ACTIVE' }]} />
                                         ))
                                     ) : (
                                         <HRow cols={[1]} last cells={[{ node: 'No siblings', align: 'center' }]} />

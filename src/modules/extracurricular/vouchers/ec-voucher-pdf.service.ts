@@ -114,7 +114,12 @@ export class EcVoucherPdfService {
             }),
             this.prisma.ec_deposits.findMany({
                 where: { student_id: v.student_id },
-                select: { deposit_date: true, amount: true, payment_method: true, ec_vouchers: { select: { voucher_number: true } } },
+                select: {
+                    deposit_date: true,
+                    amount: true,
+                    payment_method: true,
+                    ec_deposit_allocations: { select: { ec_voucher_lines: { select: { description: true, sort_order: true } } } },
+                },
                 orderBy: [{ deposit_date: 'desc' }, { id: 'desc' }],
                 take: 3,
             }),
@@ -164,9 +169,12 @@ export class EcVoucherPdfService {
                 lapsed: dateKey(o.expiry_date) < today,
                 balance: Math.max(Number(o.total_amount) - Number(o.amount_paid) - Number(o.amount_waived), 0),
             })),
-            payments: payments.map((p) => ({
+            // As the academic challan: the last 3 deposits in date order, each with the heads it paid.
+            payments: [...payments].reverse().map((p) => ({
                 date: dateKey(p.deposit_date),
-                voucherNumber: p.ec_vouchers.voucher_number ?? '-',
+                head:
+                    [...new Set([...p.ec_deposit_allocations].sort((a, b) => a.ec_voucher_lines.sort_order - b.ec_voucher_lines.sort_order).map((a) => a.ec_voucher_lines.description))].join(', ') ||
+                    '-',
                 method: p.payment_method,
                 amount: Number(p.amount),
             })),

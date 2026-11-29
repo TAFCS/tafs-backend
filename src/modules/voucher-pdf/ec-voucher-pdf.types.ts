@@ -33,8 +33,8 @@ export interface EcVoucherPdfData {
     stamp: 'PAID' | 'WAIVED' | 'EXPIRED' | null;
     /** The student's other open EC vouchers: listed beside this one, never added to it. */
     otherOpenVouchers: { voucherNumber: string; validTill: string; lapsed: boolean; balance: number }[];
-    /** The student's last EC payments, newest first. */
-    payments: { date: string; voucherNumber: string; method: string; amount: number }[];
+    /** The student's last 3 EC payments, oldest first (as the academic challan), with the heads each paid. */
+    payments: { date: string; head: string; method: string; amount: number }[];
     siblings: { cc: number; fullName: string; grNumber: string; className: string; sectionName: string }[];
     generatedByName: string;
     /** ISO timestamp the voucher was issued; printed, never "now". */
