@@ -9,6 +9,8 @@ import { StudentAllocationService } from '../student-allocation/student-allocati
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { ProgressionHistoryService } from '../students/progression-history.service';
 import { cleanFooterLines } from '../documents/campus-footer';
+import { StorageService } from '../../common/storage/storage.service';
+import { READ_ONLY_SLC_KEYS, type RenderLeavingCertificateDto } from './dto/render-leaving-certificate.dto';
 import {
   computeNextGrNumber,
   checkIsALevel,
@@ -36,6 +38,7 @@ export class EnrollmentService {
     private readonly auditLogs: AuditLogsService,
     private readonly progressionHistory: ProgressionHistoryService,
     private readonly scope: ScopeService,
+    private readonly storage: StorageService,
   ) { }
 
   /**
@@ -1197,44 +1200,43 @@ export class EnrollmentService {
    * The school supplied finished artwork that the certificate must come out as,
    * so the fill happens here where pdf-lib and the blanks both live. The caller
    * passes the values it is actually showing on screen — the operator may have
-   * edited any of them — rather than a CC we re-read, so what prints is what was
-   * on the form. The blank itself is NOT taken from the body: it follows the
-   * student record.
+   * corrected them — so what prints is what was on the form.
+   *
+   * TAFSD-571: only the fields in RenderLeavingCertificateDto override (unknown
+   * keys are a 400 at the pipe). The blank, heading, footer and photo follow the
+   * student record, never the body: the read-only keys the form echoes back are
+   * dropped here.
    */
   async renderLeavingCertificate(
     cc: number,
-    overrides: Partial<SlcCertificateData> = {},
+    body: RenderLeavingCertificateDto = {},
     user?: IJwtStaffPayload,
   ): Promise<{ pdf: Uint8Array; prefix: string }> {
     const base = await this.getLeavingCertificateData(cc, 'STAFF', user);
     const template = SLC_TEMPLATES[base.slc_template as SlcTemplateId];
-    const merged = { ...base, ...overrides } as SlcCertificateData & {
-      photograph_url?: string | null;
-    };
-    // The photograph is fetched here rather than posted up as base64: a student
-    // portrait is comfortably past express's 100kb default body limit, and the
-    // caller would have to be handed a raised limit on this route to send one.
-    // The CDN URL is already on the record, so the bytes are collected here and
-    // the request body stays as small as the text fields it carries.
-    if (!merged.photograph_base64 && merged.photograph_url) {
-      merged.photograph_base64 = await this.fetchPhotographBase64(merged.photograph_url);
-    }
+    const readOnly = new Set<string>(READ_ONLY_SLC_KEYS);
+    const overrides = Object.fromEntries(
+      Object.entries(body ?? {}).filter(([key, value]) => value !== undefined && !readOnly.has(key)),
+    ) as Partial<SlcCertificateData>;
+    const merged: SlcCertificateData = { ...base, ...overrides };
+    merged.photograph_base64 = await this.storedPhotographBase64(base.photograph_url);
     // TAFSD-603: the footer follows the student's campus, as the blank does, never the request body.
     return { pdf: await fillLeavingCertificate(merged, template, base.campus_footer), prefix: template.prefix };
   }
 
   /**
-   * Reads a student photo off the assets CDN for embedding. Never throws — a
-   * certificate without the picture is still a valid certificate, whereas a
-   * failed download that takes the whole request with it is not.
+   * The student's stored photo as a data URL, read straight from our storage
+   * bucket by key. TAFSD-571: never an HTTP fetch of the URL — a photo URL that
+   * doesn't point into our bucket (it can be set by hand on the student record)
+   * is simply left off. Never throws: a certificate without the picture is still
+   * a valid certificate, whereas a failed read that takes the request with it is not.
    */
-  private async fetchPhotographBase64(url: string): Promise<string | null> {
+  private async storedPhotographBase64(url: string | null): Promise<string | null> {
+    const key = this.storage?.ownKeyFromUrl(url);
+    if (!key) return null;
     try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
-      if (!response.ok) return null;
-      const buffer = Buffer.from(await response.arrayBuffer());
-      const contentType = response.headers.get('content-type') ?? '';
-      const isPng = contentType.includes('png') || url.toLowerCase().endsWith('.png');
+      const { buffer, mime } = await this.storage.getFile(key);
+      const isPng = mime.includes('png') || key.toLowerCase().endsWith('.png');
       return `data:image/${isPng ? 'png' : 'jpeg'};base64,${buffer.toString('base64')}`;
     } catch {
       return null;
