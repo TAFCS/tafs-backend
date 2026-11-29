@@ -4,7 +4,8 @@
  * readmit), permanent deletion, and promotion (single, bulk, graduate/leave in
  * bulk) with GR suggestions.
  */
-import { CAMPUS_A, CAMPUS_B, CLASS_AUG, SECTION, STUDENT, YEAR } from '../helpers/fixtures';
+import { Prisma } from '@prisma/client';
+import { CAMPUS_A, CAMPUS_B, CLASS_AUG, FEE, SECTION, STUDENT, YEAR, issueVoucher } from '../helpers/fixtures';
 import { CLASS_VII, FAMILY, HOUSE, waitForAudit } from './directory-fixtures';
 import { directorySuite } from './suite';
 
@@ -130,6 +131,76 @@ describe('permanent deletion (DELETE /staff-editing/students/:id/hard-delete)', 
         expect(res.status).toBe(400);
         expect(res.body.message).toMatch(/family credit entries/);
         expect(await ctx.prisma.students.findUnique({ where: { cc: STUDENT.A1 } })).not.toBeNull();
+    });
+
+    // TAFSD-574: money collected is never deleted with a student, not even by a super admin.
+    const tuitionHead = () =>
+        ctx.prisma.student_fees.create({
+            data: {
+                student_id: STUDENT.A1, fee_type_id: FEE.MTF, academic_year: YEAR, target_month: 8, month: 8,
+                fee_date: new Date('2026-08-01'), amount_before_discount: new Prisma.Decimal(5000), amount: new Prisma.Decimal(5000), term_start_month: 8,
+            },
+        });
+    const hardDelete = () => ctx.as.admin.delete(`/staff-editing/students/${STUDENT.A1}/hard-delete`).send({ reason: 'Duplicate registration' });
+
+    it('refuses while the student has a fee deposit, and deletes nothing', async () => {
+        const fee = await tuitionHead();
+        const voucherId = await issueVoucher(ctx.prisma, STUDENT.A1, [fee.id]);
+        const deposit = await ctx.prisma.deposits.create({ data: { student_id: STUDENT.A1, total_amount: 5000 } });
+        await ctx.prisma.deposit_allocations.create({ data: { deposit_id: deposit.id, voucher_id: voucherId, student_fee_id: fee.id, amount: 5000, type: 'FEE_HEAD' } });
+        await ctx.prisma.vouchers.update({ where: { id: voucherId }, data: { status: 'PAID' } });
+
+        const res = await hardDelete();
+        expect(res.status).toBe(400);
+        expect(res.body.message).toMatch(/payments on record \(1 fee deposit\).*Mark them LEFT instead/);
+
+        expect(await ctx.prisma.students.findUnique({ where: { cc: STUDENT.A1 } })).not.toBeNull();
+        expect(await ctx.prisma.deposits.count({ where: { student_id: STUDENT.A1 } })).toBe(1);
+        expect(await ctx.prisma.deposit_allocations.count()).toBe(1);
+        expect(await ctx.prisma.vouchers.count({ where: { student_id: STUDENT.A1 } })).toBe(1);
+        expect(await ctx.prisma.student_fees.count({ where: { student_id: STUDENT.A1 } })).toBe(1);
+        expect(await ctx.prisma.audit_logs.count({ where: { entity_type: 'STUDENT', action: 'DELETED' } })).toBe(0);
+    });
+
+    it('refuses while a cheque is held, or a UBL payment exists, for the student', async () => {
+        const cheque = await ctx.prisma.postdated_cheques.create({
+            data: { student_id: STUDENT.A1, cheque_number: '000123', amount: 5000, cheque_date: new Date('2026-12-01'), received_date: new Date('2026-11-20') },
+        });
+        let res = await hardDelete();
+        expect(res.status).toBe(400);
+        expect(res.body.message).toMatch(/1 cheque held or cashed/);
+
+        // A bounced cheque is no money held.
+        await ctx.prisma.postdated_cheques.update({ where: { id: cheque.id }, data: { status: 'BOUNCED' } });
+        const ubl = await ctx.prisma.ubl_transactions.create({
+            data: {
+                transaction_id: 'TAFSD-574-TEST', student_id: STUDENT.A1, channel: 'BRANCH', payment_method: 'CASH',
+                amount_received: 5000, amount_booked: 5000, transaction_at: new Date('2026-11-20T05:00:00Z'),
+            },
+        });
+        try {
+            res = await hardDelete();
+            expect(res.status).toBe(400);
+            expect(res.body.message).toMatch(/\(1 UBL payment\)/);
+            expect(await ctx.prisma.students.findUnique({ where: { cc: STUDENT.A1 } })).not.toBeNull();
+        } finally {
+            // ubl_transactions has no FK to students, so the suite's TRUNCATE doesn't reach it.
+            await ctx.prisma.ubl_transactions.delete({ where: { id: ubl.id } });
+        }
+    });
+
+    it('deletes a student whose only billing is an unpaid voucher, with its fee heads', async () => {
+        const fee = await tuitionHead();
+        await issueVoucher(ctx.prisma, STUDENT.A1, [fee.id]);
+
+        const res = await hardDelete();
+        expect(res.status).toBe(200);
+        expect(await ctx.prisma.students.findUnique({ where: { cc: STUDENT.A1 } })).toBeNull();
+        expect(await ctx.prisma.vouchers.count()).toBe(0);
+        expect(await ctx.prisma.voucher_heads.count()).toBe(0);
+        expect(await ctx.prisma.student_fees.count({ where: { student_id: STUDENT.A1 } })).toBe(0);
+        const [audit] = await ctx.prisma.audit_logs.findMany({ where: { entity_type: 'STUDENT', action: 'DELETED' } });
+        expect(audit.note).toMatch(/including unpaid vouchers/);
     });
 });
 
