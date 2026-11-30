@@ -1,6 +1,7 @@
 import React from 'react';
 import { Page, Text, View, Document, StyleSheet, Image, Font, Svg, Rect } from '@react-pdf/renderer';
 import QRCode from 'qrcode';
+import { schoolNameFont } from '../documents/school-font';
 import path from 'path';
 import fs from 'fs';
 import { formatAcademicSessionLabel } from '../../common/utils/academic-labels';
@@ -147,6 +148,8 @@ const styles = StyleSheet.create({
         fontWeight: 'bold',
         color: '#1a1a1a',
         letterSpacing: 0.2,
+        // TAFSD-623: the school name prints in the school font.
+        ...schoolNameFont('Helvetica-Bold'),
     },
     schoolAddress: {
         fontSize: 6,

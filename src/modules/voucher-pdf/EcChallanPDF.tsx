@@ -1,6 +1,7 @@
 import React from 'react';
 import { Page, Text, View, Document, StyleSheet, Image, Svg, Rect } from '@react-pdf/renderer';
 import QRCode from 'qrcode';
+import { schoolNameFont } from '../documents/school-font';
 import path from 'path';
 import fs from 'fs';
 import { formatAcademicSessionLabel } from '../../common/utils/academic-labels';
@@ -123,7 +124,8 @@ const styles = StyleSheet.create({
     header: { flexDirection: 'column', marginBottom: 3, alignItems: 'center', textAlign: 'center' },
     logo: { width: 36, height: 36, marginBottom: 2 },
     schoolInfo: { alignItems: 'center', marginBottom: 3 },
-    schoolName: { fontSize: 10, fontWeight: 'bold', color: '#1a1a1a', letterSpacing: 0.2 },
+    // TAFSD-623: the school name prints in the school font.
+    schoolName: { fontSize: 10, fontWeight: 'bold', color: '#1a1a1a', letterSpacing: 0.2, ...schoolNameFont('Helvetica-Bold') },
     schoolAddress: { fontSize: 6, color: '#333333', marginTop: 0 },
     studentSection: { flexDirection: 'column', backgroundColor: '#f9f9f9', padding: 4, borderRadius: 4, marginBottom: 4, borderWidth: 0.5, borderColor: '#555555', gap: 2 },
     studentCol: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' },

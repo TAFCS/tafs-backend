@@ -1,6 +1,7 @@
 import React from 'react';
 import { Page, Text, View, Document, StyleSheet, Image } from '@react-pdf/renderer';
 import * as path from 'path';
+import { schoolNameFont } from '../documents/school-font';
 
 const LOGO_PATH = path.join(process.cwd(), 'src', 'assets', 'logo.png');
 
@@ -12,7 +13,8 @@ const styles = StyleSheet.create({
     logo: { width: 58, height: 58, flexShrink: 0 },
     titleContainer: { alignItems: 'center', flex: 1, marginHorizontal: 6 },
     title: { fontSize: 20, fontFamily: 'Helvetica-Bold', color: '#0047AB', textTransform: 'uppercase', letterSpacing: 1.5 },
-    schoolName: { fontSize: 8, fontFamily: 'Helvetica-Bold', color: '#8B0000', textTransform: 'uppercase', textAlign: 'center', marginTop: 3, letterSpacing: 0.5 },
+    // TAFSD-623: the school name prints in the school font.
+    schoolName: { fontSize: 8, ...schoolNameFont('Helvetica-Bold'), color: '#8B0000', textTransform: 'uppercase', textAlign: 'center', marginTop: 3, letterSpacing: 0.5 },
     campusRow: { flexDirection: 'row', alignItems: 'center', marginTop: 4 },
     campusLabel: { fontSize: 8, fontFamily: 'Helvetica-Bold', textTransform: 'uppercase' },
     campusValue: { fontSize: 8, fontFamily: 'Helvetica-Bold', borderBottomWidth: 1, borderBottomColor: '#000', paddingLeft: 4, minWidth: 60, minHeight: 10 },
