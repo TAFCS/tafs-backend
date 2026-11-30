@@ -547,14 +547,19 @@ export class VouchersController {
         @CurrentUser() user: IJwtStaffPayload,
     ) {
         const changedBy = req.user?.username || req.user?.id || 'system';
-        const voucher = await this.vouchersService.clearDeposit(id, dto.depositId, changedBy, user);
+        const { voucher, outcome } = await this.vouchersService.clearDepositWithOutcome(id, dto.depositId, changedBy, user);
+        // TAFSD-618: say what really happened. Payment History shows this text.
+        const message = {
+            SPLIT_UNDONE: `Deposit reversed. The split was undone: the original voucher is unpaid again and both split vouchers were deleted.`,
+            VOUCHER_DELETED: `Deposit reversed. Voucher #${id} was deleted and its fee heads are back to Not Issued. Issue a new voucher for them.`,
+            RECALCULATED: `Deposit reversed. Voucher #${id} was recalculated from the payments that remain.`,
+        }[outcome];
         return {
             success: true,
-            message: voucher === null
-                ? 'Deposit cleared and PAID voucher deleted — fee heads reset to Not Issued.'
-                : 'Deposit cleared successfully and allocations reversed',
+            message,
             data: voucher,
             deleted: voucher === null,
+            outcome,
         };
     }
 

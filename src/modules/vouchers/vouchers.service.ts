@@ -3252,8 +3252,9 @@ export class VouchersService {
                 `Voucher #${voucherId} has been voided and superseded by a newer voucher. Record the deposit against the newer voucher instead.`,
             );
         }
-        // EXPIRED vouchers are allowed to receive deposits (fill at own risk) —
-        // the frontend surfaces a warning but does not block the operation.
+        // EXPIRED vouchers can take a deposit at the counter (TAFSD-618, the
+        // status table in the root CLAUDE.md). The deposit page warns first; only
+        // the bank (UBL, code 04) refuses them. Do not add EXPIRED to this guard.
 
         if (voucher.status === 'PAID') {
             throw new BadRequestException(
@@ -4327,6 +4328,24 @@ export class VouchersService {
     }
 
     async clearDeposit(voucherId: number, depositId: number, changedBy: string = 'system', user?: IJwtStaffPayload) {
+        return (await this.clearDepositWithOutcome(voucherId, depositId, changedBy, user)).voucher;
+    }
+
+    /**
+     * clearDeposit(), plus which of its three things happened (TAFSD-618), so
+     * the reversal message says what really became of the voucher:
+     *  - SPLIT_UNDONE: a clean split was reversed. The original voucher is live
+     *    again with its heads ISSUED and unpaid; both split vouchers are deleted.
+     *  - VOUCHER_DELETED: a PAID split voucher (legacy, or one the clean undo
+     *    could not handle) was deleted and its heads reset to NOT_ISSUED.
+     *  - RECALCULATED: the voucher stays, recomputed from the payments left.
+     */
+    async clearDepositWithOutcome(
+        voucherId: number,
+        depositId: number,
+        changedBy: string = 'system',
+        user?: IJwtStaffPayload,
+    ): Promise<{ voucher: any; outcome: 'SPLIT_UNDONE' | 'VOUCHER_DELETED' | 'RECALCULATED' }> {
         // Fetch with full include so the PAID path can run the deletion logic.
         const voucher = await this.prisma.vouchers.findUnique({
             where: { id: voucherId },
@@ -4618,9 +4637,10 @@ export class VouchersService {
         // The PAID + split delete path and the full split-undo both remove this voucher —
         // nothing to fetch back in either case. A split voucher that another deposit still
         // funds took the recompute branch and still exists, so it is fetched back.
-        if (fullUndoHandled || voucherDestroyed) return null;
+        if (fullUndoHandled) return { voucher: null, outcome: 'SPLIT_UNDONE' };
+        if (voucherDestroyed) return { voucher: null, outcome: 'VOUCHER_DELETED' };
 
-        return this.findOne(voucherId);
+        return { voucher: await this.findOne(voucherId), outcome: 'RECALCULATED' };
     }
 
     /**
