@@ -26,6 +26,31 @@ import {
   type SlcTemplateId,
 } from './slc-template';
 
+/**
+ * TAFSD-596: the student's most recent attended day on or before `asOf`
+ * (PRESENT or LATE in attendance_student_daily, any source), or null.
+ */
+export async function lastAttendedDay(
+  prisma: Pick<PrismaService, 'attendance_student_daily'>,
+  cc: number,
+  asOf: Date,
+): Promise<{ date: Date; source: string } | null> {
+  return prisma.attendance_student_daily.findFirst({
+    where: { student_cc: cc, status: { in: ['PRESENT', 'LATE'] }, date: { lte: asOf } },
+    orderBy: { date: 'desc' },
+    select: { date: true, source: true },
+  });
+}
+
+/** Month/day/year of a Postgres DATE (stored as UTC midnight), read in UTC so no timezone moves the day. */
+export function dateOnlyParts(d: Date, monthNames: readonly string[]) {
+  return {
+    month: monthNames[d.getUTCMonth()],
+    day: String(d.getUTCDate()).padStart(2, '0'),
+    year: String(d.getUTCFullYear()),
+  };
+}
+
 @Injectable()
 export class EnrollmentService {
   private static readonly SLC_LAST_KEY = 'slc_last_number';
@@ -1075,6 +1100,11 @@ export class EnrollmentService {
     const now = new Date();
     const dayNames = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
 
+    // TAFSD-596: the last date of attendance is the student's most recent day
+    // marked PRESENT or LATE, by a biometric punch or by hand. Only with no such
+    // day at all does it fall back to today; the form says which it is.
+    const lastAttendance = await lastAttendedDay(this.prisma, cc, now);
+
     const admission = student.student_admissions?.[0];
     const prevSchool = student.student_previous_schools?.[0];
 
@@ -1169,7 +1199,11 @@ export class EnrollmentService {
       present_level: (student.classes?.description || student.classes?.class_code || '—').toUpperCase(),
       section: (student.sections?.description || '—').toUpperCase(),
       scholastic_year_present: currentAy,
-      last_date_of_attendance: parseDateParts(now),
+      last_date_of_attendance: lastAttendance ? dateOnlyParts(lastAttendance.date, monthNames) : parseDateParts(now),
+      /** TAFSD-596: where last_date_of_attendance came from, for the form's hint. Never printed. */
+      last_attendance: lastAttendance
+        ? { found: true, date: lastAttendance.date.toISOString().slice(0, 10), source: lastAttendance.source }
+        : { found: false, date: null, source: null },
       reason_for_leaving: "ON PARENT'S REQUEST",
       result_scholastic_year: currentAy,
       passed_promoted_level: (student.classes?.description || student.classes?.class_code || '—').toUpperCase(),

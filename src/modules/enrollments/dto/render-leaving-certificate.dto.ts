@@ -91,6 +91,8 @@ export class RenderLeavingCertificateDto {
   @Allow() campus_name?: unknown;
   @Allow() campus_address?: unknown;
   @Allow() photograph_url?: unknown;
+  /** TAFSD-596: where the last date of attendance came from; the form shows it, the certificate never does. */
+  @Allow() last_attendance?: unknown;
 }
 
 /** Keys of RenderLeavingCertificateDto that never reach the certificate. */
@@ -104,4 +106,5 @@ export const READ_ONLY_SLC_KEYS = [
   'campus_name',
   'campus_address',
   'photograph_url',
+  'last_attendance',
 ] as const;
