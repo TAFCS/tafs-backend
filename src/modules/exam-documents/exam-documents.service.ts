@@ -66,7 +66,6 @@ import {
     AutoOutcome,
     AutoPreview,
     AutoResult,
-    NON_TRIGGER_METHODS,
     SWEEP_LOOKBACK_MINUTES,
     SYSTEM_PREFIX,
     autoIssuedReason,
@@ -1835,7 +1834,7 @@ export class ExamDocumentsService {
     }
 
     /**
-     * After a counter or bank deposit commits: issue (and, unless held, release) every
+     * After a counter, family-credit or bank deposit commits: issue (and, unless held, release) every
      * document that payment cleared the student for. Never throws: the deposit is
      * already booked, and anything missed here the 15-minute sweep picks up.
      */
@@ -1843,9 +1842,10 @@ export class ExamDocumentsService {
         try {
             const dep = await this.prisma.deposits.findUnique({
                 where: { id: depositId },
-                select: { id: true, student_id: true, from_credit: true, payment_method: true },
+                select: { id: true, student_id: true },
             });
-            if (!dep || dep.from_credit || NON_TRIGGER_METHODS.includes(dep.payment_method ?? '')) return [];
+            // Cash, bank and family credit all count: whatever clears the dues issues the document.
+            if (!dep) return [];
             return await this.autoReleaseStudent(dep.student_id, dep.id, opts.hold === true);
         } catch (e) {
             this.logger.error(`Auto-release after deposit #${depositId} failed: ${(e as Error).stack ?? e}`);
@@ -2105,7 +2105,7 @@ export class ExamDocumentsService {
     }
 
     /**
-     * The 15-minute sweep: every student with a counter or bank deposit in the last
+     * The 15-minute sweep: every student with a counter, family-credit or bank deposit in the last
      * two hours, checked again. Catches a restart, a PDF or push error, or a race.
      * Returns how many documents it issued.
      */
@@ -2116,8 +2116,6 @@ export class ExamDocumentsService {
         const deposits = await this.prisma.deposits.findMany({
             where: {
                 created_at: { gte: since },
-                from_credit: false,
-                OR: [{ payment_method: null }, { payment_method: { notIn: NON_TRIGGER_METHODS } }],
             },
             select: { id: true, student_id: true },
             orderBy: { id: 'asc' },

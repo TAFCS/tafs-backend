@@ -19,8 +19,6 @@ export const isManualRelease = (releasedBy: string | null | undefined) =>
 /** The sweep looks back this far over counter and bank deposits. Repeats are harmless. */
 export const SWEEP_LOOKBACK_MINUTES = 120;
 
-/** Payment methods that never start an automatic release. Family credit is not a payment. */
-export const NON_TRIGGER_METHODS = ['family_credit'];
 
 /**
  * Whether a schedule auto-releases at all today: switched on, published, open

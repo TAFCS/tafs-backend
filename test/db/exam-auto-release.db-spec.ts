@@ -4,7 +4,7 @@
  * through the real guards into a real Postgres.
  *
  * Covered: the gate (switch on and one manual release first), the switch needs the
- * release grant, a clearing deposit issues and releases, a part payment does not,
+ * release grant, a clearing deposit issues and releases (paying from family credit too), a part payment does not,
  * "Don't release yet" issues and prints without releasing, a waiver never triggers,
  * the cutoff after the class's last paper, the reversal note, the catch-up when the
  * switch goes on, the sweep, the counter preview and the day's run report.
@@ -54,7 +54,7 @@ afterAll(async () => {
 beforeEach(async () => {
     await prisma.$executeRawUnsafe(
         'TRUNCATE TABLE "exam_document_notifications", "exam_document_runs", "exam_documents", "exam_schedules", "audit_logs", ' +
-            '"deposit_allocations", "deposits", "voucher_arrear_surcharges", "voucher_heads", "vouchers", "student_fees" RESTART IDENTITY CASCADE',
+            '"deposit_allocations", "family_credit_ledger", "deposits", "voucher_arrear_surcharges", "voucher_heads", "vouchers", "student_fees" RESTART IDENTITY CASCADE',
     );
     const schedule = await prisma.exam_schedules.create({
         data: {
@@ -184,6 +184,20 @@ describe('a counter deposit once the gate is open', () => {
         expect(runs).toHaveLength(1);
         expect(runs[0]).toMatchObject({ created_by: 'System', issued: 1, skipped: 0 });
         expect(runs[0].label).toMatch(/^Auto-release, \d+ \w{3}$/);
+    });
+
+    it('issues and releases when the family pays from credit', async () => {
+        await prisma.family_credit_ledger.create({
+            data: { family_id: FAMILY, amount: new Prisma.Decimal(MTF), kind: 'MANUAL_CREDIT', notes: 'Test credit', created_by: 'test' },
+        });
+        const res = await admin
+            .post(`/vouchers/${voucherId}/deposit`)
+            .send({ amount: MTF, distributions: { [await headId()]: MTF }, pay_from_credit: true });
+        expect(res.status).toBe(200);
+        expect(res.body.exam_documents).toEqual([expect.objectContaining({ outcome: 'RELEASED', serial: '0002' })]);
+        const dep = await prisma.deposits.findUniqueOrThrow({ where: { id: res.body.deposit_id } });
+        expect(dep.from_credit).toBe(true);
+        expect((await docOf(STUDENT.A1))!.auto_deposit_id).toBe(dep.id);
     });
 
     it('leaves a part payment alone, and reports it', async () => {

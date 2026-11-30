@@ -3,7 +3,7 @@ import { Cron } from '@nestjs/schedule';
 import { ExamDocumentsService } from './exam-documents.service';
 
 /**
- * TAFSD-630: every 15 minutes, check again every student with a counter or bank
+ * TAFSD-630: every 15 minutes, check again every student with a counter, family-credit or bank
  * deposit in the last two hours. Catches what the after-deposit attempt missed:
  * a restart, a PDF or push error, a race. Repeats are harmless: a student holding
  * a document is never issued another.

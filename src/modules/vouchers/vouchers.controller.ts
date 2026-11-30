@@ -479,7 +479,7 @@ export class VouchersController {
         // TAFSD-630: the deposit has committed. Issue (and, unless held, release) any
         // exam document it cleared. Never fails the deposit; the sweep retries misses.
         const exam_documents =
-            depositId && dto.pay_from_credit !== true
+            depositId
                 ? await this.examDocs.autoReleaseAfterDeposit(depositId, { hold: dto.hold_exam_documents === true })
                 : [];
         return {
