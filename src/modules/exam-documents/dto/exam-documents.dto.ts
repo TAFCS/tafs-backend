@@ -107,6 +107,13 @@ export class ExamScheduleUpsertDto {
     @MaxLength(150)
     title!: string;
 
+    /** TAFSD-591: the schedule sheet's heading. Empty: "SCHEDULE OF " + the title. */
+    @ApiPropertyOptional({ example: 'SCHEDULE OF FIRST SEMESTER ASSESSMENTS' })
+    @IsOptional()
+    @IsString()
+    @MaxLength(200)
+    schedule_heading?: string;
+
     @ApiPropertyOptional({ example: 'SENIOR CAMBRIDGE' })
     @IsOptional()
     @IsString()
@@ -203,6 +210,13 @@ export class ExamPresetCreateDto {
     @MinLength(2)
     @MaxLength(150)
     title!: string;
+
+    /** TAFSD-591: the schedule sheet's heading. Empty: "SCHEDULE OF " + the title. */
+    @ApiPropertyOptional({ example: 'SCHEDULE OF FIRST SEMESTER ASSESSMENTS' })
+    @IsOptional()
+    @IsString()
+    @MaxLength(200)
+    schedule_heading?: string;
 
     @ApiPropertyOptional()
     @IsOptional()

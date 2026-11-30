@@ -3520,8 +3520,12 @@ model exam_schedules {
   id                      Int                       @id @default(autoincrement())
   campus_id               Int
   academic_year           String                    @db.VarChar(10)
-  /// "FIRST SEMESTER ASSESSMENTS"
+  /// The assessment name, "FIRST SEMESTER ASSESSMENTS": printed on the statement of
+  /// entry and admit card, in their notice line and in the release push.
   title                   String                    @db.VarChar(150)
+  /// TAFSD-591: the schedule sheet's heading. Null: "SCHEDULE OF " + title
+  /// (exam-schedule-export.ts scheduleHeading).
+  schedule_heading        String?                   @db.VarChar(200)
   /// Line under the title, e.g. "SENIOR CAMBRIDGE"
   segment_line            String?                   @db.VarChar(150)
   reference_no            String?                   @db.VarChar(100)
@@ -3567,6 +3571,8 @@ model exam_schedule_presets {
   name           String   @db.VarChar(150)
   layout         String   @db.VarChar(20)
   title          String   @db.VarChar(150)
+  /// TAFSD-591: see exam_schedules.schedule_heading.
+  schedule_heading String? @db.VarChar(200)
   segment_line   String?  @db.VarChar(150)
   class_ids      Int[]    @default([])
   /// Paper rows without dates: [{ time, cells: { "<class_id>": subject }, times?: { "<class_id>": time } }]
