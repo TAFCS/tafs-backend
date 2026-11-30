@@ -38,6 +38,7 @@ import {
     ROSTER_STATES,
     RosterState,
     billedOwed,
+    cleanReportingTime,
     docTypeForClass,
     effectiveFeeDate,
     feeDateLabel,
@@ -110,7 +111,7 @@ interface FrontPaper {
 export type SampleCampus = { campus_name: string; address: string | null; uan_number: string | null; document_footer?: string[] | null };
 
 export function sampleFrontPage(
-    s: { title: string; segmentLine: string | null; academicYear: string; documentNotes: string[]; papers: FrontPaper[] },
+    s: { title: string; segmentLine: string | null; academicYear: string; documentNotes: string[]; reportingTime?: string | null; papers: FrontPaper[] },
     campus: SampleCampus,
     classId: number,
     className: string,
@@ -122,6 +123,7 @@ export function sampleFrontPage(
             academicYear: s.academicYear,
             notes: [],
             documentNotes: s.documentNotes,
+            reportingTime: s.reportingTime ?? null,
             campusName: campus.campus_name,
             campusAddress: campus.address,
             campusUan: campus.uan_number,
@@ -267,6 +269,8 @@ export class ExamDocumentsService {
             /** TAFSD-631: the schedule's own back page; empty prints the standard notice. */
             back_notice_items: row.back_notice_items ?? [],
             back_notice_subtitle: row.back_notice_subtitle,
+            /** TAFSD-632: REPORT BY on its statements of entry; null prints a dash. */
+            reporting_time: row.reporting_time,
             /** TAFSD-525: the sheet the export copies; `layout_chosen` false when it was taken from the classes. */
             layout: isScheduleLayout(row.layout) ? row.layout : inferScheduleLayout(classes.map((c) => c.id)),
             layout_chosen: isScheduleLayout(row.layout),
@@ -390,6 +394,7 @@ export class ExamDocumentsService {
             document_notes: r.document_notes ?? [],
             back_notice_items: r.back_notice_items ?? [],
             back_notice_subtitle: r.back_notice_subtitle,
+            reporting_time: r.reporting_time,
             created_by: r.created_by,
             updated_at: r.updated_at,
         }));
@@ -417,6 +422,7 @@ export class ExamDocumentsService {
                 document_notes: cleanNotes(dto.document_notes),
                 back_notice_items: cleanBackNoticeItems(dto.back_notice_items),
                 back_notice_subtitle: dto.back_notice_subtitle?.trim() || null,
+                reporting_time: cleanReportingTime(dto.reporting_time),
                 sort_order: (last._max.sort_order ?? 0) + 10,
                 created_by: this.by(user),
             },
@@ -574,7 +580,7 @@ export class ExamDocumentsService {
 
     /** TAFSD-555: lay out and render the front page of every class's documents, as they would print. */
     private async settleFronts(
-        draft: { title?: string; segment_line?: string | null; academic_year?: string; papers: FrontPaper[] },
+        draft: { title?: string; segment_line?: string | null; academic_year?: string; reporting_time?: string | null; papers: FrontPaper[] },
         documentNotes: string[],
         campus: SampleCampus,
         classes: { id: number; description: string }[],
@@ -587,6 +593,7 @@ export class ExamDocumentsService {
                     segmentLine: draft.segment_line?.trim() || null,
                     academicYear: draft.academic_year ?? '',
                     documentNotes,
+                    reportingTime: cleanReportingTime(draft.reporting_time),
                     papers: draft.papers,
                 },
                 campus,
@@ -680,6 +687,7 @@ export class ExamDocumentsService {
                 document_notes: documentNotes,
                 back_notice_items: backNoticeItems,
                 back_notice_subtitle: backNoticeSubtitle,
+                reporting_time: cleanReportingTime(dto.reporting_time),
                 status: 'DRAFT',
                 created_by: this.by(user),
                 updated_by: this.by(user),
@@ -735,6 +743,7 @@ export class ExamDocumentsService {
                     document_notes: documentNotes,
                     back_notice_items: backNoticeItems,
                     back_notice_subtitle: backNoticeSubtitle,
+                    reporting_time: cleanReportingTime(dto.reporting_time),
                     updated_by: this.by(user),
                     exam_schedule_classes: { create: classIds.map((class_id) => ({ class_id })) },
                     exam_schedule_papers: { create: this.paperRows(dto) },
@@ -1937,6 +1946,7 @@ export class ExamDocumentsService {
                 notes: schedule.notes,
                 documentNotes: schedule.document_notes ?? [],
                 backNotice: { subtitle: schedule.back_notice_subtitle, items: schedule.back_notice_items ?? [] },
+                reportingTime: schedule.reporting_time,
                 campusName: schedule.campuses.campus_name,
                 campusAddress: schedule.campuses.address,
                 campusUan: schedule.campuses.uan_number,

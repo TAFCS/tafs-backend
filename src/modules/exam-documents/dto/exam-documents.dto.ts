@@ -17,7 +17,7 @@ import {
     ValidateNested,
 } from 'class-validator';
 import { BACK_NOTICE_MAX_ITEMS, BACK_NOTICE_MAX_ITEM_CHARS } from '../exam-notices';
-import { EXAM_SCHEDULE_STATUSES, ROSTER_STATES } from '../exam-document-rules';
+import { EXAM_SCHEDULE_STATUSES, REPORTING_TIME_MAX_CHARS, ROSTER_STATES } from '../exam-document-rules';
 import type { ExamScheduleStatus, RosterState } from '../exam-document-rules';
 import { SCHEDULE_LAYOUTS } from '../exam-schedule-layouts';
 import type { ScheduleLayout } from '../exam-schedule-layouts';
@@ -179,6 +179,12 @@ export class ExamScheduleUpsertDto {
     @MaxLength(200)
     back_notice_subtitle?: string;
 
+    @ApiPropertyOptional({ example: '7:45 AM', description: 'TAFSD-632: when students must report, printed as REPORT BY on every statement of entry. Empty: a dash.' })
+    @IsOptional()
+    @IsString()
+    @MaxLength(REPORTING_TIME_MAX_CHARS)
+    reporting_time?: string;
+
     @ApiProperty({ type: [Number] })
     @IsArray()
     @ArrayMinSize(1)
@@ -294,6 +300,12 @@ export class ExamPresetCreateDto {
     @IsString()
     @MaxLength(200)
     back_notice_subtitle?: string;
+
+    @ApiPropertyOptional({ example: '7:45 AM', description: 'TAFSD-632: when students must report, printed as REPORT BY on every statement of entry. Empty: a dash.' })
+    @IsOptional()
+    @IsString()
+    @MaxLength(REPORTING_TIME_MAX_CHARS)
+    reporting_time?: string;
 }
 
 export class ExamScheduleStatusDto {
@@ -535,6 +547,12 @@ export class ExamFrontNotePreviewDto {
     @IsString()
     @MaxLength(200)
     back_notice_subtitle?: string;
+
+    @ApiPropertyOptional({ example: '7:45 AM', description: 'TAFSD-632: when students must report, printed as REPORT BY on every statement of entry. Empty: a dash.' })
+    @IsOptional()
+    @IsString()
+    @MaxLength(REPORTING_TIME_MAX_CHARS)
+    reporting_time?: string;
 
     @ApiPropertyOptional({ type: [String], description: "TAFSD-631: the schedule sheet's notes, for the results / PTM line a standard back page ends with." })
     @IsOptional()

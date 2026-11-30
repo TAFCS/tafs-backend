@@ -83,3 +83,12 @@ describe('TAFSD-510 exam document rules', () => {
         expect(notOfferedClasses([18, 21, 4], [18])).toEqual([21, 4]);
     });
 });
+
+describe('TAFSD-632 cleanReportingTime', () => {
+    const { cleanReportingTime } = jest.requireActual('./exam-document-rules') as typeof import('./exam-document-rules');
+    it('trims, collapses spaces and stores empty as null', () => {
+        expect(cleanReportingTime('  7:45   AM ')).toBe('7:45 AM');
+        expect(cleanReportingTime('   ')).toBeNull();
+        expect(cleanReportingTime(undefined)).toBeNull();
+    });
+});

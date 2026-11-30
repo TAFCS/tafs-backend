@@ -91,6 +91,8 @@ export interface ExamDocPageInput {
          * standard notice for the class, ending with the schedule's results / PTM line.
          */
         backNotice?: { subtitle: string | null; items: string[] } | null;
+        /** TAFSD-632: REPORT BY on a statement of entry ("7:45 AM"). Empty: a dash. */
+        reportingTime?: string | null;
         campusName: string;
         campusAddress: string | null;
         /** TAFSD-549: the campus's UAN number, from its record. */
@@ -170,6 +172,7 @@ export function buildExamDocPage(p: ExamDocPageInput): ExamDocPage {
         group: secondary ? examGroup(p.classId, s.discipline) : '',
         // TAFSD-632: a statement of entry prints the student's discipline as it is on file.
         discipline: secondary ? '' : (s.discipline?.trim() ?? '').toUpperCase(),
+        reportingTime: secondary ? '' : (schedule.reportingTime?.trim() ?? '').toUpperCase(),
         photo: p.photo,
         initials: initialsOf(s.fullName),
         papers,

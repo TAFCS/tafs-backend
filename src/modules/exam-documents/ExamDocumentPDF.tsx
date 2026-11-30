@@ -78,6 +78,8 @@ export interface ExamDocPage {
     group: string;
     /** TAFSD-632: a statement of entry's DISCIPLINE box, from the student's latest admission. */
     discipline: string;
+    /** TAFSD-632: a statement of entry's REPORT BY box, the schedule's reporting time. */
+    reportingTime: string;
     photo: string | null;
     initials: string;
     papers: ExamPaperLine[];
@@ -245,7 +247,11 @@ function EntryFields({ d }: { d: ExamDocPage }) {
                     <View style={{ flex: 1 }} />
                     <Field label="GENDER" value={d.gender ?? ''} labelW={50} boxW={40} />
                 </View>
-                <Field label="DISCIPLINE" value={d.discipline} fitW={NAME_BOX_W} />
+                <View style={s.row}>
+                    <Field label="DISCIPLINE" value={d.discipline} boxW={120} fitW={120} />
+                    <View style={{ flex: 1 }} />
+                    <Field label="REPORT BY" value={d.reportingTime} labelW={66} boxW={88} fitW={88} />
+                </View>
                 <Field label="PREVIOUS ENTRY DETAIL" value="" />
             </View>
             <Photo d={d} />
@@ -472,17 +478,31 @@ export function rowPadding(lineCounts: number[], budget = ROWS_BUDGET): number {
 export const paperLines = (d: Pick<ExamDocPage, 'docType' | 'papers'>) =>
     d.papers.map((p) => subjectLines(p.subject, d.docType === 'STATEMENT_OF_ENTRY' ? SUBJECT_CHARS.entry : SUBJECT_CHARS.admit));
 
+/**
+ * TAFSD-632: on a statement of entry the table grows down the page: what the front page leaves
+ * above the footer is shared out between the paper rows, each row's text centred in it.
+ */
 function PapersTable({ d }: { d: ExamDocPage }) {
     const entry = d.docType === 'STATEMENT_OF_ENTRY';
     const { pv, size } = frontFit(d);
+    const stretch = entry;
     const W: Record<string, number | null> = { code: 84, subject: null, day: 84, date: 104, dayDate: 178, time: 74 };
     const cs = (k: string) => (W[k] ? { width: W[k] } : { flex: 1, textAlign: 'left' as const, paddingLeft: 8 });
     const cell = (v: string | null) => (v && v.trim() ? v : '-');
     const td = (k: string, v: string, extra: { fontFamily?: string } = {}) => (
         <Text style={[s.td, cs(k), s.vline, { paddingVertical: pv, fontSize: size }, extra]}>{v}</Text>
     );
+    // A cell that grows with its row and keeps its text in the middle (the row's borders run its full height).
+    const ecell = (k: string, v: string, first = false, extra: { fontFamily?: string } = {}) => {
+        const { textAlign, paddingLeft, ...box } = cs(k) as { textAlign?: 'left'; paddingLeft?: number; width?: number; flex?: number };
+        return (
+            <View style={[box, first ? {} : s.vline, { justifyContent: 'center', paddingVertical: pv }]}>
+                <Text style={[s.td, { fontSize: size }, textAlign ? { textAlign, paddingLeft } : {}, extra]}>{v}</Text>
+            </View>
+        );
+    };
     return (
-        <View style={[s.table, { marginTop: 12 }]}>
+        <View style={[s.table, { marginTop: 12 }, stretch ? { flexGrow: 1, flexShrink: 0 } : {}]}>
             {entry ? (
                 <View style={s.thRow}>
                     <Text style={[s.th, cs('code')]}>SYLLABUS / COMPONENT CODE</Text>
@@ -500,12 +520,12 @@ function PapersTable({ d }: { d: ExamDocPage }) {
             )}
             {d.papers.map((p, i) =>
                 entry ? (
-                    <View key={i} style={s.tr} wrap={false}>
-                        <Text style={[s.td, cs('code'), { paddingVertical: pv, fontSize: size }]}>{cell(p.code)}</Text>
-                        {td('subject', p.subject.toUpperCase(), { fontFamily: F.b })}
-                        {td('day', p.day.toUpperCase())}
-                        {td('date', p.date)}
-                        {td('time', cell(p.time))}
+                    <View key={i} style={[s.tr, stretch ? { flexGrow: 1, flexShrink: 0 } : {}]} wrap={false}>
+                        {ecell('code', cell(p.code), true)}
+                        {ecell('subject', p.subject.toUpperCase(), false, { fontFamily: F.b })}
+                        {ecell('day', p.day.toUpperCase())}
+                        {ecell('date', p.date)}
+                        {ecell('time', cell(p.time))}
                     </View>
                 ) : (
                     <View key={i} style={s.tr} wrap={false}>
@@ -598,8 +618,8 @@ function FrontPage({ d, of }: { d: ExamDocPage; of: number }) {
                 {d.docType === 'ADMIT_CARD' ? <AdmitFields d={d} /> : <EntryFields d={d} />}
                 <PapersTable d={d} />
                 <FrontNoteBox d={d} spread />
-                {/* TAFSD-632: an admit card's note box takes the free space itself. */}
-                {d.docType === 'ADMIT_CARD' && d.frontNotes.length ? null : <View style={{ flex: 1 }} />}
+                {/* TAFSD-632: the free space goes to a statement of entry's paper rows and an admit card's note box. */}
+                {d.docType === 'STATEMENT_OF_ENTRY' || d.frontNotes.length ? null : <View style={{ flex: 1 }} />}
                 {/* TAFSD-528: no signature boxes on either document; the footer says none is needed. */}
                 <Footer d={d} page={1} of={of} right={of > 1 ? 'PLEASE TURN OVER FOR THE RULES OF ASSESSMENTS' : undefined} />
             </View>
