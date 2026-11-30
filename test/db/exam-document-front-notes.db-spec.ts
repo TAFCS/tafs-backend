@@ -6,7 +6,7 @@
  * Covered: the front note is saved and read back apart from the schedule sheet's
  * notes, typed numbering is dropped, editing replaces it, more than twelve lines
  * is refused, a schedule saved without the field keeps an empty note (the
- * standard lines), a preset carries it, documents issue with it, and the editor's
+ * no note box, TAFSD-631), a preset carries it, documents issue with it, and the editor's
  * live preview lays out each class's front page from an unsaved draft. (react-pdf is
  * stubbed here, so whether a page spills is covered by exam-front-fit.spec.ts.)
  */
@@ -56,7 +56,7 @@ describe('the front note on a schedule', () => {
         expect((await admin.get(`/exam-documents/schedules/${id}`)).body.data.document_notes).toEqual(['No bags in the hall.']);
     });
 
-    it('keeps an empty note (the standard lines) when the editor sends none', async () => {
+    it('keeps an empty note (no note box) when the editor sends none', async () => {
         const created = await admin.post('/exam-documents/schedules').send(body());
         expect(created.status).toBe(201);
         expect(created.body.data.document_notes).toEqual([]);
@@ -105,16 +105,16 @@ describe('the front note on a schedule', () => {
         expect(res.status).toBe(200);
         expect(res.body.data).toMatchObject({ lines: 2, max_lines: 12, shown_class_id: CLASS_AUG, tightest_class_id: CLASS_AUG });
         expect(res.body.data.classes).toEqual([
-            expect.objectContaining({ class_id: CLASS_AUG, papers: 1, standard_lines: false, fits: true, shrunk: false }),
+            expect.objectContaining({ class_id: CLASS_AUG, papers: 1, no_note_box: false, fits: true, shrunk: false }),
         ]);
         expect(typeof res.body.data.pdf_base64).toBe('string');
     });
 
-    it('previews the standard lines when the front note is empty', async () => {
+    it('previews no note box when the front note is empty (TAFSD-631)', async () => {
         const res = await admin
             .post('/exam-documents/schedules/front-note-preview')
             .send({ campus_id: CAMPUS_A, document_notes: [], class_ids: [CLASS_AUG], papers: [] });
         expect(res.status).toBe(200);
-        expect(res.body.data.classes[0]).toMatchObject({ standard_lines: true, fits: true });
+        expect(res.body.data.classes[0]).toMatchObject({ no_note_box: true, fits: true });
     });
 });

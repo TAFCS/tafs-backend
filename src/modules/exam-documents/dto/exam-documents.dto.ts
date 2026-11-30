@@ -16,6 +16,7 @@ import {
     MinLength,
     ValidateNested,
 } from 'class-validator';
+import { BACK_NOTICE_MAX_ITEMS, BACK_NOTICE_MAX_ITEM_CHARS } from '../exam-notices';
 import { EXAM_SCHEDULE_STATUSES, ROSTER_STATES } from '../exam-document-rules';
 import type { ExamScheduleStatus, RosterState } from '../exam-document-rules';
 import { SCHEDULE_LAYOUTS } from '../exam-schedule-layouts';
@@ -160,6 +161,24 @@ export class ExamScheduleUpsertDto {
     @MaxLength(250, { each: true })
     document_notes?: string[];
 
+    @ApiPropertyOptional({
+        type: [String],
+        description:
+            'TAFSD-631: the rules on the back of every statement of entry. Empty: the standard notice for each class. **word** is bold, a line starting with "- " is a sub-point, {ASSESSMENT} is the schedule title.',
+    })
+    @IsOptional()
+    @IsArray()
+    @ArrayMaxSize(BACK_NOTICE_MAX_ITEMS)
+    @IsString({ each: true })
+    @MaxLength(BACK_NOTICE_MAX_ITEM_CHARS, { each: true })
+    back_notice_items?: string[];
+
+    @ApiPropertyOptional({ description: 'TAFSD-631: the line under NOTICE TO CANDIDATES. Empty: the standard one.' })
+    @IsOptional()
+    @IsString()
+    @MaxLength(200)
+    back_notice_subtitle?: string;
+
     @ApiProperty({ type: [Number] })
     @IsArray()
     @ArrayMinSize(1)
@@ -257,6 +276,24 @@ export class ExamPresetCreateDto {
     @IsString({ each: true })
     @MaxLength(250, { each: true })
     document_notes?: string[];
+
+    @ApiPropertyOptional({
+        type: [String],
+        description:
+            'TAFSD-631: the rules on the back of every statement of entry. Empty: the standard notice for each class. **word** is bold, a line starting with "- " is a sub-point, {ASSESSMENT} is the schedule title.',
+    })
+    @IsOptional()
+    @IsArray()
+    @ArrayMaxSize(BACK_NOTICE_MAX_ITEMS)
+    @IsString({ each: true })
+    @MaxLength(BACK_NOTICE_MAX_ITEM_CHARS, { each: true })
+    back_notice_items?: string[];
+
+    @ApiPropertyOptional({ description: 'TAFSD-631: the line under NOTICE TO CANDIDATES. Empty: the standard one.' })
+    @IsOptional()
+    @IsString()
+    @MaxLength(200)
+    back_notice_subtitle?: string;
 }
 
 export class ExamScheduleStatusDto {
@@ -480,6 +517,32 @@ export class ExamFrontNotePreviewDto {
     @IsString({ each: true })
     @MaxLength(1000, { each: true })
     document_notes!: string[];
+
+    @ApiPropertyOptional({
+        type: [String],
+        description:
+            'TAFSD-631: the rules on the back of every statement of entry. Empty: the standard notice for each class. **word** is bold, a line starting with "- " is a sub-point, {ASSESSMENT} is the schedule title.',
+    })
+    @IsOptional()
+    @IsArray()
+    @ArrayMaxSize(60)
+    @IsString({ each: true })
+    @MaxLength(2000, { each: true })
+    back_notice_items?: string[];
+
+    @ApiPropertyOptional({ description: 'TAFSD-631: the line under NOTICE TO CANDIDATES. Empty: the standard one.' })
+    @IsOptional()
+    @IsString()
+    @MaxLength(200)
+    back_notice_subtitle?: string;
+
+    @ApiPropertyOptional({ type: [String], description: "TAFSD-631: the schedule sheet's notes, for the results / PTM line a standard back page ends with." })
+    @IsOptional()
+    @IsArray()
+    @ArrayMaxSize(40)
+    @IsString({ each: true })
+    @MaxLength(1000, { each: true })
+    notes?: string[];
 
     @ApiProperty({ type: [Number] })
     @IsArray()

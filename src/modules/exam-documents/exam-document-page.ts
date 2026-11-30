@@ -1,6 +1,6 @@
 import { EXAM_LOGO, ExamDocPage } from './ExamDocumentPDF';
 import { docTypeForClass, examGroup, formatSerial, isSecondaryClass } from './exam-document-rules';
-import { backPageNotes, noticeForSchedule } from './exam-notices';
+import { backPageNotes, cleanBackNoticeItems, customNoticeForClass, noticeForSchedule } from './exam-notices';
 import { cleanFooterLines } from '../documents/campus-footer';
 
 /**
@@ -74,8 +74,13 @@ export interface ExamDocPageInput {
         academicYear: string;
         /** The schedule sheet's notes. Only a results / PTM line reaches a document (the back of a statement of entry). */
         notes: string[];
-        /** TAFSD-555: the front-of-document note. Empty: the two standard lines. */
+        /** TAFSD-555: the front-of-document note. Empty: no note box (TAFSD-631). */
         documentNotes?: string[];
+        /**
+         * TAFSD-631: the schedule's own back page for statements of entry. No rules: the
+         * standard notice for the class, ending with the schedule's results / PTM line.
+         */
+        backNotice?: { subtitle: string | null; items: string[] } | null;
         campusName: string;
         campusAddress: string | null;
         /** TAFSD-549: the campus's UAN number, from its record. */
@@ -118,7 +123,14 @@ export function buildExamDocPage(p: ExamDocPageInput): ExamDocPage {
             subject: x.subject,
             code: x.code,
         }));
-    const notice = secondary ? null : noticeForSchedule(p.classId, schedule.title);
+    // TAFSD-631: the schedule's own back page when it has rules, else the standard notice.
+    const customItems = cleanBackNoticeItems(schedule.backNotice?.items);
+    const custom = !secondary && customItems.length > 0;
+    const notice = secondary
+        ? null
+        : custom
+          ? customNoticeForClass(p.classId, schedule.title, schedule.backNotice?.subtitle ?? null, customItems)
+          : noticeForSchedule(p.classId, schedule.title);
     return {
         docType: docTypeForClass(p.classId),
         serial: formatSerial(p.serialNo),
@@ -148,7 +160,8 @@ export function buildExamDocPage(p: ExamDocPageInput): ExamDocPage {
         papers,
         // TAFSD-555: the schedule sheet's notes stay on the sheet. The front of both documents carries the
         // schedule's own front note (or the standard lines); only a statement of entry has a back page.
-        notes: notice ? backPageNotes(notice, schedule.notes) : [],
+        // An edited back page is printed exactly as written: no results line is added to it.
+        notes: notice && !custom ? backPageNotes(notice, schedule.notes) : [],
         frontNotes: (schedule.documentNotes ?? []).map((n) => n.trim()).filter(Boolean),
         centre: CAMBRIDGE_CENTRE,
         notice,

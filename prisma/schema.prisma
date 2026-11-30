@@ -3543,6 +3543,12 @@ model exam_schedules {
   /// of entry and admit card. Empty: the two standard lines (ExamDocumentPDF
   /// standardFrontNotes). The back page (Notice to Candidates) stays fixed in code.
   document_notes          String[]                  @default([])
+  /// TAFSD-631: the back page (Notice to Candidates) of this schedule's statements of
+  /// entry, as admins wrote it. No rules: the standard notice for each class
+  /// (exam-notices.ts). **word** is bold, a "- " line is a sub-point, {ASSESSMENT} is the title.
+  back_notice_items       String[]                  @default([])
+  /// TAFSD-631: the line under NOTICE TO CANDIDATES. Null: the standard one.
+  back_notice_subtitle    String?                   @db.VarChar(200)
   /// TAFSD-525: SECONDARY | O_LEVEL | SENIOR | JUNIOR — which of the school's
   /// sheets the Excel export copies. Null: taken from the classes.
   layout                  String?                   @db.VarChar(20)
@@ -3580,6 +3586,9 @@ model exam_schedule_presets {
   notes          String[] @default([])
   /// TAFSD-555: the front-of-document note a schedule made from this preset starts with.
   document_notes String[] @default([])
+  /// TAFSD-631: the back page a schedule made from this preset starts with. Empty: the standard notice.
+  back_notice_items    String[] @default([])
+  back_notice_subtitle String?  @db.VarChar(200)
   sort_order     Int      @default(0)
   created_by     String?  @db.VarChar(100)
   created_at     DateTime @default(now()) @db.Timestamp(6)
