@@ -101,7 +101,9 @@ describe('UblService', () => {
         const prisma: any = {
             ubl_transactions: {
                 findUnique: jest.fn().mockResolvedValue(logged),
-                create: jest.fn().mockResolvedValue({}),
+                create: jest.fn().mockResolvedValue({ id: 600 }),
+                update: jest.fn().mockResolvedValue({}),
+                deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
             },
             students: { findUnique: jest.fn().mockResolvedValue({ cc: 8088, full_name: 'TEST', gr_number: '1', campuses: null, classes: null }) },
             vouchers: { findFirst: jest.fn().mockResolvedValue({ id: v.id }) },
@@ -114,7 +116,10 @@ describe('UblService', () => {
         };
         const vouchers: any = { findOne: jest.fn().mockResolvedValue(v), recordDeposit: jest.fn().mockResolvedValue({}) };
         const audit: any = { log: jest.fn().mockResolvedValue(undefined) };
-        return { svc: new UblService(prisma, audit, vouchers), prisma, vouchers };
+        const svc = new UblService(prisma, audit, vouchers);
+        const sleep = jest.fn().mockResolvedValue(undefined);
+        (svc as any).sleep = sleep;
+        return { svc, prisma, vouchers, audit, sleep };
     };
 
     beforeAll(() => jest.useFakeTimers().setSystemTime(new Date('2026-10-05T06:00:00Z')));
@@ -206,8 +211,8 @@ describe('UblService', () => {
         expect(vouchers.recordDeposit).not.toHaveBeenCalled();
     });
 
-    it('logs every booked payment for the settlement reconciliation', async () => {
-        const { svc, prisma } = build();
+    it('claims the transaction in the log before booking, then links the deposit', async () => {
+        const { svc, prisma, vouchers } = build();
         await svc.billPayment(pay({ payer_bank_code: 'HBL' }));
         const data = prisma.ubl_transactions.create.mock.calls[0][0].data;
         expect(data).toMatchObject({
@@ -218,18 +223,33 @@ describe('UblService', () => {
             channel: 'ONEBILL',
             payment_method: 'ACCOUNT_TRANSFER',
             payer_bank_code: 'HBL',
-            deposit_id: 77,
+            deposit_id: null,
         });
         expect(Number(data.amount_received)).toBe(90053);
         expect(Number(data.amount_booked)).toBe(90000);
         expect(Number(data.channel_fee)).toBe(53);
         expect(data.transaction_at.toISOString()).toBe('2026-10-05T06:00:00.000Z');
+        // The claim is written before the deposit is booked.
+        expect(prisma.ubl_transactions.create.mock.invocationCallOrder[0])
+            .toBeLessThan(vouchers.recordDeposit.mock.invocationCallOrder[0]);
+        expect(prisma.ubl_transactions.update).toHaveBeenCalledWith({ where: { id: 600 }, data: { deposit_id: 77 } });
     });
 
-    it('still succeeds when the log write fails, since the payment is already booked', async () => {
+    it('still answers 00 when linking the log fails, since the payment is already booked', async () => {
         const { svc, prisma } = build();
-        prisma.ubl_transactions.create.mockRejectedValue(new Error('table missing'));
-        expect(((await svc.billPayment(pay())) as any).response_code).toBe('00');
+        prisma.ubl_transactions.update.mockRejectedValue(new Error('connection reset'));
+        const res: any = await svc.billPayment(pay());
+        expect(res.response_code).toBe('00');
+        expect(res.tafs_receipt_id).toBe('77');
+    });
+
+    it('still answers 00 when an update after booking fails, so UBL never retries a booked payment', async () => {
+        const { svc, prisma, audit } = build();
+        prisma.deposits.update.mockRejectedValue(new Error('connection reset'));
+        audit.log.mockRejectedValue(new Error('audit down'));
+        const res: any = await svc.billPayment(pay());
+        expect(res.response_code).toBe('00');
+        expect(res.tafs_receipt_id).toBe('77');
     });
 
     it('treats a retry of a payment the school has since reversed as a duplicate, never a second booking', async () => {
@@ -240,10 +260,89 @@ describe('UblService', () => {
         expect(vouchers.recordDeposit).not.toHaveBeenCalled();
     });
 
-    it('keeps taking payments before the log table exists', async () => {
-        const { svc, prisma } = build();
-        prisma.ubl_transactions.findUnique.mockRejectedValue(new Error('relation "ubl_transactions" does not exist'));
-        expect(((await svc.billPayment(pay())) as any).response_code).toBe('00');
+    it('books nothing when the transaction cannot be claimed', async () => {
+        const { svc, prisma, vouchers } = build();
+        prisma.ubl_transactions.create.mockRejectedValue(new Error('relation "ubl_transactions" does not exist'));
+        expect(((await svc.billPayment(pay())) as any).response_code).toBe('99');
+        expect(vouchers.recordDeposit).not.toHaveBeenCalled();
+    });
+
+    describe('two copies of one payment at once (TAFSD-585)', () => {
+        const taken = () => Object.assign(new Error('Unique constraint failed on the fields: (`transaction_id`)'), { code: 'P2002' });
+
+        it('answers the copy that lost the claim 08 with the receipt of the one that booked', async () => {
+            const { svc, prisma, vouchers } = build();
+            prisma.ubl_transactions.create.mockRejectedValueOnce(taken());
+            // The pre-check found nothing; by the time the claim fails, the winner has booked deposit 77.
+            const res: any = await svc.billPayment(pay());
+            expect(res).toMatchObject({ response_code: '08', transaction_id: 'T1', tafs_receipt_id: '77' });
+            expect(vouchers.recordDeposit).not.toHaveBeenCalled();
+        });
+
+        it('waits for a claim still booking, then answers 08 once it books', async () => {
+            const { svc, prisma, vouchers, sleep } = build();
+            prisma.ubl_transactions.create.mockRejectedValue(taken()); // the other copy holds the id throughout
+            prisma.deposits.findFirst.mockReset()
+                .mockResolvedValueOnce(null) // pre-check
+                .mockResolvedValueOnce(null) // first look after losing the claim: still booking
+                .mockResolvedValue({ id: 77 }); // booked
+            prisma.ubl_transactions.findUnique.mockResolvedValue({ id: 5, created_at: new Date(), deposit_id: null });
+            const res: any = await svc.billPayment(pay());
+            expect(res).toMatchObject({ response_code: '08', tafs_receipt_id: '77' });
+            expect(sleep).toHaveBeenCalledTimes(1);
+            expect(vouchers.recordDeposit).not.toHaveBeenCalled();
+        });
+
+        it('books it itself when the other copy failed and freed the id', async () => {
+            const { svc, prisma, vouchers } = build();
+            prisma.ubl_transactions.create.mockRejectedValueOnce(taken()).mockResolvedValue({ id: 601 });
+            prisma.deposits.findFirst.mockReset()
+                .mockResolvedValueOnce(null)
+                .mockResolvedValueOnce(null)
+                .mockResolvedValue({ id: 78 });
+            prisma.ubl_transactions.findUnique.mockResolvedValue(null); // the winner released its claim
+            const res: any = await svc.billPayment(pay());
+            expect(res).toMatchObject({ response_code: '00', tafs_receipt_id: '78' });
+            expect(vouchers.recordDeposit).toHaveBeenCalledTimes(1);
+            expect(prisma.ubl_transactions.update).toHaveBeenCalledWith({ where: { id: 601 }, data: { deposit_id: 78 } });
+        });
+
+        it('answers 99 and books nothing when the other copy is still booking after 10 seconds', async () => {
+            const { svc, prisma, vouchers, sleep } = build();
+            prisma.ubl_transactions.create.mockRejectedValue(taken());
+            prisma.deposits.findFirst.mockReset().mockResolvedValue(null);
+            prisma.ubl_transactions.findUnique.mockResolvedValue({ id: 5, created_at: new Date(), deposit_id: null });
+            const res: any = await svc.billPayment(pay());
+            expect(res.response_code).toBe('99');
+            expect(res.response_desc).toMatch(/still being processed/);
+            expect(sleep).toHaveBeenCalledTimes(40);
+            expect(prisma.ubl_transactions.deleteMany).not.toHaveBeenCalled();
+            expect(vouchers.recordDeposit).not.toHaveBeenCalled();
+        });
+
+        it('takes over a claim left by a request that died mid-booking', async () => {
+            const { svc, prisma, vouchers } = build();
+            prisma.ubl_transactions.create.mockRejectedValueOnce(taken()).mockResolvedValue({ id: 602 });
+            prisma.deposits.findFirst.mockReset()
+                .mockResolvedValueOnce(null)
+                .mockResolvedValueOnce(null)
+                .mockResolvedValue({ id: 79 });
+            const stale = { id: 5, created_at: new Date(Date.now() - 6 * 60_000), deposit_id: null };
+            prisma.ubl_transactions.findUnique.mockResolvedValueOnce(null).mockResolvedValue(stale);
+            const res: any = await svc.billPayment(pay());
+            expect(res).toMatchObject({ response_code: '00', tafs_receipt_id: '79' });
+            expect(prisma.ubl_transactions.deleteMany.mock.calls[0][0].where).toMatchObject({ id: 5, deposit_id: null });
+            expect(vouchers.recordDeposit).toHaveBeenCalledTimes(1);
+        });
+
+        it('frees the claim when booking fails, so the retry can book', async () => {
+            const { svc, prisma, vouchers } = build();
+            vouchers.recordDeposit.mockRejectedValue(new Error('Voucher is already paid'));
+            const res: any = await svc.billPayment(pay());
+            expect(res.response_code).toBe('99');
+            expect(prisma.ubl_transactions.deleteMany).toHaveBeenCalledWith({ where: { id: 600, deposit_id: null } });
+            expect(prisma.ubl_transactions.update).not.toHaveBeenCalled();
+        });
     });
 
     it('refuses when a newer voucher replaced the one inquired', async () => {
