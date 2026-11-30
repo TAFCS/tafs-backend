@@ -22,6 +22,7 @@ import { PromoteBulkStudentsDto } from './dto/promote-bulk-students.dto';
 import { StudentStatus } from '../../constants/student-status.constant';
 import {
   DEPARTURE_FLAG_PREFIXES,
+  DEPARTURE_STATUSES,
   StudentReturnMode,
   isDepartureStatus,
 } from '../../constants/student-return-mode.constant';
@@ -88,6 +89,9 @@ import { EnrollmentService } from '../enrollments/enrollment.service';
 const INT4_MAX = 2_147_483_647;
 
 type AuditChildPayload = Omit<AuditLogParams, 'changed_by'> & { changed_by?: string };
+
+/** Benefits that ended more than this many days ago drop off the expiry alerts. */
+const FEE_BENEFIT_ALERT_LOOKBACK_DAYS = 30;
 
 @Injectable()
 export class StudentsService {
@@ -458,24 +462,7 @@ export class StudentsService {
       (where.AND as Prisma.studentsWhereInput[]).push(...graduationConditions);
     }
 
-    if (user) {
-      const legacy = applyStudentScope(user, where, {
-        campus_id: campus_id,
-        class_id: class_id,
-      });
-      // Universal scope ANDs on top. It is never wider than the legacy helper:
-      // migration 20260912120000 backfilled user_scope_entries from the very
-      // columns applyStudentScope reads (users.campus_id, allowed_class_ids),
-      // and it adds the section/segment dimensions the helper never had.
-      //
-      // Both run until every session's token carries `scope` — a token issued
-      // before scope shipped resolves to unrestricted, and dropping the legacy
-      // helper now would widen those sessions for up to 90 days. Delete it as
-      // part of the scope-only sweep (handoff §4 item 3), not here.
-      const universal = this.scope.whereForStudents(user);
-      if (Object.keys(universal).length === 0) return legacy;
-      return { AND: [legacy, universal] };
-    }
+    if (user) return this.withStudentScope(user, where, { campus_id, class_id });
 
     return where;
   }
@@ -1942,8 +1929,18 @@ export class StudentsService {
       if (nextClassId != null) {
         const cls = await this.prisma.classes.findUnique({
           where: { id: nextClassId },
-          select: { academic_system: true, description: true, class_code: true },
+          select: { academic_system: true, description: true, class_code: true, segment_id: true },
         });
+        // TAFSD-573: the class and section the student is readmitted into must
+        // be inside the caller's scope too, not just the student's old record.
+        if (user) {
+          this.scope.assertStudent(user, {
+            campus_id: student.campus_id,
+            class_id: nextClassId,
+            section_id: nextSectionId,
+            segment_id: cls?.segment_id ?? null,
+          });
+        }
         isALevel = checkIsALevel(
           cls?.academic_system,
           cls?.description ?? cls?.class_code,
@@ -2429,6 +2426,34 @@ export class StudentsService {
       where: { cc: { in: unique }, ...this.scope.whereForStudents(user) },
     });
     if (visible !== unique.length) throw new NotFoundException('Student not found');
+  }
+
+  /**
+   * `where` narrowed to the caller's student scope, every dimension (campus,
+   * class, section, segment). Every student list and search goes through this.
+   *
+   * The legacy helper and the universal scope both apply. Universal scope is
+   * never wider than the legacy helper: migration 20260912120000 backfilled
+   * user_scope_entries from the very columns applyStudentScope reads
+   * (users.campus_id, allowed_class_ids), and it adds the section/segment
+   * dimensions the helper never had. Both run until every session's token
+   * carries `scope` (a token issued before scope shipped resolves to
+   * unrestricted, so dropping the legacy helper now would widen those sessions
+   * for up to 90 days). Delete it as part of the scope-only sweep (handoff §4
+   * item 3), not here.
+   */
+  withStudentScope(
+    user: IJwtStaffPayload,
+    where: Prisma.studentsWhereInput,
+    narrowing: { campus_id?: number | number[] | null; class_id?: number | number[] | null } = {},
+  ): Prisma.studentsWhereInput {
+    const legacy = applyStudentScope(user, where, {
+      campus_id: narrowing.campus_id ?? undefined,
+      class_id: narrowing.class_id ?? undefined,
+    });
+    const universal = this.scope.whereForStudents(user);
+    if (Object.keys(universal).length === 0) return legacy;
+    return { AND: [legacy, universal] };
   }
 
   /** Asserts each placement field that is set lies inside the caller's scope. */
@@ -3480,7 +3505,10 @@ export class StudentsService {
       baseFilter.classes = { is: { segment_id: query.segment_id } };
     }
 
-    const scopedFilter = applyStudentScope(user, baseFilter, {
+    // TAFSD-573: every scope dimension, as the directory list applies. The
+    // legacy helper alone let section- and segment-scoped users find students
+    // in other sections.
+    const scopedFilter = this.withStudentScope(user, baseFilter, {
       campus_id: query.campus_id,
       class_id: query.class_id,
     });
@@ -3869,15 +3897,21 @@ export class StudentsService {
     const horizon = new Date(today);
     horizon.setUTCDate(horizon.getUTCDate() + days);
 
-    const scopedCampusIds = user ? this.scope.campusIdsFor(user) : undefined;
-    const campusFilter = scopedCampusIds ? { campus_id: { in: scopedCampusIds } } : {};
+    // TAFSD-573: a benefit that ended long ago is history, not an alert.
+    const oldest = new Date(today);
+    oldest.setUTCDate(oldest.getUTCDate() - FEE_BENEFIT_ALERT_LOOKBACK_DAYS);
+
+    // TAFSD-573: students still at school, in every scope dimension (this was
+    // campus-only and listed students who had left or graduated).
+    const current: Prisma.studentsWhereInput = { deleted_at: null, status: { notIn: DEPARTURE_STATUSES } };
+    const students = user ? this.withStudentScope(user, current) : current;
 
     // TAFSD-475: from student_category_assignments, every category alike.
     const rows = await this.prisma.student_category_assignments.findMany({
       where: {
-        until: { not: null },
+        until: { not: null, gte: oldest },
         OR: [{ until: { lte: horizon } }, { remind_from: { lte: today } }],
-        students: { deleted_at: null, ...campusFilter },
+        students,
       },
       select: {
         reason: true,

@@ -98,7 +98,8 @@ function service() {
   };
   const students = { buildStudentsWhere: jest.fn().mockResolvedValue({}) };
   const reports = new StudentReportsService(prisma as any, students as any);
-  return new MovementReportService(prisma as any, students as any, reports);
+  const scope = { canSeeStudent: () => true };
+  return new MovementReportService(prisma as any, students as any, reports, scope as any);
 }
 const user = {
   sub: 'u',

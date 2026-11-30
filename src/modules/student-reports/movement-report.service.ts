@@ -3,6 +3,7 @@ import * as ExcelJS from 'exceljs';
 import { PrismaService } from '../../../prisma/prisma.service';
 import type { IJwtStaffPayload } from '../auth/interfaces/jwt-payload.interface';
 import { StudentsService } from '../students/students.service';
+import { ScopeService } from '../../common/scope/scope.service';
 import type { GetStudentsDto } from '../students/dto/get-students.dto';
 import {
   campusLine,
@@ -85,6 +86,7 @@ export class MovementReportService {
     private readonly prisma: PrismaService,
     private readonly students: StudentsService,
     private readonly reports: StudentReportsService,
+    private readonly scope: ScopeService,
   ) {}
 
   async movement(query: MovementQueryDto, user: IJwtStaffPayload) {
@@ -199,11 +201,10 @@ export class MovementReportService {
         `That is ${periods} ${opts.period === 'month' ? 'months' : 'sessions'}; the most one report shows is ${MAX_PERIODS}. Pick sessions instead of months, or a shorter date range.`,
       );
 
-    // The caller's student scope, every status (a student who left still counts).
-    const scope = await this.students.buildStudentsWhere(
-      {} as GetStudentsDto,
-      user,
-    );
+    // Every status (a student who left still counts). TAFSD-573: the caller's
+    // scope is checked on each event's own placement below (where the student
+    // was admitted or left from), not on where the student is today.
+    const scope = await this.students.buildStudentsWhere({} as GetStudentsDto);
     const campusIds = query.campus_id?.length ? query.campus_id : null;
     const classIds = query.class_id?.length ? new Set(query.class_id) : null;
     const notes: string[] = [];
@@ -239,6 +240,12 @@ export class MovementReportService {
       notes,
       events: events.filter(
         (e) =>
+          this.scope.canSeeStudent(user, {
+            campus_id: e.campus_id,
+            class_id: e.class_id,
+            section_id: e.section_id ?? null,
+            segment_id: e.segment_id ?? null,
+          }) &&
           (!campusIds ||
             (e.campus_id != null && campusIds.includes(e.campus_id))) &&
           (!classIds || (e.class_id != null && classIds.has(e.class_id))),
@@ -277,8 +284,9 @@ export class MovementReportService {
             valid_from: true,
             campus_id: true,
             class_id: true,
+            section_id: true,
             campuses: { select: { campus_name: true } },
-            classes: { select: { description: true } },
+            classes: { select: { description: true, segment_id: true } },
             sections: { select: { description: true } },
           },
         },
@@ -305,6 +313,8 @@ export class MovementReportService {
         class_id: known ? first.class_id : null,
         class_name: known ? (first.classes?.description ?? null) : null,
         section: known ? (first.sections?.description ?? null) : null,
+        section_id: known ? first.section_id : null,
+        segment_id: known ? (first.classes?.segment_id ?? null) : null,
         status: String(s.status),
         note: null,
       };
@@ -333,8 +343,9 @@ export class MovementReportService {
         notes: true,
         campus_id: true,
         class_id: true,
+        section_id: true,
         campuses: { select: { campus_name: true } },
-        classes: { select: { description: true } },
+        classes: { select: { description: true, segment_id: true } },
         sections: { select: { description: true } },
         students: {
           select: { full_name: true, gr_number: true, status: true },
@@ -368,6 +379,8 @@ export class MovementReportService {
         class_id: p.class_id,
         class_name: p.classes?.description ?? null,
         section: p.sections?.description ?? null,
+        section_id: p.section_id,
+        segment_id: p.classes?.segment_id ?? null,
         status: String(p.students.status),
         note: p.notes?.trim() || null,
       }));
