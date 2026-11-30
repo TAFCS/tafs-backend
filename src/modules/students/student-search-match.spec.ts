@@ -107,7 +107,7 @@ describe('StudentsService.searchSimple', () => {
         { cc: 6201, hit_rank: 9, why: 'Family: Y' },
       ]),
     };
-    service.scope = { isExempt: () => true, scopeOf: () => ({ campuses: [], classes: [], sections: [], segments: [] }) };
+    service.scope = { isExempt: () => true, scopeOf: () => ({ campuses: [], classes: [], sections: [], segments: [] }), whereForStudents: () => ({}) };
     const rows = await service.searchSimple({ q: '0300-2920040' }, { role: StaffRole.SUPER_ADMIN } as any);
     expect(rows).toEqual([{ cc: 7898, full_name: 'A', gr_number: '1', matched_on: 'Father phone: X' }]);
   });

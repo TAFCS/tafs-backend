@@ -9,6 +9,13 @@ Voucher-issuance code duplication is documented in
 `src/modules/vouchers/CLAUDE.md` — read it too before touching `create()` /
 `splitPartiallyPaid()`.
 
+**Extracurricular fees are a separate system (TAFSD-605).** The `ec_*` tables
+and `src/modules/extracurricular/` have their own rules in
+`src/modules/extracurricular/CLAUDE.md`: no arrears, no voiding, no late fee, an
+issue date and an expiry date only. The rules in this file cover academic fees
+and do not apply there. The two never cross: academic code never reads `ec_*`
+tables, and EC code never reads or writes the academic money tables above.
+
 ---
 
 ## Coral9 tickets
@@ -78,10 +85,24 @@ change makes one false, the change is wrong, not the rule.
    heads alone counts the discount as money: a 100,000 voucher with a 20,000
    discount paid with 80,000 reported 100,000 paid, −20,000 outstanding.
    `npm test -- fee-heads-discount`.
+   **A discounted voucher is collected net (TAFSD-581).** `normalizeVoucher`
+   gives an `EXPIRED` voucher the same derived `total_balance` /
+   `total_discount_unapplied` as `OVERDUE` (it takes deposits); without them the
+   deposit page summed the heads and asked for the gross. `recordDeposit`
+   refuses cash that pays every head in full while the discount stays unused
+   (`discountLeftUnusedByCash`): forfeiting a discount means removing the row.
+   `npm test -- discount-overcollection`, `test/db/voucher-discount-deposit.db-spec.ts`.
 7. **Deposit reversal recomputes, never zeroes** — `reverseDeposit` /
    `clearDeposit` re-derive `student_fees.amount_paid`,
    `voucher_arrear_surcharges.amount_paid` and each voucher's heads/status from
    the allocations that survive. A reversed head keeps any *other* payment.
+   **A split with no balance voucher (DO_NOT_ISSUE) undoes too (TAFSD-613):**
+   `_reverseSplitFamilyInTx` rebuilds the discarded balance side
+   (`_rebuildDiscardedBalanceSideInTx`) and undoes the split only when it adds up
+   to the original voucher's stored total. Otherwise the destroy fallback runs, and
+   `_settleFeesAfterReversalInTx` re-derives every fee the deposit paid, older
+   (arrear) heads included, which `_destroyVoucherInTx` alone leaves PAID.
+   `test/db/split-do-not-issue-clear-deposit.db-spec.ts`.
 8. **Stamped PDFs are write-once** — `paid_pdf_url` / `paid_pdf_filename` and
    `waived_pdf_url` / `waived_pdf_filename` are minted once and never
    re-rendered. Only the matching reversal clears them: `clearDeposit` /
@@ -154,14 +175,17 @@ change makes one false, the change is wrong, not the rule.
 **Invariant.** When voucher issuance supersedes older vouchers
 (`_planFeeDateSupersession`: blunt "void every not-fully-paid voucher with
 `fee_date <= new`"), deleting that superseding voucher (most-recent-first) MUST
-bring every one of those predecessors back — `OVERDUE` if `due_date` has passed,
-else `UNPAID` — via `_destroyVoucherInTx` STEP 1 + STEP 7.
+bring every one of those predecessors back — `EXPIRED` if `validity_date` has
+passed, `OVERDUE` if `due_date` has, else `UNPAID` (`unpaidVoucherStatus`, the
+same dates the midnight scheduler uses; TAFSD-622) — via `_destroyVoucherInTx`
+STEP 1 + STEP 7. Every other path that puts a voucher back to unpaid (split undo,
+clearing or reversing a deposit, un-waive) uses the same function.
 
 **Mechanism (fixed 2026-09-09).** `create()` step 6 stamps each voided
 predecessor with `vouchers.superseded_by_voucher_id = <new voucher id>`.
 `_destroyVoucherInTx` STEP 1 reactivates **exactly** the `status = 'VOID'`
 vouchers whose `superseded_by_voucher_id` equals the voucher being deleted;
-STEP 7 flips them to `OVERDUE`/`UNPAID` and clears the link. Already-`VOID`
+STEP 7 flips them to `EXPIRED`/`OVERDUE`/`UNPAID` and clears the link. Already-`VOID`
 predecessors are never re-stamped, so a chain V1→V2→V3 keeps V1 pointing at V2
 and only V2 reactivates when V3 is deleted.
 
@@ -472,11 +496,18 @@ each site on what it is actually asking:
 
 | The site is asking | `VOID` | `EXPIRED` | `WAIVED` |
 |---|---|---|---|
-| can it take a deposit? | no | no | no |
+| can the bank (UBL) take it? | no | no (`04`) | no |
+| can the counter (Receive Deposit) take it? | no | **yes, with a warning** | no |
 | show it as the student's active voucher? | no | no | no |
 | was it replaced by a newer voucher? | **yes** | **NO** | **NO** |
 
-The first two rows are why `EXPIRED` belongs beside `VOID` in most places. The
+**Expired vouchers at the counter (TAFSD-618).** `recordDeposit()` accepts a deposit on an
+`EXPIRED` voucher and `/vouchers/deposit` shows an orange warning first. This is deliberate: a
+family that turns up late with the printed voucher can still pay it, and the cashier decides.
+Only the bank refuses it (`ubl.service.ts`, reply code `04`), because the bank cannot judge.
+Do not add `EXPIRED` to the deposit guard beside `VOID`.
+
+The bank row and the active-voucher row are why `EXPIRED` belongs beside `VOID` in most places. The
 third row is the one that bites: it governs reactivation on delete, and `7b6dda5`
 got it wrong by treating a status sweep as mechanical. See **Rule A**,
 "Never re-add `EXPIRED` to that exclusion".

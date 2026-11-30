@@ -21,6 +21,8 @@ import { CAMPUS_A, CAMPUS_B, CLASS_APR, CLASS_AUG, SECTION, STUDENT, USERS, bump
  * - dirNoStatus: everything except `status.change`;
  * - dirNoMove: everything except `assignment.edit` (TAFSD-561);
  * - payHistoryOnly: only the Payment History tile.
+ * - sectionClerk: Student Directory in full, scoped to campus A *and* section A
+ *   (TAFSD-573; section-scope.db-spec adds a section B for it to miss).
  * USERS.admin (SUPER_ADMIN) from seedSchool is unrestricted.
  */
 export const CLASS_VII = 12;
@@ -36,6 +38,9 @@ export const DIR_USERS = {
     dirNoStatus: { id: 'db-suite-dir-nostatus', username: 'dbsuite.dirnostatus', role: StaffRole.RECEPTIONIST },
     dirNoMove: { id: 'db-suite-dir-nomove', username: 'dbsuite.dirnomove', role: StaffRole.RECEPTIONIST },
     payHistoryOnly: { id: 'db-suite-payhist', username: 'dbsuite.payhist', role: StaffRole.FINANCE_CLERK },
+    sectionMoveOnly: { id: 'db-suite-section-move', username: 'dbsuite.sectionmove', role: StaffRole.RECEPTIONIST },
+    promoteOnly: { id: 'db-suite-promote', username: 'dbsuite.promote', role: StaffRole.RECEPTIONIST },
+    sectionClerk: { id: 'db-suite-section-clerk', username: 'dbsuite.sectionclerk', role: StaffRole.RECEPTIONIST },
 } satisfies Record<string, SeededUser>;
 
 const DIRECTORY = 'student.directory';
@@ -131,6 +136,15 @@ async function seedDirectoryUsers(prisma: PrismaClient) {
 
     await grantTile(DIR_USERS.dirViewer, DIRECTORY);
 
+    await grantTile(DIR_USERS.sectionClerk, DIRECTORY);
+    await grantFullDirectory(DIR_USERS.sectionClerk);
+    await prisma.user_scope_entries.createMany({
+        data: [
+            { user_id: DIR_USERS.sectionClerk.id, dimension: 'CAMPUS', ref_id: CAMPUS_A },
+            { user_id: DIR_USERS.sectionClerk.id, dimension: 'SECTION', ref_id: SECTION },
+        ],
+    });
+
     await grantTile(DIR_USERS.dirNoStatus, DIRECTORY);
     await grantFullDirectory(DIR_USERS.dirNoStatus);
     await prisma.user_tile_action_grants.create({
@@ -144,6 +158,14 @@ async function seedDirectoryUsers(prisma: PrismaClient) {
     });
 
     await grantTile(DIR_USERS.payHistoryOnly, 'finance.payment_history');
+
+    // Only their own tile and its action: no Student Directory (TAFSD-563).
+    const grantAction = (user: SeededUser, tile_id: string, action_id: string) =>
+        prisma.user_tile_action_grants.create({ data: { user_id: user.id, tile_id, action_id, allow: true, granted_by: USERS.admin.id } });
+    await grantTile(DIR_USERS.sectionMoveOnly, 'student.section_allocation');
+    await grantAction(DIR_USERS.sectionMoveOnly, 'student.section_allocation', 'move');
+    await grantTile(DIR_USERS.promoteOnly, 'student.academic_actions');
+    await grantAction(DIR_USERS.promoteOnly, 'student.academic_actions', 'promote');
 }
 
 /** Audit rows written with `void auditLogs.log(...)` land after the response. */

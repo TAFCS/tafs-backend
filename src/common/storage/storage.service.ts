@@ -100,6 +100,32 @@ export class StorageService {
         return `${this.cdnEndpoint}/${key}`;
     }
 
+    /**
+     * TAFSD-571: the storage key for a URL that points into OUR bucket (the CDN
+     * endpoint, or the bucket on the Spaces endpoint), or null for anything else.
+     * Unlike extractKeyFromUrl it never guesses a key from a foreign URL's path,
+     * so a caller can read the object with getFile instead of fetching the URL —
+     * no request ever goes to a host a user typed in.
+     */
+    ownKeyFromUrl(url: string | null | undefined): string | null {
+        if (!url || !this.client) return null;
+        const prefixes = [`${this.cdnEndpoint}/`];
+        if (this.uploadEndpoint) {
+            prefixes.push(`${this.uploadEndpoint}/${this.bucket}/`);
+            try {
+                const host = new URL(this.uploadEndpoint).host;
+                prefixes.push(`https://${this.bucket}.${host}/`);
+                prefixes.push(`https://${this.bucket}.${host.replace('.digitaloceanspaces.com', '.cdn.digitaloceanspaces.com')}/`);
+            } catch {
+                /* no endpoint host: only the CDN prefix applies */
+            }
+        }
+        const prefix = prefixes.find((p) => url.startsWith(p));
+        if (!prefix) return null;
+        const key = decodeURIComponent(url.slice(prefix.length).split(/[?#]/)[0]);
+        return key && !key.split('/').includes('..') ? key : null;
+    }
+
     /** Extracts the storage key from a full CDN URL. */
     extractKeyFromUrl(url: string): string {
         if (!url) return '';

@@ -211,7 +211,7 @@ describe('Student Photo History', () => {
     it('creates a student_photo_history row on standard photo upload', async () => {
       const mockFile = {
         originalname: 'profile.jpg',
-        buffer: Buffer.from('fake-data'),
+        buffer: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]),
         mimetype: 'image/jpeg',
       } as any;
 
@@ -235,7 +235,7 @@ describe('Student Photo History', () => {
     it('does not create a history row for temporary (parent) uploads', async () => {
       const mockFile = {
         originalname: 'profile.jpg',
-        buffer: Buffer.from('fake-data'),
+        buffer: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]),
         mimetype: 'image/jpeg',
       } as any;
 

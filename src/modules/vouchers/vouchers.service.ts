@@ -25,11 +25,13 @@ import { BulkVoucherLogicService } from './bulk-voucher-logic.service';
 import { BatchPreviewDto } from './dto/batch-preview.dto';
 import { getMonthlyFeeDates } from '../bulk-voucher-jobs/utils/bulk-date.utils';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
-import { VoucherNotificationService } from './voucher-notification.service';
+import { VoucherNotificationService, dateFromPktKey, pktDateKey } from './voucher-notification.service';
 import archiver from 'archiver';
 import { PDFDocument } from 'pdf-lib';
 import { orderVoucherHeads, OrderableHead } from './voucher-head-order.util';
+import { discountLeftUnusedByCash } from './discount-overcollection';
 import { isFatherRelationship } from './invalidate-unpaid-pdfs';
+import { countVoucherStatuses } from './voucher-status-counts';
 import type { Response } from 'express';
 import { ScopeService } from '../../common/scope/scope.service';
 import type { IJwtStaffPayload } from '../auth/interfaces/jwt-payload.interface';
@@ -282,6 +284,28 @@ export function splitBalanceSurcharges(
         });
     }
     return rows;
+}
+
+/**
+ * TAFSD-622: the status of a voucher that owes money and has had nothing paid on
+ * it. Every path that puts a voucher back to unpaid (split undo, reactivating a
+ * superseded voucher, clearing or reversing a deposit, un-waive) uses this, so it
+ * lands where the midnight scheduler (vouchers-scheduler.service.ts) would put it:
+ * EXPIRED once the validity date has passed, else OVERDUE once the due date has,
+ * else UNPAID. Those paths used to choose only between OVERDUE and UNPAID, so a
+ * voucher that had expired came back OVERDUE until the next night (CC 7542's
+ * #14186, 27 Nov). "Today" is the Pakistan date, compared against the @db.Date
+ * columns at UTC midnight, exactly as the scheduler compares them.
+ */
+export function unpaidVoucherStatus(
+    dueDate: Date | string | null | undefined,
+    validityDate: Date | string | null | undefined,
+    now: Date = new Date(),
+): 'EXPIRED' | 'OVERDUE' | 'UNPAID' {
+    const today = dateFromPktKey(pktDateKey(now));
+    if (validityDate && new Date(validityDate) < today) return 'EXPIRED';
+    if (dueDate && new Date(dueDate) < today) return 'OVERDUE';
+    return 'UNPAID';
 }
 
 /**
@@ -724,6 +748,22 @@ export class VouchersService {
         return row?.value === 'true';
     }
 
+    // TAFSD-625: the REVISED stamp (TAFSD-419) and the repeat PAY IMMEDIATELY
+    // "FINAL NOTICE" line (TAFSD-420) are paused. Each stays off unless its
+    // app_config row is 'true'; a missing row means off. While off, no new
+    // voucher is flagged and no PDF draws the line, including vouchers flagged
+    // before the pause. Setting the row to 'true' restores the old behaviour.
+    private async voucherStampFlags(
+        client: Pick<Prisma.TransactionClient, 'app_config'>,
+    ): Promise<{ revised: boolean; repeat: boolean }> {
+        const rows = await client.app_config.findMany({
+            where: { key: { in: ['voucher_revised_enabled', 'pay_immediately_repeat_enabled'] } },
+            select: { key: true, value: true },
+        });
+        const on = (key: string) => rows.some((r) => r.key === key && r.value === 'true');
+        return { revised: on('voucher_revised_enabled'), repeat: on('pay_immediately_repeat_enabled') };
+    }
+
     /**
      * The head that defines a split's balance-voucher period: the one on the
      * voucher's own fee_date (the "current period" head), else the first head.
@@ -903,8 +943,14 @@ export class VouchersService {
                 isPayImmediate(arrearsInfo) &&
                 (await this.isPayImmediateEnabled(tx));
             // TAFSD-420. Read here, before step 6 voids the voucher it looks at.
+            // TAFSD-625: both stamps are paused unless switched on in app_config.
+            const stampFlags =
+                payImmediate || dto.is_revised === true
+                    ? await this.voucherStampFlags(tx)
+                    : { revised: false, repeat: false };
             const payImmediateRepeat =
                 payImmediate &&
+                stampFlags.repeat &&
                 isRepeatPayImmediate(
                     await this.findPreviousVoucherForRepeat(tx, dto.student_id, feeDate!),
                     feeDate!,
@@ -1030,7 +1076,7 @@ export class VouchersService {
                     surcharge_waived_by: dto.waived_by || null,
                     pay_immediately: payImmediate,
                     pay_immediately_repeat: payImmediateRepeat,
-                    is_revised: dto.is_revised === true,
+                    is_revised: stampFlags.revised && dto.is_revised === true,
                     generated_by_name: generatorName ?? null,
                     generated_at: new Date(),
                     bulk_voucher_job_id: bulkVoucherJobId ?? null,
@@ -1653,7 +1699,7 @@ export class VouchersService {
             // Fetch all IDs matching the filter for custom sorting in JS
             const allMatching = await this.prisma.vouchers.findMany({
                 where,
-                select: { id: true, status: true, issue_date: true, student_id: true },
+                select: { id: true, status: true, issue_date: true },
             });
 
             // Default sort: most recent first, regardless of status.
@@ -1663,20 +1709,6 @@ export class VouchersService {
                 if (timeA !== timeB) return timeB - timeA; // desc issue_date
                 return b.id - a.id; // desc id
             });
-
-            // Vouchers may only be deleted in descending (most-recent-first) order per
-            // student. Since allMatching is already sorted most-recent-first, each
-            // student's first appearance here is their latest voucher overall — this
-            // is scoped to `where` (e.g. within a single-student filter), which matches
-            // what the frontend list actually shows.
-            const latestVoucherIdByStudent = new Set<number>();
-            const seenStudents = new Set<number>();
-            for (const v of allMatching) {
-                if (!seenStudents.has(v.student_id)) {
-                    seenStudents.add(v.student_id);
-                    latestVoucherIdByStudent.add(v.id);
-                }
-            }
 
             const total = allMatching.length;
             const paginatedIds = allMatching.slice(skip, skip + take).map(v => v.id);
@@ -1692,25 +1724,19 @@ export class VouchersService {
             // Restore sorted order
             const vouchers = unsortedVouchers.sort((a, b) => paginatedIds.indexOf(a.id) - paginatedIds.indexOf(b.id));
 
+            // Delete and Regenerate only work on the student's latest voucher of
+            // ALL their vouchers (remove() and regenerate() look it up with no
+            // filters, issue_date desc then id desc). Working it out from the
+            // filtered rows would offer them on a voucher that isn't the newest
+            // when a status or date filter hides the newer one (TAFSD-617).
+            const latestVoucherIdByStudent = await this.latestVoucherIdsFor(
+                vouchers.map((v) => v.student_id),
+            );
+
             // Status breakdown is derived from the SAME rows the list is built from
             // (allMatching == every voucher matching `where`, status filter included),
             // so the cards always reconcile with Total and with the filtered list.
-            // PARTIALLY_PAID and any null status fall into `unpaid`.
-            const statusStats = {
-                paid: 0,
-                unpaid: 0,
-                overdue: 0,
-                void: 0,
-                expired: 0
-            };
-
-            allMatching.forEach(v => {
-                if (v.status === 'PAID') statusStats.paid += 1;
-                else if (v.status === 'VOID') statusStats.void += 1;
-                else if (v.status === 'EXPIRED') statusStats.expired += 1;
-                else if (v.status === 'OVERDUE') statusStats.overdue += 1;
-                else statusStats.unpaid += 1;
-            });
+            const statusStats = countVoucherStatuses(allMatching);
 
             return {
                 items: vouchers.map((v) => ({
@@ -1731,6 +1757,24 @@ export class VouchersService {
                 `Voucher query failed: ${err?.message ?? 'Unknown error'}`,
             );
         }
+    }
+
+    /**
+     * The id of each student's latest voucher, of all their vouchers whatever
+     * their status: the same lookup remove() and regenerate() make (issue_date
+     * desc, then id desc; Postgres sorts a null issue_date first, as Prisma's
+     * findFirst does there).
+     */
+    private async latestVoucherIdsFor(studentIds: number[]): Promise<Set<number>> {
+        const ids = [...new Set(studentIds)];
+        if (ids.length === 0) return new Set();
+        const rows = await this.prisma.$queryRaw<{ id: number }[]>`
+            SELECT DISTINCT ON (student_id) id
+            FROM public.vouchers
+            WHERE student_id IN (${Prisma.join(ids)})
+            ORDER BY student_id, issue_date DESC, id DESC
+        `;
+        return new Set(rows.map((r) => Number(r.id)));
     }
 
     async findPendingRelease(filters: {
@@ -1938,8 +1982,14 @@ export class VouchersService {
         const payImmediate = voucher.pay_immediately === true && !paidStamp && !waived;
         // TAFSD-419/420: same reasoning, and the same exceptions. A receipt or a
         // write-off is the final word on the bill, so neither says REVISED.
-        const payImmediateRepeat = payImmediate && voucher.pay_immediately_repeat === true;
-        const revised = voucher.is_revised === true && !paidStamp && !waived && voucher.status !== 'WAIVED';
+        // TAFSD-625: while a stamp is paused, a row flagged earlier prints without it.
+        const stampFlags =
+            voucher.is_revised === true || voucher.pay_immediately_repeat === true
+                ? await this.voucherStampFlags(this.prisma)
+                : { revised: false, repeat: false };
+        const payImmediateRepeat = payImmediate && stampFlags.repeat && voucher.pay_immediately_repeat === true;
+        const revised =
+            stampFlags.revised && voucher.is_revised === true && !paidStamp && !waived && voucher.status !== 'WAIVED';
 
         // Is EVERY head on this voucher written off, or only some of them? The two
         // read completely differently on the challan and must not be conflated:
@@ -3202,8 +3252,9 @@ export class VouchersService {
                 `Voucher #${voucherId} has been voided and superseded by a newer voucher. Record the deposit against the newer voucher instead.`,
             );
         }
-        // EXPIRED vouchers are allowed to receive deposits (fill at own risk) —
-        // the frontend surfaces a warning but does not block the operation.
+        // EXPIRED vouchers can take a deposit at the counter (TAFSD-618, the
+        // status table in the root CLAUDE.md). The deposit page warns first; only
+        // the bank (UBL, code 04) refuses them. Do not add EXPIRED to this guard.
 
         if (voucher.status === 'PAID') {
             throw new BadRequestException(
@@ -3568,6 +3619,7 @@ export class VouchersService {
                         distributionHeadIds,
                         depositRecord.id,
                     );
+                    await this.assertDiscountNotPaidInCashInTx(tx, voucherId, headsTotal);
                 }
 
                 // ── Step D: Update late_fee_deposited on voucher ───────────────
@@ -3634,10 +3686,8 @@ export class VouchersService {
                     nextVoucherStatus = 'PAID';
                 } else if (hasAnyDeposit) {
                     nextVoucherStatus = 'PARTIALLY_PAID';
-                } else if (isOverdue) {
-                    nextVoucherStatus = 'OVERDUE';
                 } else {
-                    nextVoucherStatus = 'UNPAID';
+                    nextVoucherStatus = unpaidVoucherStatus(refreshed.due_date, refreshed.validity_date);
                 }
 
                 if (nextVoucherStatus !== refreshed.status) {
@@ -3851,6 +3901,51 @@ export class VouchersService {
      * Returns the total amount actually applied (0 if there's no discount on
      * this voucher, or no capacity left).
      */
+    /**
+     * TAFSD-581: refuse a deposit whose cash pays every head in full while the
+     * voucher's discount is left unused. See discountLeftUnusedByCash. Runs
+     * after applyDiscountCreditInTx inside recordDeposit's transaction, so a
+     * refusal rolls the whole deposit back. Forfeiting a discount is done by
+     * removing the discount row, not by collecting over it.
+     */
+    private async assertDiscountNotPaidInCashInTx(
+        tx: Prisma.TransactionClient,
+        voucherId: number,
+        cashToHeads: Prisma.Decimal,
+    ): Promise<void> {
+        const heads = await tx.voucher_heads.findMany({
+            where: { voucher_id: voucherId },
+            include: { student_fees: true },
+        });
+        const discountCapacity = heads
+            .filter((h) => h.student_fees?.is_discount)
+            .reduce((sum, h) => sum.add(new Prisma.Decimal(h.student_fees!.amount ?? 0)), new Prisma.Decimal(0));
+        if (discountCapacity.lte(0)) return;
+
+        const consumedAgg = await tx.deposit_allocations.aggregate({
+            where: { voucher_id: voucherId, type: 'DISCOUNT' },
+            _sum: { amount: true },
+        });
+        const headsStillShort = heads
+            .filter((h) => !h.student_fees?.is_discount && h.waived !== true && h.student_fees?.status !== 'WAIVED')
+            .reduce((sum, h) => sum.add(Prisma.Decimal.max(new Prisma.Decimal(h.balance ?? 0), 0)), new Prisma.Decimal(0));
+
+        const over = discountLeftUnusedByCash({
+            discountCapacity,
+            discountConsumed: new Prisma.Decimal(consumedAgg._sum.amount ?? 0),
+            headsStillShort,
+            cashToHeads,
+        });
+        if (over.gt(0)) {
+            const rs = (d: Prisma.Decimal) => `Rs. ${Number(d.toFixed(0)).toLocaleString('en-US')}`;
+            throw new BadRequestException(
+                `Voucher #${voucherId} carries a discount of ${rs(discountCapacity)}, and this deposit pays every fee head ` +
+                `in full, so ${rs(over)} of the discount would go unused and be recorded as cash. ` +
+                `Enter ${rs(over)} less on the fee heads. If the discount no longer applies, remove it before recording the full amount.`,
+            );
+        }
+    }
+
     /** Public — MeezanService's bank auto-reconciliation flow also uses this. */
     async applyDiscountCreditInTx(
         tx: Prisma.TransactionClient,
@@ -4196,10 +4291,8 @@ export class VouchersService {
                     nextStatus = 'PAID';
                 } else if (hasAnyDeposit) {
                     nextStatus = 'PARTIALLY_PAID';
-                } else if (isOverdue) {
-                    nextStatus = 'OVERDUE';
                 } else {
-                    nextStatus = 'UNPAID';
+                    nextStatus = unpaidVoucherStatus(refreshed.due_date, refreshed.validity_date);
                 }
 
                 await tx.vouchers.update({
@@ -4235,6 +4328,24 @@ export class VouchersService {
     }
 
     async clearDeposit(voucherId: number, depositId: number, changedBy: string = 'system', user?: IJwtStaffPayload) {
+        return (await this.clearDepositWithOutcome(voucherId, depositId, changedBy, user)).voucher;
+    }
+
+    /**
+     * clearDeposit(), plus which of its three things happened (TAFSD-618), so
+     * the reversal message says what really became of the voucher:
+     *  - SPLIT_UNDONE: a clean split was reversed. The original voucher is live
+     *    again with its heads ISSUED and unpaid; both split vouchers are deleted.
+     *  - VOUCHER_DELETED: a PAID split voucher (legacy, or one the clean undo
+     *    could not handle) was deleted and its heads reset to NOT_ISSUED.
+     *  - RECALCULATED: the voucher stays, recomputed from the payments left.
+     */
+    async clearDepositWithOutcome(
+        voucherId: number,
+        depositId: number,
+        changedBy: string = 'system',
+        user?: IJwtStaffPayload,
+    ): Promise<{ voucher: any; outcome: 'SPLIT_UNDONE' | 'VOUCHER_DELETED' | 'RECALCULATED' }> {
         // Fetch with full include so the PAID path can run the deletion logic.
         const voucher = await this.prisma.vouchers.findUnique({
             where: { id: voucherId },
@@ -4348,6 +4459,7 @@ export class VouchersService {
                 // runs) and for marker splits whose full-undo bailed for a non-independent-deposit
                 // reason (multi-level / re-split / unexpected shape).
                 await this._destroyVoucherInTx(voucherId, voucher as any, tx, true, auditEvents);
+                await this._settleFeesAfterReversalInTx(tx, affectedFeeIds);
                 voucherDestroyed = true;
             } else {
                 // ── PAID (non-split) / PARTIALLY_PAID / UNPAID path: recalculate from the
@@ -4476,10 +4588,8 @@ export class VouchersService {
                     nextStatus = 'PAID';
                 } else if (hasAnyDeposit) {
                     nextStatus = 'PARTIALLY_PAID';
-                } else if (isOverdue) {
-                    nextStatus = 'OVERDUE';
                 } else {
-                    nextStatus = 'UNPAID';
+                    nextStatus = unpaidVoucherStatus(refreshed.due_date, refreshed.validity_date);
                 }
 
                 // `refreshed` was read before the status write below, so its status
@@ -4527,9 +4637,10 @@ export class VouchersService {
         // The PAID + split delete path and the full split-undo both remove this voucher —
         // nothing to fetch back in either case. A split voucher that another deposit still
         // funds took the recompute branch and still exists, so it is fetched back.
-        if (fullUndoHandled || voucherDestroyed) return null;
+        if (fullUndoHandled) return { voucher: null, outcome: 'SPLIT_UNDONE' };
+        if (voucherDestroyed) return { voucher: null, outcome: 'VOUCHER_DELETED' };
 
-        return this.findOne(voucherId);
+        return { voucher: await this.findOne(voucherId), outcome: 'RECALCULATED' };
     }
 
     /**
@@ -4563,7 +4674,20 @@ export class VouchersService {
             where: { split_parent_id: parentId },
             include: { voucher_heads: { include: { student_fees: true } } },
         });
-        if (children.length !== 2) return false;
+        // A split that discarded its balance voucher (balance_disposition DO_NOT_ISSUE)
+        // leaves ONE child, the paid receipt. TAFSD-613: it used to bail here, so clearing
+        // its deposit took the fallback destroy path, which leaves the receipt's older
+        // (arrear) heads marked PAID with no money behind them (CC 7542, 25 Nov 2026).
+        // The balance side is rebuilt instead, and only when it reconciles exactly to
+        // the original voucher's stored total; anything else still bails.
+        let rebuiltBalanceSide: Array<{ sf: any; net: Prisma.Decimal }> = [];
+        if (children.length === 1) {
+            const rebuilt = await this._rebuildDiscardedBalanceSideInTx(tx, parent, children[0]);
+            if (!rebuilt) return false;
+            rebuiltBalanceSide = rebuilt;
+        } else if (children.length !== 2) {
+            return false;
+        }
         for (const c of children) {
             if (c.status === 'VOID') return false;
             const grandchildren = await tx.vouchers.count({ where: { split_parent_id: c.id } });
@@ -4599,7 +4723,18 @@ export class VouchersService {
         // ─────────────────────────────────────────────────────────────────────
         // Guard passed — perform the clean full-undo.
         // ─────────────────────────────────────────────────────────────────────
-        const allChildHeads = children.flatMap((c: any) => c.voucher_heads);
+        // In the one-child case the discarded balance voucher's heads are stood in for by
+        // the rebuilt balance side, so every step below treats both shapes alike.
+        const allChildHeads = [
+            ...children.flatMap((c: any) => c.voucher_heads),
+            ...rebuiltBalanceSide.map(({ sf, net }) => ({
+                student_fee_id: sf.id,
+                net_amount: net,
+                discount_amount: new Prisma.Decimal(0),
+                discount_label: null,
+                student_fees: sf,
+            })),
+        ];
 
         // 1. Merge each partial-split PAID fee row back into its BALANCE row, restoring
         //    the original amount and ISSUED status. Single-level only (guarded above).
@@ -4698,6 +4833,19 @@ export class VouchersService {
             }
         }
 
+        // 2b. The rebuilt balance rows were put back to NOT_ISSUED by the split; the
+        //     reactivated parent holds them again. (A merged balance row was already set
+        //     ISSUED in step 1.)
+        const rebuiltIssueIds = rebuiltBalanceSide
+            .map(({ sf }) => sf.id)
+            .filter((id: number) => ![...mergedPaidToBalance.values()].includes(id));
+        if (rebuiltIssueIds.length > 0) {
+            await tx.student_fees.updateMany({
+                where: { id: { in: rebuiltIssueIds }, status: 'NOT_ISSUED' },
+                data: { status: 'ISSUED' } as any,
+            });
+        }
+
         // 3. Aggregate the parent's heads: group child heads by their restored fee row,
         //    summing the net (paid-side net + balance-side net = original net).
         const headAgg = new Map<number, { net: Prisma.Decimal; discount: Prisma.Decimal; label: string | null }>();
@@ -4745,12 +4893,11 @@ export class VouchersService {
             data: { amount_paid: new Prisma.Decimal(0) },
         });
 
-        // 7. Reactivate the parent voucher (OVERDUE if its due date has passed, else UNPAID).
-        const today = new Date(); today.setHours(0, 0, 0, 0);
-        const due = new Date(parent.due_date); due.setHours(0, 0, 0, 0);
+        // 7. Reactivate the parent voucher: EXPIRED / OVERDUE / UNPAID by its dates (TAFSD-622).
+        const reactivatedStatus = unpaidVoucherStatus(parent.due_date, parent.validity_date);
         await tx.vouchers.update({
             where: { id: parent.id },
-            data: { status: due < today ? 'OVERDUE' : 'UNPAID', late_fee_deposited: new Prisma.Decimal(0) } as any,
+            data: { status: reactivatedStatus, late_fee_deposited: new Prisma.Decimal(0) } as any,
         });
 
         // 8. Delete the deposit if it is now fully orphaned.
@@ -4764,7 +4911,6 @@ export class VouchersService {
             `clearDeposit: full split-undo — reactivated voucher #${parent.id}, deleted split children [${childIds.join(', ')}], reversed deposit #${depositId}.`,
         );
 
-        const reactivatedStatus = due < today ? 'OVERDUE' : 'UNPAID';
         auditEvents?.push({
             entity_type: 'VOUCHER',
             entity_id: String(parent.id),
@@ -4773,9 +4919,119 @@ export class VouchersService {
             old_value: 'VOID',
             new_value: reactivatedStatus,
             student_id: parent.student_id,
-            note: `Split fully reversed after clearing deposit #${depositId}: original Voucher #${parent.id} (no. ${parent.voucher_number || 'N/A'}) reactivated (status → ${reactivatedStatus}) with its fees restored to Issued/unpaid, and its two split children [#${childIds.join(', #')}] deleted.`,
+            note: `Split fully reversed after clearing deposit #${depositId}: original Voucher #${parent.id} (no. ${parent.voucher_number || 'N/A'}) reactivated (status → ${reactivatedStatus}) with its fees restored to Issued/unpaid, and ${childIds.length === 2 ? `its two split children [#${childIds.join(', #')}]` : `its split receipt #${childIds[0]} (the balance had not been issued)`} deleted.`,
         });
         return true;
+    }
+
+    /**
+     * TAFSD-613. A split with balance_disposition DO_NOT_ISSUE deletes the balance
+     * voucher it would have created and puts its rows back to NOT_ISSUED, so nothing
+     * records which heads the original voucher held on the unpaid side. To undo such a
+     * split the unpaid side is rebuilt from what the split leaves behind:
+     *   - the BALANCE row of every PARTIAL row on the paid receipt (split_pair_id), and
+     *   - the student's unbilled rows on or before the original's fee date that no
+     *     live voucher holds (the fully unpaid heads the split routed to the balance).
+     * It is accepted only when the receipt's heads plus these rows add up exactly to
+     * the original voucher's stored fee total (total_payable_before_due less its own
+     * arrear surcharges and reprint fee). Anything that has moved since the split (a
+     * row billed on a newer voucher, a discount on the unpaid side, a head added
+     * later) breaks the sum and returns null, and the caller falls back.
+     */
+    private async _rebuildDiscardedBalanceSideInTx(
+        tx: any,
+        parent: any,
+        child: any,
+    ): Promise<Array<{ sf: any; net: Prisma.Decimal }> | null> {
+        if (!parent.fee_date) return null;
+        const childSfs = (child.voucher_heads as any[]).map((h) => h.student_fees).filter(Boolean);
+        const childFeeIds = (child.voucher_heads as any[])
+            .map((h) => h.student_fee_id)
+            .filter((id: any): id is number => id != null);
+
+        const partialRows = childSfs.filter((sf: any) =>
+            ((sf.description_prefix ?? '') as string).startsWith('PARTIAL PAYMENT OF'));
+        // A legacy PARTIAL row with no pointer to its balance row can't be paired safely.
+        if (partialRows.some((sf: any) => sf.split_pair_id == null)) return null;
+        const pairIds: number[] = partialRows.map((sf: any) => sf.split_pair_id);
+
+        const liveHeld = (ids: number[]) =>
+            tx.voucher_heads.count({
+                where: { student_fee_id: { in: ids }, vouchers: { status: { not: 'VOID' } } },
+            });
+
+        const pairRows = pairIds.length
+            ? await tx.student_fees.findMany({ where: { id: { in: pairIds } } })
+            : [];
+        if (pairRows.length !== pairIds.length) return null;
+        if (pairRows.some((r: any) => r.status !== 'NOT_ISSUED' || new Prisma.Decimal(r.amount_paid ?? 0).gt(0))) {
+            return null;
+        }
+        if (pairIds.length && (await liveHeld(pairIds)) > 0) return null;
+
+        const loose = await tx.student_fees.findMany({
+            where: {
+                student_id: parent.student_id,
+                status: 'NOT_ISSUED',
+                is_discount: false,
+                is_arrear_surcharge: false,
+                fee_date: { lte: parent.fee_date },
+                id: { notIn: [...childFeeIds, ...pairIds] },
+                voucher_heads: { none: { vouchers: { status: { not: 'VOID' } } } },
+            },
+        });
+        if (loose.some((r: any) => new Prisma.Decimal(r.amount_paid ?? 0).gt(0))) return null;
+
+        const surcharges = (parent.voucher_arrear_surcharges ?? []) as any[];
+        const surchargeTotal = surcharges
+            .filter((s) => !s.waived)
+            .reduce((sum, s) => sum.add(new Prisma.Decimal(s.amount ?? 0)), new Prisma.Decimal(0));
+        const reprint = parent.reprint_fee_charge ? new Prisma.Decimal(parent.reprint_fee_amount ?? 0) : new Prisma.Decimal(0);
+        const expectedHeads = new Prisma.Decimal(parent.total_payable_before_due ?? 0).sub(surchargeTotal).sub(reprint);
+
+        const childNet = (child.voucher_heads as any[])
+            .reduce((sum, h) => sum.add(new Prisma.Decimal(h.net_amount ?? 0)), new Prisma.Decimal(0));
+        const rebuilt = [...pairRows, ...loose].map((sf: any) => ({ sf, net: new Prisma.Decimal(sf.amount ?? 0) }));
+        const rebuiltNet = rebuilt.reduce((sum, r) => sum.add(r.net), new Prisma.Decimal(0));
+
+        if (!childNet.add(rebuiltNet).eq(expectedHeads)) {
+            this.logger.warn(
+                `clearDeposit: split #${parent.id} left no balance voucher and its unpaid side doesn't reconcile ` +
+                `(receipt ${childNet} + unbilled ${rebuiltNet} ≠ ${expectedHeads}); not undoing the split.`,
+            );
+            return null;
+        }
+        return rebuilt;
+    }
+
+    /**
+     * TAFSD-613. After clearDeposit destroys a voucher, every fee the deposit paid is
+     * re-derived from the allocations that survive (finance rule 7), and one left
+     * unpaid with no live voucher holding it goes back to NOT_ISSUED for the next run.
+     * _destroyVoucherInTx only resets the voucher's current-period heads, so an older
+     * head the deposit paid used to stay PAID with nothing behind it. Fee rows the
+     * destroy already removed (merged split halves) are simply not found.
+     */
+    private async _settleFeesAfterReversalInTx(tx: any, feeIds: number[]): Promise<void> {
+        if (feeIds.length === 0) return;
+        await this._recomputeFeesFromAllocationsInTx(tx, feeIds);
+        const unpaid = await tx.student_fees.findMany({
+            where: { id: { in: feeIds }, status: 'ISSUED', is_discount: false },
+            select: { id: true },
+        });
+        if (unpaid.length === 0) return;
+        const held = await tx.voucher_heads.findMany({
+            where: { student_fee_id: { in: unpaid.map((r: any) => r.id) }, vouchers: { status: { not: 'VOID' } } },
+            select: { student_fee_id: true },
+        });
+        const heldSet = new Set(held.map((h: any) => h.student_fee_id));
+        const free = unpaid.map((r: any) => r.id).filter((id: number) => !heldSet.has(id));
+        if (free.length > 0) {
+            await tx.student_fees.updateMany({
+                where: { id: { in: free } },
+                data: { status: 'NOT_ISSUED', issue_date: null, due_date: null, validity_date: null } as any,
+            });
+        }
     }
 
     /** Resolve the logged-in staff member's full name for the "Generated By" stamp on a voucher PDF. */
@@ -5234,7 +5490,14 @@ export class VouchersService {
 
         // TAFSD-419: an explicit regenerate may turn the REVISED stamp on or off.
         // Written before the render below, which reads the stamp from the row.
-        if (opts?.force && opts.is_revised !== undefined && !finalPaidStamp && !finalWaived) {
+        // TAFSD-625: while REVISED is paused it can still be turned off, not on.
+        if (
+            opts?.force &&
+            opts.is_revised !== undefined &&
+            !finalPaidStamp &&
+            !finalWaived &&
+            (opts.is_revised === false || (await this.voucherStampFlags(this.prisma)).revised)
+        ) {
             await this.setVoucherRevised(voucherId, opts.is_revised, opts.changedBy ?? generatedByName ?? 'system');
         }
 
@@ -5902,7 +6165,13 @@ export class VouchersService {
             const payImmediate = await this.splitPayImmediate(tx, original, allHeads);
             // TAFSD-420: the balance is the same bill again, so it keeps the level
             // of the voucher being split rather than escalating it.
-            const payImmediateRepeat = payImmediate && (original as any).pay_immediately_repeat === true;
+            // TAFSD-625: both stamps are paused unless switched on in app_config.
+            const stampFlags =
+                payImmediate || dto.is_revised === true
+                    ? await this.voucherStampFlags(tx)
+                    : { revised: false, repeat: false };
+            const payImmediateRepeat =
+                payImmediate && stampFlags.repeat && (original as any).pay_immediately_repeat === true;
             if (payImmediate && !dto.pay_immediately_custom_dates) {
                 dueDate = payImmediateDueDate(issueDate);
                 validityDate = dueDate;
@@ -6189,7 +6458,7 @@ export class VouchersService {
                     pay_immediately_repeat: payImmediateRepeat,
                     // TAFSD-419: a PAY IMMEDIATELY balance is always REVISED; any other
                     // balance only when the issuer asks for it.
-                    is_revised: payImmediate || dto.is_revised === true,
+                    is_revised: stampFlags.revised && (payImmediate || dto.is_revised === true),
                     // A new voucher of its own — it inherits none of the original's
                     // issuance traits (see CLAUDE.md). It wasn't produced by the
                     // original's bulk job, and it is released now (or held) exactly
@@ -6743,14 +7012,23 @@ export class VouchersService {
 
         // VOID is a manual override (superseded voucher) — never recalculate it.
         // PAID is also definitional — hardcoded by deposit flow or split transaction.
-        // EXPIRED is set by the validity-date cron and must not be overridden back to OVERDUE.
         // WAIVED is a manual write-off (see waiveVoucher) — only un-waive restores it.
         // Re-deriving it from student_fees breaks split vouchers where a head only
         // covers a *portion* of the underlying student_fee amount.
+        //
+        // EXPIRED is NOT terminal here (TAFSD-581). It is a live voucher whose
+        // validity window closed, and recordDeposit still accepts deposits on it,
+        // so it needs the same derived balances as OVERDUE. It used to take this
+        // early return, which attached no total_balance / total_discount_unapplied:
+        // the deposit page then fell back to summing the heads and skipped any
+        // attached discount, asking for the gross amount. Voucher 14176 printed
+        // Rs 233,943 after due, the deposit page asked for Rs 273,599, and that is
+        // what was recorded; the Rs 39,656 discount was never used. Its status is
+        // still kept as EXPIRED below — the validity-date cron set it and it must
+        // not be overridden back to OVERDUE.
         if (
             voucher.status === 'VOID' ||
             voucher.status === 'PAID' ||
-            voucher.status === 'EXPIRED' ||
             voucher.status === 'WAIVED'
         ) {
             const getAcademicMonthIndex = (m: number) => m >= 8 ? m - 8 : m + 4;
@@ -7036,7 +7314,9 @@ export class VouchersService {
             sf_net_total: sfNetTotal.add(surchargeNetTotal).toFixed(2),
             sf_gross_total: sfGrossTotal.add(surchargeNetTotal).toFixed(2),
             sf_discount_total: sfDiscountTotal.toFixed(2),
-            status: computedStatus,
+            // EXPIRED is the cron's call (see the early return above): keep it
+            // unless a deposit has actually settled the voucher.
+            status: voucher.status === 'EXPIRED' && computedStatus !== 'PAID' ? 'EXPIRED' : computedStatus,
             // Add explicitly for frontend convenience
             surcharge_balance: surchargeRemTotal.toFixed(2),
             head_balance: totalRemHeads.toFixed(2),
@@ -7551,7 +7831,7 @@ export class VouchersService {
         // new combined voucher) are unaffected and all reactivate, as before.
         const today = new Date();
         today.setHours(0, 0, 0, 0);
-        const supersededById = new Map<number, { id: number; due_date: Date }>();
+        const supersededById = new Map<number, { id: number; due_date: Date; validity_date: Date | null }>();
 
         if (reactivate) {
             const linked = await tx.vouchers.findMany({
@@ -7560,7 +7840,7 @@ export class VouchersService {
                     student_id: voucher.student_id,
                     status: 'VOID',
                 },
-                select: { id: true, due_date: true },
+                select: { id: true, due_date: true, validity_date: true },
             });
             for (const v of linked) supersededById.set(v.id, v);
         }
@@ -7580,7 +7860,7 @@ export class VouchersService {
             const candidates = overlappingIds.length > 0
                 ? await tx.vouchers.findMany({
                     where: { id: { in: overlappingIds }, student_id: voucher.student_id, status: 'VOID' },
-                    select: { id: true, due_date: true },
+                    select: { id: true, due_date: true, validity_date: true },
                 })
                 : [];
 
@@ -7622,7 +7902,7 @@ export class VouchersService {
             }
         }
 
-        const supersededVouchers: { id: number; due_date: Date }[] = [...supersededById.values()];
+        const supersededVouchers: { id: number; due_date: Date; validity_date: Date | null }[] = [...supersededById.values()];
 
         // !! AI AGENTS / ASSISTANTS: DO NOT MODIFY STEP 2 BELOW !!
         // This is the merge/reversal counterpart of the split mechanism documented
@@ -7825,12 +8105,10 @@ export class VouchersService {
 
         // STEP 7: Reactivate superseded VOID vouchers. Its heads and status are re-derived
         //         from the allocations that still stand on it: PARTIALLY_PAID if any payment
-        //         survives, otherwise OVERDUE if due_date passed, else UNPAID.
+        //         survives, otherwise EXPIRED / OVERDUE / UNPAID by its dates (TAFSD-622).
         for (const sv of supersededVouchers) {
-            const svDue = new Date(sv.due_date);
-            svDue.setHours(0, 0, 0, 0);
             const svPaid = await this._recomputeVoucherHeadsFromAllocationsInTx(tx, sv.id);
-            const newStatus = svPaid.anyDeposit ? 'PARTIALLY_PAID' : svDue < today ? 'OVERDUE' : 'UNPAID';
+            const newStatus = svPaid.anyDeposit ? 'PARTIALLY_PAID' : unpaidVoucherStatus(sv.due_date, sv.validity_date);
             const svRow = await tx.vouchers.update({
                 where: { id: sv.id },
                 data: { status: newStatus, superseded_by_voucher_id: null } as any,
@@ -8238,16 +8516,12 @@ export class VouchersService {
             (h) => h.student_fees && !h.student_fees.is_discount && (h.waived || h.student_fees.status === 'WAIVED'),
         );
 
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        const due = voucher.due_date ? new Date(voucher.due_date) : null;
-        if (due) due.setHours(0, 0, 0, 0);
         const surchargePaid = await this.prisma.voucher_arrear_surcharges.count({
             where: { voucher_id: id, amount_paid: { gt: 0 } },
         });
         const moneyOnVoucher =
             surchargePaid > 0 || voucher.voucher_heads.some((h) => Number(h.amount_deposited ?? 0) > 0);
-        const restoredStatus = moneyOnVoucher ? 'PARTIALLY_PAID' : due && due < today ? 'OVERDUE' : 'UNPAID';
+        const restoredStatus = moneyOnVoucher ? 'PARTIALLY_PAID' : unpaidVoucherStatus(voucher.due_date, voucher.validity_date);
 
         await this.prisma.$transaction(async (tx) => {
             for (const h of waivedHeads) {

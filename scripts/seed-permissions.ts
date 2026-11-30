@@ -55,6 +55,16 @@ const permissionsList = [
     { key: 'finance.family_credit.view', module: 'Finance Operations', description: 'Open Family Credit' },
     // TAFSD-556: granted with the Not Enrolled Check-ins tile, per person.
     { key: 'attendance.non_enrolled_check_ins.view', module: 'HR & Attendance', description: 'Open Not Enrolled Check-ins' },
+    // TAFSD-605: granted with the Extracurricular Fees tiles, per person.
+    { key: 'extracurricular.fee_heads.view', module: 'Extracurricular Fees', description: 'Open Extracurricular Fee Heads' },
+    { key: 'extracurricular.class_schedule.view', module: 'Extracurricular Fees', description: 'Open Extracurricular Class Amounts' },
+    { key: 'extracurricular.student_charges.view', module: 'Extracurricular Fees', description: 'Open Extracurricular Student Charges' },
+    { key: 'extracurricular.single_voucher.view', module: 'Extracurricular Fees', description: 'Open Extracurricular Single Voucher' },
+    { key: 'extracurricular.bulk_voucher.view', module: 'Extracurricular Fees', description: 'Open Extracurricular Bulk Voucher' },
+    { key: 'extracurricular.vouchers.view', module: 'Extracurricular Fees', description: 'Open Extracurricular Vouchers' },
+    { key: 'extracurricular.receive_deposit.view', module: 'Extracurricular Fees', description: 'Open Extracurricular Receive Deposit' },
+    { key: 'extracurricular.payment_history.view', module: 'Extracurricular Fees', description: 'Open Extracurricular Payment History' },
+    { key: 'extracurricular.reports.view', module: 'Extracurricular Fees', description: 'Open Extracurricular Reports' },
 
     // System Administration
     { key: 'system.users.view', module: 'System Administration', description: 'View staff accounts' },
@@ -66,6 +76,10 @@ const permissionsList = [
     { key: 'system.backups.view', module: 'System Administration', description: 'View database backups' },
     // TAFSD-531: granted with the AI Assistant (MCP) tile, per person.
     { key: 'system.ai_assistant.use', module: 'System Administration', description: 'Connect an AI assistant (MCP)' },
+    // TAFSD-615: granted with the MCP Docs tile, per person.
+    { key: 'system.mcp_docs.view', module: 'System Administration', description: 'Read the MCP (AI Assistant) docs' },
+    // TAFSD-614: granted with the API Docs tile, per person.
+    { key: 'system.api_docs.view', module: 'System Administration', description: 'Read the API docs' },
     // TAFSD-616: granted with the Guide tile, per person.
     { key: 'system.guide.view', module: 'System Administration', description: 'Read and download the user guide' },
 

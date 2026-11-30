@@ -9,6 +9,7 @@ import { TileActionGuard } from '../../common/guards/tile-action.guard';
 import { RequireAction, RequireAnyAction } from '../../decorators/require-action.decorator';
 import { CurrentUser } from '../../decorators/current-user.decorator';
 import type { IJwtStaffPayload } from '../auth/interfaces/jwt-payload.interface';
+import { RenderLeavingCertificateDto } from './dto/render-leaving-certificate.dto';
 
 @ApiTags('enrollments')
 @ApiBearerAuth()
@@ -145,7 +146,7 @@ export class EnrollmentController {
   @ApiOperation({ summary: 'Render the leaving certificate onto its pre-printed blank' })
   async getLeavingCertificatePdf(
     @Param('cc', ParseIntPipe) cc: number,
-    @Body() body: Record<string, any>,
+    @Body() body: RenderLeavingCertificateDto,
     @Res() res: Response,
     @CurrentUser() user: IJwtStaffPayload,
   ) {

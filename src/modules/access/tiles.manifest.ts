@@ -678,6 +678,98 @@ const FAMILY_CREDIT_ACTIONS: TileAction[] = [
   { id: 'export', label: 'Export the list to Excel', implies: ['view'] },
 ];
 
+// TAFSD-605: Extracurricular Fees, a module of its own (module `extracurricular`)
+// so extracurricular billing stays visibly apart from academic Finance. Its
+// tiles work on the ec_* tables only. No legacy capability bridges into them:
+// like every web tile they are default-deny and granted per person. Shared
+// feeders (the fee-head picker) let in any tile listed in EC_LIVE_TILES
+// (extracurricular/ec.constants.ts), which must match the tiles below.
+// MAINTENANCE: adding a route/feature to this tile? Give it its own action above and @RequireAction it on the route -- new surfaces are not covered automatically. See the `actions` field doc on TileManifestEntry.
+const EC_FEE_HEADS_ACTIONS: TileAction[] = [
+  { id: 'view', label: 'Open Extracurricular Fee Heads', description: 'See every extracurricular head and how much it is used', default: true },
+
+  { id: 'create', label: 'Add a head', implies: ['view'] },
+  { id: 'edit', label: 'Rename, re-schedule, reorder or deactivate a head', description: 'Charges already made from the head keep their own months and amounts', implies: ['view'] },
+  { id: 'delete', label: 'Delete a head nobody is charged for', implies: ['view'] },
+];
+
+// TAFSD-605: Extracurricular Fees → Class Amounts.
+// MAINTENANCE: adding a route/feature to this tile? Give it its own action above and @RequireAction it on the route -- new surfaces are not covered automatically. See the `actions` field doc on TileManifestEntry.
+const EC_CLASS_SCHEDULE_ACTIONS: TileAction[] = [
+  { id: 'view', label: 'Open Extracurricular Class Amounts', description: "See each head's amount per class and year", default: true },
+
+  { id: 'edit', label: 'Set and clear class amounts', description: 'A campus-scoped user changes only their own campuses, never the all-campus amounts', implies: ['view'] },
+  { id: 'copy_year', label: "Copy a year's amounts into another year", implies: ['view'] },
+];
+
+// TAFSD-605: Extracurricular Fees → Student Charges, the EC twin of Student
+// Overrides. A charge can be changed here only until it is on a voucher.
+// MAINTENANCE: adding a route/feature to this tile? Give it its own action above and @RequireAction it on the route -- new surfaces are not covered automatically. See the `actions` field doc on TileManifestEntry.
+const EC_STUDENT_CHARGES_ACTIONS: TileAction[] = [
+  { id: 'view', label: 'Open Extracurricular Student Charges', description: "See a student's extracurricular charges", default: true },
+
+  { id: 'edit', label: "Change one student's charges", description: 'Add, change or remove charges not yet on a voucher', implies: ['view'] },
+  { id: 'bulk_assign', label: 'Charge a head to many students at once', description: 'By campus, class, section or a list of C.C.s, with a preview first', implies: ['view'] },
+  { id: 'bulk_remove', label: 'Remove a head from many students at once', description: 'Only charges not yet on a voucher, with a preview first', implies: ['view'] },
+];
+
+// TAFSD-605: Extracurricular Fees → Single Voucher. A new voucher never pulls
+// in or voids an older one; the older open ones are only listed beside it.
+// MAINTENANCE: adding a route/feature to this tile? Give it its own action above and @RequireAction it on the route -- new surfaces are not covered automatically. See the `actions` field doc on TileManifestEntry.
+const EC_SINGLE_VOUCHER_ACTIONS: TileAction[] = [
+  { id: 'view', label: 'Open Extracurricular Single Voucher', description: "See a student's unissued extracurricular charges and open vouchers", default: true },
+
+  { id: 'create', label: 'Issue an extracurricular voucher', description: 'Puts chosen unissued charges on one voucher, with an issue and a valid-till date', implies: ['view'] },
+];
+
+// TAFSD-605: Extracurricular Fees → Bulk Voucher. One voucher per student per
+// academic year for the chosen heads and months, issued in chunks the page
+// sends one after another (no background job).
+// MAINTENANCE: adding a route/feature to this tile? Give it its own action above and @RequireAction it on the route -- new surfaces are not covered automatically. See the `actions` field doc on TileManifestEntry.
+const EC_BULK_VOUCHER_ACTIONS: TileAction[] = [
+  { id: 'view', label: 'Open Extracurricular Bulk Voucher', description: 'Preview who would get a voucher and for how much', default: true },
+
+  { id: 'create', label: 'Issue vouchers in bulk', description: 'Also downloads their challans as one PDF', implies: ['view'] },
+];
+
+// TAFSD-605: Extracurricular Fees → Vouchers (the list of every EC voucher).
+// MAINTENANCE: adding a route/feature to this tile? Give it its own action above and @RequireAction it on the route -- new surfaces are not covered automatically. See the `actions` field doc on TileManifestEntry.
+const EC_VOUCHERS_ACTIONS: TileAction[] = [
+  { id: 'view', label: 'Open Extracurricular Vouchers', description: 'See every extracurricular voucher, its lines and payments', default: true },
+
+  { id: 'download', label: 'Download challans', description: 'One at a time or many merged into one PDF', implies: ['view'] },
+  { id: 'delete', label: 'Delete a voucher with no payments', description: 'Its charges go back to unissued', implies: ['view'] },
+  { id: 'export', label: 'Export the list to Excel', implies: ['view'] },
+  { id: 'reissue', label: 'Reissue an expired voucher', description: 'Puts its unpaid part on a fresh voucher with new dates; the old one stays as history', implies: ['view'] },
+  { id: 'waive', label: 'Waive a voucher, and undo a waiver', description: 'Writes off what is still owed, with a reason', implies: ['view'] },
+];
+
+// TAFSD-605: Extracurricular Fees → Receive Deposit. Payments are recorded by
+// hand only (desk or bank counter), never more than the voucher's balance.
+// MAINTENANCE: adding a route/feature to this tile? Give it its own action above and @RequireAction it on the route -- new surfaces are not covered automatically. See the `actions` field doc on TileManifestEntry.
+const EC_RECEIVE_DEPOSIT_ACTIONS: TileAction[] = [
+  { id: 'view', label: 'Open Extracurricular Receive Deposit', description: "Find a student's or a voucher's open extracurricular vouchers", default: true },
+
+  { id: 'record', label: 'Record a payment', description: 'Full or partial, dated on or before the valid-till date', implies: ['view'] },
+];
+
+// TAFSD-605: Extracurricular Fees → Payment History.
+// MAINTENANCE: adding a route/feature to this tile? Give it its own action above and @RequireAction it on the route -- new surfaces are not covered automatically. See the `actions` field doc on TileManifestEntry.
+const EC_PAYMENT_HISTORY_ACTIONS: TileAction[] = [
+  { id: 'view', label: 'Open Extracurricular Payment History', description: "See a student's extracurricular vouchers and payments", default: true },
+
+  { id: 'reverse', label: 'Reverse a payment', description: 'Only the latest payment on a voucher, with a reason', implies: ['view'] },
+];
+
+// TAFSD-605: Extracurricular Fees → Reports. Built from the ec_* tables only;
+// academic financial reports never include extracurricular money.
+// MAINTENANCE: adding a route/feature to this tile? Give it its own action above and @RequireAction it on the route -- new surfaces are not covered automatically. See the `actions` field doc on TileManifestEntry.
+const EC_REPORTS_ACTIONS: TileAction[] = [
+  { id: 'view', label: 'Open Extracurricular Reports', description: 'Summary by head, outstanding and lapsed balances, and payments', default: true },
+
+  { id: 'export', label: 'Export reports to Excel', implies: ['view'] },
+];
+
 // TAFSD-510: Exam Documents. Schedules, and the admit cards (VI–X) / statements
 // of entry (every other class) issued from them to students whose dues are
 // cleared through the schedule's fee month. Overriding the dues check is its own
@@ -762,6 +854,25 @@ const ACTIVITY_LOGS_ACTIONS: TileAction[] = [
 // default-deny and granted per person, and no role baseline carries it.
 const AI_ASSISTANT_ACTIONS: TileAction[] = [
   { id: 'view', label: 'Connect an AI assistant', description: 'Issue and revoke their own MCP tokens. The assistant sees only what the person can already see.', default: true },
+];
+
+// TAFSD-615: MCP Docs. A read-only page in the webapp explaining how to
+// connect Claude or ChatGPT to the AI Assistant and what each MCP tool reads,
+// with an A4 PDF. It reaches no data and calls no route of its own. Its own
+// tile, separate from AI Assistant (MCP), so people who decide on or support
+// the assistant can read it without being able to connect one. Default-deny,
+// granted per person, no legacy bridge. Holders of the AI Assistant tile read
+// the same guide from their AI Assistant page (/system/ai-assistant/docs).
+const MCP_DOCS_ACTIONS: TileAction[] = [
+  { id: 'view', label: 'Read the MCP docs', description: 'How to connect Claude or ChatGPT to TAFSync, and what each assistant tool can read', default: true },
+];
+
+// TAFSD-614: API Docs. Read-only documentation of the external APIs TAFS runs
+// (attendance machines, UBL). Sensitive enough to be its own grant: it lays out
+// unauthenticated device routes and the bank's payment contract. No legacy bridge.
+// MAINTENANCE: adding a route/feature to this tile? Give it its own action above and @RequireAction it on the route -- new surfaces are not covered automatically. See the `actions` field doc on TileManifestEntry.
+const API_DOCS_ACTIONS: TileAction[] = [
+  { id: 'view', label: 'Read the API docs', description: 'Attendance machine and UBL API documentation, and their PDFs', default: true },
 ];
 
 // TAFSD-616: the Guide tile (the TAFSync user manual as PDFs). One action:
@@ -1124,6 +1235,17 @@ export const TILES_MANIFEST: TileManifestEntry[] = [
   { id: 'finance.family_credit', module: 'finance', label: 'Family Credit', description: 'Credit families hold from overpayments: balances, history, add, deduct, refund and move', href: '/family-credit', capabilities: ['finance.family_credit.view'], actions: FAMILY_CREDIT_ACTIONS },
   { id: 'finance.postdated_cheques', module: 'finance', label: 'Post-dated Cheques', description: 'Cheque tracking and alerts', href: '/postdated-cheques', capabilities: ['finance.postdated_cheques.view'], actions: POSTDATED_CHEQUES_ACTIONS },
 
+  // ── Extracurricular Fees (TAFSD-605) ─────────────────────────────────────
+  { id: 'extracurricular.fee_heads', module: 'extracurricular', label: 'Fee Heads', description: 'Extracurricular heads: name, monthly or one-time, and the months they fall in', href: '/extracurricular/fee-heads', capabilities: ['extracurricular.fee_heads.view'], actions: EC_FEE_HEADS_ACTIONS },
+  { id: 'extracurricular.class_schedule', module: 'extracurricular', label: 'Class Amounts', description: "Each extracurricular head's amount per class and academic year", href: '/extracurricular/class-schedule', capabilities: ['extracurricular.class_schedule.view'], actions: EC_CLASS_SCHEDULE_ACTIONS },
+  { id: 'extracurricular.student_charges', module: 'extracurricular', label: 'Student Charges', description: 'What each student is charged for extracurricular heads, one by one or in bulk', href: '/extracurricular/student-charges', capabilities: ['extracurricular.student_charges.view'], actions: EC_STUDENT_CHARGES_ACTIONS },
+  { id: 'extracurricular.single_voucher', module: 'extracurricular', label: 'Single Voucher', description: "Issue one extracurricular voucher from a student's unissued charges", href: '/extracurricular/single-voucher', capabilities: ['extracurricular.single_voucher.view'], actions: EC_SINGLE_VOUCHER_ACTIONS },
+  { id: 'extracurricular.bulk_voucher', module: 'extracurricular', label: 'Bulk Voucher', description: 'Issue extracurricular vouchers to many students at once and print them as one PDF', href: '/extracurricular/bulk-voucher', capabilities: ['extracurricular.bulk_voucher.view'], actions: EC_BULK_VOUCHER_ACTIONS },
+  { id: 'extracurricular.vouchers', module: 'extracurricular', label: 'Vouchers', description: 'Every extracurricular voucher: state, challans, reissue, waive, delete and export', href: '/extracurricular/vouchers', capabilities: ['extracurricular.vouchers.view'], actions: EC_VOUCHERS_ACTIONS },
+  { id: 'extracurricular.receive_deposit', module: 'extracurricular', label: 'Receive Deposit', description: 'Record full or partial payments against extracurricular vouchers', href: '/extracurricular/receive-deposit', capabilities: ['extracurricular.receive_deposit.view'], actions: EC_RECEIVE_DEPOSIT_ACTIONS },
+  { id: 'extracurricular.payment_history', module: 'extracurricular', label: 'Payment History', description: "A student's extracurricular vouchers and payments; reverse the latest payment", href: '/extracurricular/payment-history', capabilities: ['extracurricular.payment_history.view'], actions: EC_PAYMENT_HISTORY_ACTIONS },
+  { id: 'extracurricular.reports', module: 'extracurricular', label: 'Reports', description: 'Extracurricular summary by head, outstanding and lapsed balances, and payments, with exports', href: '/extracurricular/reports', capabilities: ['extracurricular.reports.view'], actions: EC_REPORTS_ACTIONS },
+
   // ── Communications ───────────────────────────────────────────────────────
   { id: 'communication.notice_board', module: 'communication', label: 'Notice Board', description: 'Broadcast announcements', href: '/notice-board', capabilities: ['communication.send_announcements'], actions: NOTICE_BOARD_ACTIONS, legacyFullAccessCapabilities: ['communication.send_announcements'] },
   { id: 'communication.support_tickets', module: 'communication', label: 'Support Tickets', description: 'Issue tracking and resolution', href: '/support-tickets', capabilities: ['communication.support_tickets.view'], actions: SUPPORT_TICKETS_ACTIONS, legacyFullAccessCapabilities: ['communication.support_tickets.approve'] },
@@ -1191,6 +1313,8 @@ export const TILES_MANIFEST: TileManifestEntry[] = [
   // will follow this tree, so nobody inside it may edit it.
   { id: 'system.reporting_hierarchy', module: 'system', label: 'Reporting Hierarchy', description: 'Set who reports to whom', href: '/system/reporting-hierarchy', capabilities: ['system.permissions.manage'], superAdminOnly: true },
   { id: 'system.ai_assistant', module: 'system', label: 'AI Assistant (MCP)', description: 'Connect an AI assistant with your own access, through personal tokens', href: '/system/ai-assistant', capabilities: ['system.ai_assistant.use'], actions: AI_ASSISTANT_ACTIONS },
+  { id: 'system.mcp_docs', module: 'system', label: 'MCP Docs', description: 'How to connect Claude or ChatGPT to TAFSync and what each assistant tool reads', href: '/system/mcp-docs', capabilities: ['system.mcp_docs.view'], actions: MCP_DOCS_ACTIONS },
+  { id: 'system.api_docs', module: 'system', label: 'API Docs', description: 'How the attendance machines and UBL connect to TAFSync', href: '/system/api-docs', capabilities: ['system.api_docs.view'], actions: API_DOCS_ACTIONS },
   { id: 'system.user_guide', module: 'system', label: 'Guide', description: 'The TAFSync user manual: browse it and download any section as an A4 PDF', href: '/system/guide', capabilities: ['system.guide.view'], actions: USER_GUIDE_ACTIONS },
   { id: 'system.developer_settings', module: 'system', label: 'Developer Settings', description: 'Technical configuration', href: '/admin/developer', capabilities: ['system.permissions.manage'], actions: DEVELOPER_SETTINGS_ACTIONS, legacyFullAccessCapabilities: ['system.permissions.manage'] },
 ];

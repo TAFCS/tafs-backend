@@ -25,7 +25,10 @@ import { BankAccountsModule } from './modules/bank-accounts/bank-accounts.module
 import { StudentCategoriesModule } from './modules/student-categories/student-categories.module';
 import { StudentDocumentsModule } from './modules/student-documents/student-documents.module';
 import { FamilyCreditModule } from './modules/family-credit/family-credit.module';
+import { ApiDocsModule } from './modules/api-docs/api-docs.module';
 import { ExamDocumentsModule } from './modules/exam-documents/exam-documents.module';
+import { DocumentsModule } from './modules/documents/documents.module';
+import { ExtracurricularModule } from './modules/extracurricular/extracurricular.module';
 import { VouchersModule } from './modules/vouchers/vouchers.module';
 import { BulkVoucherJobsModule } from './modules/bulk-voucher-jobs/bulk-voucher-jobs.module';
 import { EnrollmentModule } from './modules/enrollments/enrollment.module';
@@ -91,7 +94,10 @@ import { GuideModule } from './modules/guide/guide.module';
     StudentCategoriesModule,
     StudentDocumentsModule,
     FamilyCreditModule,
+    ApiDocsModule,
     ExamDocumentsModule,
+    DocumentsModule,
+    ExtracurricularModule,
     VouchersModule,
     BulkVoucherJobsModule,
     EnrollmentModule,

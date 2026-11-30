@@ -39,6 +39,9 @@ export interface MovementEvent {
   class_id: number | null;
   class_name: string | null;
   section: string | null;
+  /** TAFSD-573: the event's section and segment, for the caller's scope. */
+  section_id?: number | null;
+  segment_id?: number | null;
   /** The student's status today. */
   status: string;
   /** The reason given when they left, if any. */

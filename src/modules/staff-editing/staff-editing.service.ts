@@ -689,33 +689,44 @@ export class StaffEditingService {
               ? (studentData.gr_number as string | null)
               : existing.gr_number;
 
-          const changeType = this.progressionHistory.resolveChangeType({
-            prior: {
-              campus_id: existing.campus_id,
-              class_id: existing.class_id,
-              section_id: existing.section_id,
-              house_id: existing.house_id,
-            },
-            next: {
+          // TAFSD-567: only a change of placement opens a new period. Editing a
+          // phone number used to close an ENROLLED or PROMOTED period and open a
+          // "REASSIGNED" one. A GR change is written onto the open period below.
+          const placementChanged =
+            nextCampusId !== existing.campus_id ||
+            nextClassId !== existing.class_id ||
+            nextSectionId !== existing.section_id ||
+            nextHouseId !== existing.house_id;
+
+          if (placementChanged) {
+            const changeType = this.progressionHistory.resolveChangeType({
+              prior: {
+                campus_id: existing.campus_id,
+                class_id: existing.class_id,
+                section_id: existing.section_id,
+                house_id: existing.house_id,
+              },
+              next: {
+                campusId: nextCampusId,
+                classId: nextClassId,
+                sectionId: nextSectionId,
+                houseId: nextHouseId,
+              },
+              defaultType: 'REASSIGNED',
+            });
+
+            await this.progressionHistory.recordProgressionChange(tx, {
+              studentCc: cc,
               campusId: nextCampusId,
               classId: nextClassId,
               sectionId: nextSectionId,
               houseId: nextHouseId,
-            },
-            defaultType: 'REASSIGNED',
-          });
-
-          await this.progressionHistory.recordProgressionChange(tx, {
-            studentCc: cc,
-            campusId: nextCampusId,
-            classId: nextClassId,
-            sectionId: nextSectionId,
-            houseId: nextHouseId,
-            academicYear: nextAcademicYear,
-            grNumber: nextGrNumber as string | null,
-            changeType,
-            changedBy,
-          });
+              academicYear: nextAcademicYear,
+              grNumber: nextGrNumber as string | null,
+              changeType,
+              changedBy,
+            });
+          }
 
           if (
             studentData.gr_number !== undefined &&
@@ -2463,8 +2474,8 @@ export class StaffEditingService {
       .filter(Boolean)
       .join(' · ');
 
-    // TAFSD-421: this wipes the student's deposits, which would strand any family
-    // credit they created or used. Reverse those deposits first.
+    // TAFSD-421: family credit hangs off deposits, which TAFSD-574 below refuses to
+    // delete anyway; this gives the specific instruction (reverse those deposits).
     const creditRows = await this.prisma.family_credit_ledger.findMany({
       where: { student_id: cc },
       select: { deposit_id: true, amount: true },
@@ -2477,21 +2488,31 @@ export class StaffEditingService {
 
     // 2. Comprehensive Transactional Wipe
     const result = await this.prisma.$transaction(async (tx) => {
-      // A. Clear Financial Linked Tables (Order: Allocations -> Heads -> Vouchers/Fees/Deposits)
-      // These tables don't have student_id directly, so we use subqueries or relation filters
-      
-      // Delete deposit allocations linked to student's records
-      await tx.deposit_allocations.deleteMany({
-        where: {
-          OR: [
-            { deposits: { student_id: cc } },
-            { student_fees: { student_id: cc } },
-            { vouchers: { student_id: cc } }
-          ]
-        }
-      });
+      // TAFSD-574: money that was collected is never deleted with a student. Any
+      // deposit (academic or EC), UBL payment, or cheque held or cashed means the
+      // student stays and is marked LEFT instead — super admins included. Checked
+      // inside the transaction, so nothing it found can be wiped below. With no
+      // deposits there are no deposit allocations either (deposit_id is required),
+      // so only unpaid billing is left to delete.
+      const [deposits, ecDeposits, ublPayments, cheques] = await Promise.all([
+        tx.deposits.count({ where: { student_id: cc } }),
+        tx.ec_deposits.count({ where: { student_id: cc } }),
+        tx.ubl_transactions.count({ where: { student_id: cc } }),
+        tx.postdated_cheques.count({ where: { student_id: cc, status: { in: ['PENDING', 'CASHED'] } } }),
+      ]);
+      const money = [
+        deposits && `${deposits} fee deposit${deposits === 1 ? '' : 's'}`,
+        ecDeposits && `${ecDeposits} extracurricular deposit${ecDeposits === 1 ? '' : 's'}`,
+        ublPayments && `${ublPayments} UBL payment${ublPayments === 1 ? '' : 's'}`,
+        cheques && `${cheques} cheque${cheques === 1 ? '' : 's'} held or cashed`,
+      ].filter(Boolean);
+      if (money.length) {
+        throw new BadRequestException(
+          `This student has payments on record (${money.join(', ')}), so they can't be permanently deleted. Mark them LEFT instead.`,
+        );
+      }
 
-      // Delete voucher heads linked to student's records
+      // A. Clear unpaid billing (Order: Heads -> Vouchers; fee heads cascade with the student)
       await tx.voucher_heads.deleteMany({
         where: {
           OR: [
@@ -2503,7 +2524,19 @@ export class StaffEditingService {
 
       // B. Clear Secondary Financial Tables
       await tx.vouchers.deleteMany({ where: { student_id: cc } });
-      await tx.deposits.deleteMany({ where: { student_id: cc } });
+
+      // B2. TAFSD-605: extracurricular rows, children first. The EC tables link to
+      // each other with NO ACTION, and leaving them to the students cascade fails
+      // (Postgres checks ec_voucher_lines → ec_student_charges before the
+      // voucher cascade has removed the lines). No EC deposits exist (checked
+      // above), so there are no EC allocations to clear.
+      await tx.ec_student_charges.updateMany({ where: { student_id: cc }, data: { current_voucher_id: null } });
+      await tx.ec_voucher_lines.deleteMany({
+        where: { OR: [{ ec_vouchers: { student_id: cc } }, { ec_student_charges: { student_id: cc } }] },
+      });
+      await tx.ec_vouchers.updateMany({ where: { student_id: cc }, data: { reissued_from_voucher_id: null } });
+      await tx.ec_vouchers.deleteMany({ where: { student_id: cc } });
+      await tx.ec_student_charges.deleteMany({ where: { student_id: cc } });
 
       // C. Clear Academic & Identity Sub-tables
       await tx.student_activities.deleteMany({ where: { student_id: cc } });
@@ -2526,7 +2559,7 @@ export class StaffEditingService {
           action: 'DELETED',
           section: 'student',
           changed_by: actor,
-          note: `${actor} permanently deleted ${student.full_name ?? `student #${cc}`} (CC ${cc}, ${snapshot}) — including vouchers, deposits, admissions, activities, languages, previous schools, and guardian links. Reason: ${reason}`,
+          note: `${actor} permanently deleted ${student.full_name ?? `student #${cc}`} (CC ${cc}, ${snapshot}) — including unpaid vouchers, admissions, activities, languages, previous schools, and guardian links. Reason: ${reason}`,
         },
       });
 

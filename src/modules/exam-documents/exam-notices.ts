@@ -136,3 +136,78 @@ export function noticeForSchedule(classId: number, assessment: string): Notice {
         items: base.items.map((it) => ({ ...it, parts: it.parts.map((p) => ({ ...p, text: fill(p.text) })), sub: it.sub?.map(fill) })),
     };
 }
+
+// ─── Admin-edited back page (TAFSD-631) ─────────────────────────────────────
+
+/** The most rules an edited back page may have, and the longest one. */
+export const BACK_NOTICE_MAX_ITEMS = 25;
+export const BACK_NOTICE_MAX_ITEM_CHARS = 800;
+
+/**
+ * One rule as an admin types it: **word** is bold (the Cambridge "must"), and a
+ * line starting with "- " is a sub-point under the rule above it.
+ */
+export function noticeItemToText(item: NoticeItem): string {
+    const main = item.parts.map((p) => (p.bold ? `**${p.text.trim()}**${p.text.endsWith(' ') ? ' ' : ''}` : p.text)).join('');
+    return [main.trim(), ...(item.sub ?? []).map((s) => `- ${s}`)].join('\n');
+}
+
+export function noticeItemFromText(text: string): NoticeItem {
+    const lines = text.replace(/\r\n/g, '\n').split('\n').map((l) => l.trim()).filter(Boolean);
+    const sub = lines.filter((l) => /^[-•]\s+/.test(l)).map((l) => l.replace(/^[-•]\s+/, ''));
+    const main = lines.filter((l) => !/^[-•]\s+/.test(l)).join(' ');
+    const parts: NoticePart[] = [];
+    // Split on **bold** runs, keeping the text between them as it is.
+    for (const [i, chunk] of main.split(/\*\*(.+?)\*\*/).entries()) {
+        if (!chunk) continue;
+        parts.push(i % 2 ? { text: chunk, bold: true } : { text: chunk });
+    }
+    return { parts: parts.length ? parts : [{ text: '' }], ...(sub.length ? { sub } : {}) };
+}
+
+/**
+ * The back page as it prints today for this class: the standard notice, as editable text. The
+ * assessment name stays as {ASSESSMENT}, so an edited page follows the schedule if it is renamed.
+ */
+export function standardBackNoticeText(classId: number, scheduleNotes: string[]) {
+    const notice = noticeForClass(classId);
+    return {
+        style: notice.style,
+        subtitle: notice.subtitle,
+        // A Junior / Senior back page ends with the schedule's results / PTM line, as on the school's sheets.
+        items: [...notice.items.map(noticeItemToText), ...backPageNotes(notice, scheduleNotes)],
+    };
+}
+
+/**
+ * TAFSD-631: the back page for this class from a schedule's own rules. The layout
+ * (Junior / Senior bullets, or the Cambridge box with the no-phones sign) still
+ * follows the class; {ASSESSMENT} in a rule is the schedule's title.
+ */
+export function customNoticeForClass(classId: number, assessment: string, subtitle: string | null, items: string[]): Notice {
+    const base = noticeForClass(classId);
+    const title = assessment.trim().toUpperCase() || 'ASSESSMENTS';
+    const fill = (t: string) => t.split(ASSESSMENT).join(title);
+    return {
+        style: base.style,
+        title: base.title,
+        subtitle: subtitle?.trim() || base.subtitle,
+        items: items.map((t) => {
+            const it = noticeItemFromText(fill(t));
+            return { ...it, sub: it.sub?.map(fill) };
+        }),
+    };
+}
+
+/** An admin's rules, trimmed, with blank ones dropped. */
+export function cleanBackNoticeItems(items: string[] | null | undefined): string[] {
+    return (items ?? []).map((t) => t.replace(/\r\n/g, '\n').trim()).filter(Boolean);
+}
+
+/** Which of the school's three notice sheets a class's statement of entry carries. */
+export type NoticeKind = 'junior' | 'senior' | 'cambridge';
+export function noticeKind(classId: number): NoticeKind {
+    if (CAMBRIDGE.has(classId)) return 'cambridge';
+    if (SENIOR.has(classId)) return 'senior';
+    return 'junior';
+}

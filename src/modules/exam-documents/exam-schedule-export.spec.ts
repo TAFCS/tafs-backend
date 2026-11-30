@@ -42,6 +42,10 @@ describe('TAFSD-524 exam schedule export', () => {
         expect(scheduleHeading('PRE - MOCK & FIRST SEMESTER ASSESSMENTS SCHEDULE OF O LEVELS')).toBe(
             'PRE - MOCK & FIRST SEMESTER ASSESSMENTS SCHEDULE OF O LEVELS',
         );
+        // TAFSD-591: the schedule's own heading wins over the one built from the title.
+        expect(scheduleHeading('FIRST SEMESTER ASSESSMENTS', '  schedule of the first semester ')).toBe('SCHEDULE OF THE FIRST SEMESTER');
+        expect(scheduleHeading('FIRST SEMESTER ASSESSMENTS', '   ')).toBe('SCHEDULE OF FIRST SEMESTER ASSESSMENTS');
+        expect(scheduleHeading('FIRST SEMESTER ASSESSMENTS', null)).toBe('SCHEDULE OF FIRST SEMESTER ASSESSMENTS');
         expect(sessionHeading('2026-2027')).toBe('SESSION : 2026 - 2027');
         expect(sessionHeading('2026-2027', 'O_LEVEL')).toBe('SESSION 2026 - 2027');
         expect(sessionHeading('2026-2027', 'SENIOR')).toBe('SESSION : 2026 – 2027');

@@ -8,6 +8,9 @@ import { student_status } from '@prisma/client';
 import { StudentAllocationService } from '../student-allocation/student-allocation.service';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { ProgressionHistoryService } from '../students/progression-history.service';
+import { cleanFooterLines } from '../documents/campus-footer';
+import { StorageService } from '../../common/storage/storage.service';
+import { READ_ONLY_SLC_KEYS, type RenderLeavingCertificateDto } from './dto/render-leaving-certificate.dto';
 import {
   computeNextGrNumber,
   checkIsALevel,
@@ -23,6 +26,31 @@ import {
   type SlcTemplateId,
 } from './slc-template';
 
+/**
+ * TAFSD-596: the student's most recent attended day on or before `asOf`
+ * (PRESENT or LATE in attendance_student_daily, any source), or null.
+ */
+export async function lastAttendedDay(
+  prisma: Pick<PrismaService, 'attendance_student_daily'>,
+  cc: number,
+  asOf: Date,
+): Promise<{ date: Date; source: string } | null> {
+  return prisma.attendance_student_daily.findFirst({
+    where: { student_cc: cc, status: { in: ['PRESENT', 'LATE'] }, date: { lte: asOf } },
+    orderBy: { date: 'desc' },
+    select: { date: true, source: true },
+  });
+}
+
+/** Month/day/year of a Postgres DATE (stored as UTC midnight), read in UTC so no timezone moves the day. */
+export function dateOnlyParts(d: Date, monthNames: readonly string[]) {
+  return {
+    month: monthNames[d.getUTCMonth()],
+    day: String(d.getUTCDate()).padStart(2, '0'),
+    year: String(d.getUTCFullYear()),
+  };
+}
+
 @Injectable()
 export class EnrollmentService {
   private static readonly SLC_LAST_KEY = 'slc_last_number';
@@ -35,6 +63,7 @@ export class EnrollmentService {
     private readonly auditLogs: AuditLogsService,
     private readonly progressionHistory: ProgressionHistoryService,
     private readonly scope: ScopeService,
+    private readonly storage: StorageService,
   ) { }
 
   /**
@@ -1071,6 +1100,11 @@ export class EnrollmentService {
     const now = new Date();
     const dayNames = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
 
+    // TAFSD-596: the last date of attendance is the student's most recent day
+    // marked PRESENT or LATE, by a biometric punch or by hand. Only with no such
+    // day at all does it fall back to today; the form says which it is.
+    const lastAttendance = await lastAttendedDay(this.prisma, cc, now);
+
     const admission = student.student_admissions?.[0];
     const prevSchool = student.student_previous_schools?.[0];
 
@@ -1133,6 +1167,8 @@ export class EnrollmentService {
       /** The pre-printed blank this student's certificate is filled onto. */
       slc_template: slcTemplate.id,
       slc_template_prefix: slcTemplate.prefix,
+      /** TAFSD-603: the campus's document footer, printed over the blank's own. Empty: the blank's stays. */
+      campus_footer: cleanFooterLines(student.campuses?.document_footer),
       slc_number: String(slcNumber),
       cc: student.cc,
       gr_number: student.gr_number || '—',
@@ -1163,7 +1199,11 @@ export class EnrollmentService {
       present_level: (student.classes?.description || student.classes?.class_code || '—').toUpperCase(),
       section: (student.sections?.description || '—').toUpperCase(),
       scholastic_year_present: currentAy,
-      last_date_of_attendance: parseDateParts(now),
+      last_date_of_attendance: lastAttendance ? dateOnlyParts(lastAttendance.date, monthNames) : parseDateParts(now),
+      /** TAFSD-596: where last_date_of_attendance came from, for the form's hint. Never printed. */
+      last_attendance: lastAttendance
+        ? { found: true, date: lastAttendance.date.toISOString().slice(0, 10), source: lastAttendance.source }
+        : { found: false, date: null, source: null },
       reason_for_leaving: "ON PARENT'S REQUEST",
       result_scholastic_year: currentAy,
       passed_promoted_level: (student.classes?.description || student.classes?.class_code || '—').toUpperCase(),
@@ -1194,43 +1234,43 @@ export class EnrollmentService {
    * The school supplied finished artwork that the certificate must come out as,
    * so the fill happens here where pdf-lib and the blanks both live. The caller
    * passes the values it is actually showing on screen — the operator may have
-   * edited any of them — rather than a CC we re-read, so what prints is what was
-   * on the form. The blank itself is NOT taken from the body: it follows the
-   * student record.
+   * corrected them — so what prints is what was on the form.
+   *
+   * TAFSD-571: only the fields in RenderLeavingCertificateDto override (unknown
+   * keys are a 400 at the pipe). The blank, heading, footer and photo follow the
+   * student record, never the body: the read-only keys the form echoes back are
+   * dropped here.
    */
   async renderLeavingCertificate(
     cc: number,
-    overrides: Partial<SlcCertificateData> = {},
+    body: RenderLeavingCertificateDto = {},
     user?: IJwtStaffPayload,
   ): Promise<{ pdf: Uint8Array; prefix: string }> {
     const base = await this.getLeavingCertificateData(cc, 'STAFF', user);
     const template = SLC_TEMPLATES[base.slc_template as SlcTemplateId];
-    const merged = { ...base, ...overrides } as SlcCertificateData & {
-      photograph_url?: string | null;
-    };
-    // The photograph is fetched here rather than posted up as base64: a student
-    // portrait is comfortably past express's 100kb default body limit, and the
-    // caller would have to be handed a raised limit on this route to send one.
-    // The CDN URL is already on the record, so the bytes are collected here and
-    // the request body stays as small as the text fields it carries.
-    if (!merged.photograph_base64 && merged.photograph_url) {
-      merged.photograph_base64 = await this.fetchPhotographBase64(merged.photograph_url);
-    }
-    return { pdf: await fillLeavingCertificate(merged, template), prefix: template.prefix };
+    const readOnly = new Set<string>(READ_ONLY_SLC_KEYS);
+    const overrides = Object.fromEntries(
+      Object.entries(body ?? {}).filter(([key, value]) => value !== undefined && !readOnly.has(key)),
+    ) as Partial<SlcCertificateData>;
+    const merged: SlcCertificateData = { ...base, ...overrides };
+    merged.photograph_base64 = await this.storedPhotographBase64(base.photograph_url);
+    // TAFSD-603: the footer follows the student's campus, as the blank does, never the request body.
+    return { pdf: await fillLeavingCertificate(merged, template, base.campus_footer), prefix: template.prefix };
   }
 
   /**
-   * Reads a student photo off the assets CDN for embedding. Never throws — a
-   * certificate without the picture is still a valid certificate, whereas a
-   * failed download that takes the whole request with it is not.
+   * The student's stored photo as a data URL, read straight from our storage
+   * bucket by key. TAFSD-571: never an HTTP fetch of the URL — a photo URL that
+   * doesn't point into our bucket (it can be set by hand on the student record)
+   * is simply left off. Never throws: a certificate without the picture is still
+   * a valid certificate, whereas a failed read that takes the request with it is not.
    */
-  private async fetchPhotographBase64(url: string): Promise<string | null> {
+  private async storedPhotographBase64(url: string | null): Promise<string | null> {
+    const key = this.storage?.ownKeyFromUrl(url);
+    if (!key) return null;
     try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
-      if (!response.ok) return null;
-      const buffer = Buffer.from(await response.arrayBuffer());
-      const contentType = response.headers.get('content-type') ?? '';
-      const isPng = contentType.includes('png') || url.toLowerCase().endsWith('.png');
+      const { buffer, mime } = await this.storage.getFile(key);
+      const isPng = mime.includes('png') || key.toLowerCase().endsWith('.png');
       return `data:image/${isPng ? 'png' : 'jpeg'};base64,${buffer.toString('base64')}`;
     } catch {
       return null;

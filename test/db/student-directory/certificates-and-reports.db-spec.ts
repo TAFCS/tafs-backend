@@ -4,6 +4,7 @@
  * (strength, special categories, admissions and withdrawals, with exports).
  */
 import ExcelJS from 'exceljs';
+import * as slcTemplate from '../../../src/modules/enrollments/slc-template';
 import { CAMPUS_A, CAMPUS_B, CLASS_AUG, STUDENT } from '../helpers/fixtures';
 import { GR } from './directory-fixtures';
 import { directorySuite } from './suite';
@@ -43,12 +44,117 @@ describe('certificates', () => {
         expect((await ctx.prisma.students.findUniqueOrThrow({ where: { cc: STUDENT.A1 } })).slc_number).toBe(Number(slc));
     });
 
+    describe('last date of attendance (TAFSD-596)', () => {
+        const mark = (date: string, status: 'PRESENT' | 'LATE' | 'ABSENT' | 'EXCUSED', source: 'BIOMETRIC' | 'MANUAL' | 'SYSTEM') =>
+            ctx.prisma.attendance_student_daily.create({
+                data: { student_cc: STUDENT.A1, campus_id: CAMPUS_A, date: new Date(date), status, source },
+            });
+        beforeEach(async () => {
+            await ctx.prisma.students.update({ where: { cc: STUDENT.A1 }, data: { status: 'LEFT' } });
+        });
+
+        it("is the student's last day marked present or late, not the day the form is opened", async () => {
+            await mark('2026-11-12', 'PRESENT', 'BIOMETRIC');
+            await mark('2026-11-14', 'LATE', 'MANUAL');
+            // Later days that aren't attendance: absent, and a holiday the system excused.
+            await mark('2026-11-16', 'ABSENT', 'MANUAL');
+            await mark('2026-11-17', 'EXCUSED', 'SYSTEM');
+
+            const res = await ctx.as.dirClerk.get(`/enrollments/${STUDENT.A1}/leaving-certificate`);
+            expect(res.status).toBe(200);
+            expect(res.body.data.last_date_of_attendance).toEqual({ month: 'NOVEMBER', day: '14', year: '2026' });
+            expect(res.body.data.last_attendance).toEqual({ found: true, date: '2026-11-14', source: 'MANUAL' });
+        });
+
+        it('falls back to today, and says so, when the student has no attendance', async () => {
+            await mark('2026-11-16', 'ABSENT', 'MANUAL');
+            const res = await ctx.as.dirClerk.get(`/enrollments/${STUDENT.A1}/leaving-certificate`);
+            const now = new Date();
+            const months = ['JANUARY', 'FEBRUARY', 'MARCH', 'APRIL', 'MAY', 'JUNE', 'JULY', 'AUGUST', 'SEPTEMBER', 'OCTOBER', 'NOVEMBER', 'DECEMBER'];
+            expect(res.body.data.last_date_of_attendance).toEqual({
+                month: months[now.getMonth()], day: String(now.getDate()).padStart(2, '0'), year: String(now.getFullYear()),
+            });
+            expect(res.body.data.last_attendance).toEqual({ found: false, date: null, source: null });
+        });
+
+        it('accepts the payload back from the form and prints the attendance date', async () => {
+            await mark('2026-11-14', 'PRESENT', 'BIOMETRIC');
+            const fill = jest.spyOn(slcTemplate, 'fillLeavingCertificate');
+            try {
+                const data = (await ctx.as.dirClerk.get(`/enrollments/${STUDENT.A1}/leaving-certificate`)).body.data;
+                const res = await ctx.as.dirClerk.post(`/enrollments/${STUDENT.A1}/leaving-certificate/pdf`).send(data).buffer(true).parse(binary);
+                expect(res.status).toBe(201);
+                const [printed] = fill.mock.calls[0];
+                expect(printed.last_date_of_attendance).toEqual({ month: 'NOVEMBER', day: '14', year: '2026' });
+            } finally {
+                fill.mockRestore();
+            }
+        });
+    });
+
     it('renders the leaving certificate as a PDF', async () => {
         await ctx.prisma.students.update({ where: { cc: STUDENT.A1 }, data: { status: 'LEFT' } });
         const res = await ctx.as.dirClerk.post(`/enrollments/${STUDENT.A1}/leaving-certificate/pdf`).send({}).buffer(true).parse(binary);
         expect(res.status).toBe(201);
         expect(res.headers['content-type']).toContain('application/pdf');
         expect(res.body.subarray(0, 4).toString()).toBe('%PDF');
+    });
+
+    // TAFSD-571: the body may only correct the fields the form edits, and no URL is ever fetched.
+    describe('leaving certificate PDF body', () => {
+        const pdfFor = (body: object) =>
+            ctx.as.dirClerk.post(`/enrollments/${STUDENT.A1}/leaving-certificate/pdf`).send(body).buffer(true).parse(binary);
+        let fill: jest.SpyInstance;
+        let fetchSpy: jest.SpyInstance;
+        beforeEach(async () => {
+            await ctx.prisma.students.update({ where: { cc: STUDENT.A1 }, data: { status: 'LEFT' } });
+            fill = jest.spyOn(slcTemplate, 'fillLeavingCertificate');
+            fetchSpy = jest.spyOn(global, 'fetch');
+        });
+        afterEach(() => {
+            fill.mockRestore();
+            fetchSpy.mockRestore();
+        });
+
+        it("accepts the form's whole payload: edits print, the echoed read-only keys are ignored", async () => {
+            const data = (await ctx.as.dirClerk.get(`/enrollments/${STUDENT.A1}/leaving-certificate`)).body.data;
+            const res = await pdfFor({
+                ...data,
+                name: { ...data.name, first: 'CORRECTED' },
+                remarks: 'LEFT FOR ABROAD',
+                registration_number: 'R-77',
+                header_title: 'FORGED HEADING',
+                campus_name: 'FORGED CAMPUS',
+                campus_footer: ['FORGED FOOTER'],
+                slc_template: 'nope',
+                cc: 1,
+                photograph_url: 'http://169.254.169.254/latest/meta-data/',
+            });
+            expect(res.status).toBe(201);
+            expect(res.body.subarray(0, 4).toString()).toBe('%PDF');
+
+            const [printed, , footer] = fill.mock.calls[0];
+            expect(printed).toMatchObject({ name: { first: 'CORRECTED' }, remarks: 'LEFT FOR ABROAD', registration_number: 'R-77' });
+            expect(printed).toMatchObject({ header_title: data.header_title, campus_name: data.campus_name, cc: STUDENT.A1, photograph_base64: null });
+            expect(footer).toEqual(data.campus_footer);
+            expect(fetchSpy).not.toHaveBeenCalled();
+        });
+
+        it('refuses an unknown field, a nested unknown field, and a photo sent in the body', async () => {
+            for (const body of [{ evil: 'x' }, { name: { first: 'A', title: 'DR' } }, { photograph_base64: 'data:image/png;base64,AAAA' }]) {
+                const res = await pdfFor(body);
+                expect(res.status).toBe(400);
+            }
+            expect(fill).not.toHaveBeenCalled();
+        });
+
+        it("never fetches the student's stored photo URL when it doesn't point into our storage", async () => {
+            await ctx.prisma.students.update({ where: { cc: STUDENT.A1 }, data: { photograph_url: 'http://10.0.0.5:8080/internal.png' } });
+            const res = await pdfFor({});
+            expect(res.status).toBe(201);
+            expect(fill.mock.calls[0][0].photograph_base64).toBeNull();
+            expect(fetchSpy).not.toHaveBeenCalled();
+        });
     });
 
     it('logs a generated certificate and lists it in the history', async () => {

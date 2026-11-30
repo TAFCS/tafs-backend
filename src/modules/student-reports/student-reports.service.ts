@@ -58,12 +58,21 @@ import type {
 /** TAFSD-455: the Special Categories PDF lists every student; same cap as the fee reports' PDFs. */
 const PDF_LIST_STUDENT_CAP = 2_000;
 
+/** How an export names a sibling the caller can't see (TAFSD-573). */
+const OUT_OF_SCOPE_SIBLING = 'SIBLING OUTSIDE YOUR ACCESS';
+
 /** The most students one drill-down returns; the count above it is exact either way. */
 const CELL_STUDENT_CAP = 1000;
 
-/** TAFSD-452: another student of the same family. */
+/**
+ * TAFSD-452: another student of the same family. TAFSD-573: a sibling outside
+ * the caller's scope still counts (it still makes the student linked), but
+ * shows only its status and campus: cc, name, GR, class, section and
+ * categories are null / empty and `in_scope` is false.
+ */
 export interface SiblingRef {
-  cc: number;
+  cc: number | null;
+  in_scope: boolean;
   full_name: string | null;
   status: string;
   class_name: string | null;
@@ -350,7 +359,7 @@ export class StudentReportsService {
       },
     });
 
-    const families = await this.familyMembers(rows, today);
+    const families = await this.familyMembers(rows, today, user);
     const details = new Map<number, CategoryDetail>();
     for (const r of rows) {
       const others = (
@@ -413,6 +422,7 @@ export class StudentReportsService {
   private async familyMembers(
     rows: { family_id: number | null }[],
     today: string,
+    user: IJwtStaffPayload,
   ): Promise<Map<number, SiblingRef[]>> {
     const ids = [
       ...new Set(rows.map((r) => r.family_id).filter((id) => id != null)),
@@ -435,10 +445,36 @@ export class StudentReportsService {
       },
       orderBy: [{ class_id: 'desc' }, { full_name: 'asc' }],
     });
+    // TAFSD-573: which of them the caller may see, in every scope dimension.
+    const visible = new Set(
+      (
+        await this.prisma.students.findMany({
+          where: this.students.withStudentScope(user, { cc: { in: members.map((m) => m.cc) } }),
+          select: { cc: true },
+        })
+      ).map((v) => v.cc),
+    );
     for (const m of members) {
       const list = out.get(m.family_id!) ?? [];
+      if (!visible.has(m.cc)) {
+        list.push({
+          cc: null,
+          in_scope: false,
+          full_name: null,
+          status: String(m.status),
+          class_name: null,
+          section: null,
+          campus: m.campuses?.campus_name ?? null,
+          gr_number: null,
+          class_id: null,
+          benefits: [],
+        });
+        out.set(m.family_id!, list);
+        continue;
+      }
       list.push({
         cc: m.cc,
+        in_scope: true,
         full_name: m.full_name,
         status: String(m.status),
         class_name: m.classes?.description ?? null,
@@ -562,10 +598,10 @@ export class StudentReportsService {
       [m.class_name, m.section].filter(Boolean).join(' ').toUpperCase();
     const sib = (m: SiblingRef) => {
       const w = where(m);
-      return `${(m.full_name ?? `CC ${m.cc}`).toUpperCase()}${w ? ` (${w})` : ''}`;
+      return `${name(m)}${w ? ` (${w})` : ''}`;
     };
     const other = (m: SiblingRef) =>
-      `${(m.full_name ?? `CC ${m.cc}`).toUpperCase()} (${m.status.replace(/_/g, ' ')})`;
+      `${name(m)} (${m.status.replace(/_/g, ' ')})`;
     const benefits = (list: BenefitDetail[]) =>
       list
         .map((b) => {
@@ -574,8 +610,10 @@ export class StudentReportsService {
           return `${b.label.toUpperCase()} ${b.until < today ? 'ENDED' : 'UNTIL'} ${dd}-${mo}-${y}`;
         })
         .join('; ');
-    const name = (m: { cc: number; full_name: string | null }) =>
-      (m.full_name ?? `CC ${m.cc}`).toUpperCase();
+    const name = (m: { cc: number | null; full_name: string | null }) =>
+      m.cc == null
+        ? OUT_OF_SCOPE_SIBLING
+        : (m.full_name ?? `CC ${m.cc}`).toUpperCase();
 
     const students =
       part === 'list'
@@ -660,7 +698,7 @@ export class StudentReportsService {
               __sno: '',
               cls: where(m),
               gr: m.gr_number ?? '',
-              cc: m.cc,
+              cc: m.cc ?? '',
               name: name(m),
               campus: (
                 tabs.get(m.campus ?? '') ??

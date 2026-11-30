@@ -136,6 +136,10 @@ model campuses {
   address                       String?
   /// TAFSD-549: the campus's UAN phone number, printed on its statements of entry and admit cards.
   uan_number                    String?                         @db.VarChar(40)
+  /// TAFSD-603: the footer the campus's official documents print, one entry a line (at most 3),
+  /// set in Setup > Campuses. Empty: each document keeps its own footer (statements of entry and
+  /// admit cards: address, UAN and the web line; leaving certificates: the blank's printed footer).
+  document_footer               String[]                        @default([])
   campus_prefix                 String?                         @db.VarChar(10)
   is_active                     Boolean                         @default(true)
   academic_calendar_days        academic_calendar_days[]
@@ -165,6 +169,8 @@ model campuses {
   vouchers                      vouchers[]
   exam_schedules                exam_schedules[]
   attendance_non_enrolled_scans attendance_non_enrolled_scans[]
+  ec_class_fee_schedule         ec_class_fee_schedule[]
+  ec_vouchers                   ec_vouchers[]
 }
 
 model class_fee_schedule {
@@ -210,6 +216,8 @@ model classes {
   exam_schedule_classes              exam_schedule_classes[]
   exam_schedule_papers               exam_schedule_papers[]
   exam_documents                     exam_documents[]
+  ec_class_fee_schedule              ec_class_fee_schedule[]
+  ec_vouchers                        ec_vouchers[]
 }
 
 model segments {
@@ -452,6 +460,7 @@ model sections {
   students                           students[]
   timetables                         timetables[]
   vouchers                           vouchers[]
+  ec_vouchers                        ec_vouchers[]
 }
 
 model subjects {
@@ -909,6 +918,10 @@ model students {
 
   exam_documents          exam_documents[]
   exam_schedule_fee_dates exam_schedule_fee_dates[]
+
+  ec_student_charges ec_student_charges[]
+  ec_vouchers        ec_vouchers[]
+  ec_deposits        ec_deposits[]
 
   @@index([campus_id], map: "idx_students_campus_id")
   @@index([class_id], map: "idx_students_class_id")
@@ -3507,8 +3520,12 @@ model exam_schedules {
   id                      Int                       @id @default(autoincrement())
   campus_id               Int
   academic_year           String                    @db.VarChar(10)
-  /// "FIRST SEMESTER ASSESSMENTS"
+  /// The assessment name, "FIRST SEMESTER ASSESSMENTS": printed on the statement of
+  /// entry and admit card, in their notice line and in the release push.
   title                   String                    @db.VarChar(150)
+  /// TAFSD-591: the schedule sheet's heading. Null: "SCHEDULE OF " + title
+  /// (exam-schedule-export.ts scheduleHeading).
+  schedule_heading        String?                   @db.VarChar(200)
   /// Line under the title, e.g. "SENIOR CAMBRIDGE"
   segment_line            String?                   @db.VarChar(150)
   reference_no            String?                   @db.VarChar(100)
@@ -3518,8 +3535,20 @@ model exam_schedules {
   fee_date                DateTime                  @db.Date
   /// No document can be issued before this date.
   issue_from              DateTime?                 @db.Date
-  /// Printed under the papers, in order.
+  /// Printed under the papers on the schedule sheet and its Excel export, in order.
+  /// A results / PTM line among them is also the last bullet on the back of a
+  /// statement of entry (exam-notices.ts backPageNotes). Never on an admit card.
   notes                   String[]                  @default([])
+  /// TAFSD-555: the note in the box under the table on the FRONT of every statement
+  /// of entry and admit card. Empty: the two standard lines (ExamDocumentPDF
+  /// standardFrontNotes). The back page (Notice to Candidates) stays fixed in code.
+  document_notes          String[]                  @default([])
+  /// TAFSD-631: the back page (Notice to Candidates) of this schedule's statements of
+  /// entry, as admins wrote it. No rules: the standard notice for each class
+  /// (exam-notices.ts). **word** is bold, a "- " line is a sub-point, {ASSESSMENT} is the title.
+  back_notice_items       String[]                  @default([])
+  /// TAFSD-631: the line under NOTICE TO CANDIDATES. Null: the standard one.
+  back_notice_subtitle    String?                   @db.VarChar(200)
   /// TAFSD-525: SECONDARY | O_LEVEL | SENIOR | JUNIOR — which of the school's
   /// sheets the Excel export copies. Null: taken from the classes.
   layout                  String?                   @db.VarChar(20)
@@ -3544,19 +3573,26 @@ model exam_schedules {
 /// subject of every paper row and the notes. Choosing one fills a new schedule;
 /// the admin then only enters the paper dates.
 model exam_schedule_presets {
-  id           Int      @id @default(autoincrement())
-  name         String   @db.VarChar(150)
-  layout       String   @db.VarChar(20)
-  title        String   @db.VarChar(150)
-  segment_line String?  @db.VarChar(150)
-  class_ids    Int[]    @default([])
+  id             Int      @id @default(autoincrement())
+  name           String   @db.VarChar(150)
+  layout         String   @db.VarChar(20)
+  title          String   @db.VarChar(150)
+  /// TAFSD-591: see exam_schedules.schedule_heading.
+  schedule_heading String? @db.VarChar(200)
+  segment_line   String?  @db.VarChar(150)
+  class_ids      Int[]    @default([])
   /// Paper rows without dates: [{ time, cells: { "<class_id>": subject }, times?: { "<class_id>": time } }]
-  rows         Json     @default("[]")
-  notes        String[] @default([])
-  sort_order   Int      @default(0)
-  created_by   String?  @db.VarChar(100)
-  created_at   DateTime @default(now()) @db.Timestamp(6)
-  updated_at   DateTime @updatedAt @db.Timestamp(6)
+  rows           Json     @default("[]")
+  notes          String[] @default([])
+  /// TAFSD-555: the front-of-document note a schedule made from this preset starts with.
+  document_notes String[] @default([])
+  /// TAFSD-631: the back page a schedule made from this preset starts with. Empty: the standard notice.
+  back_notice_items    String[] @default([])
+  back_notice_subtitle String?  @db.VarChar(200)
+  sort_order     Int      @default(0)
+  created_by     String?  @db.VarChar(100)
+  created_at     DateTime @default(now()) @db.Timestamp(6)
+  updated_at     DateTime @updatedAt @db.Timestamp(6)
 }
 
 model exam_schedule_classes {
@@ -3760,4 +3796,218 @@ model ubl_settlement_lines {
   @@index([import_id])
   @@index([transaction_date])
   @@index([settlement_date])
+}
+
+// ─── Extracurricular (EC) fees: TAFSD-605 ───────────────────────────────────
+// A billing flow of its own, separate from academic fees: its own heads, class
+// amounts, per-student charges, vouchers and deposits. No academic table points
+// at these, and no EC table points at an academic money table. No due date, no
+// late fee, no arrears, no voiding. Rules: src/modules/extracurricular/CLAUDE.md.
+
+enum ec_fee_frequency {
+  MONTHLY
+  ONE_TIME
+}
+
+enum ec_charge_status {
+  NOT_ISSUED
+  ISSUED
+  PARTIALLY_PAID
+  PAID
+  WAIVED
+}
+
+/// EXPIRED and REISSUED are derived when read (ec-voucher-state.ts), never stored.
+enum ec_voucher_status {
+  UNPAID
+  PARTIALLY_PAID
+  PAID
+  WAIVED
+}
+
+/// TAFSD-605: an extracurricular fee head (Scouts Registration, Sports Club, ...).
+model ec_fee_heads {
+  id                    Int                     @id @default(autoincrement())
+  /// Upper-cased; unique.
+  name                  String                  @unique @db.VarChar(100)
+  frequency             ec_fee_frequency
+  /// Calendar months (1-12) it is charged in. A ONE_TIME head holds exactly one.
+  months                Int[]                   @default([])
+  sort_order            Int                     @default(0)
+  is_active             Boolean                 @default(true)
+  created_by            String?                 @db.VarChar(100)
+  created_at            DateTime                @default(now()) @db.Timestamp(6)
+  updated_at            DateTime                @default(now()) @updatedAt @db.Timestamp(6)
+  ec_class_fee_schedule ec_class_fee_schedule[]
+  ec_student_charges    ec_student_charges[]
+}
+
+/// TAFSD-605: an EC head's amount for a class in an academic year. campus_id
+/// null means every campus; a row for the student's own campus beats it.
+model ec_class_fee_schedule {
+  id            Int          @id @default(autoincrement())
+  class_id      Int
+  fee_head_id   Int
+  campus_id     Int?
+  academic_year String       @db.VarChar(10)
+  amount        Decimal      @db.Decimal(12, 2)
+  updated_by    String?      @db.VarChar(100)
+  updated_at    DateTime     @default(now()) @updatedAt @db.Timestamp(6)
+  classes       classes      @relation(fields: [class_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  ec_fee_heads  ec_fee_heads @relation(fields: [fee_head_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  campuses      campuses?    @relation(fields: [campus_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([class_id, fee_head_id, campus_id, academic_year])
+  @@index([academic_year])
+}
+
+/// TAFSD-605: what one student is charged for one EC head in one month (the
+/// student-override twin of student_fees). current_voucher_id is the one voucher
+/// billing it now, live or lapsed; null means NOT_ISSUED.
+model ec_student_charges {
+  id                     Int                      @id @default(autoincrement())
+  student_id             Int
+  fee_head_id            Int
+  academic_year          String                   @db.VarChar(10)
+  /// Calendar month 1-12.
+  target_month           Int
+  /// The 1st of the month the charge falls in, fixed when the charge is made.
+  period                 DateTime                 @db.Date
+  amount                 Decimal                  @db.Decimal(12, 2)
+  amount_paid            Decimal                  @default(0) @db.Decimal(12, 2)
+  waived_amount          Decimal                  @default(0) @db.Decimal(12, 2)
+  status                 ec_charge_status         @default(NOT_ISSUED)
+  current_voucher_id     Int?
+  /// SCHEDULE (taken from the class amount) or CUSTOM (typed in).
+  source                 String                   @default("CUSTOM") @db.VarChar(20)
+  remarks                String?                  @db.VarChar(255)
+  created_by             String?                  @db.VarChar(100)
+  created_at             DateTime                 @default(now()) @db.Timestamp(6)
+  updated_at             DateTime                 @default(now()) @updatedAt @db.Timestamp(6)
+  students               students                 @relation(fields: [student_id], references: [cc], onDelete: Cascade, onUpdate: NoAction)
+  ec_fee_heads           ec_fee_heads             @relation(fields: [fee_head_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  current_voucher        ec_vouchers?             @relation("ec_charge_current_voucher", fields: [current_voucher_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  ec_voucher_lines       ec_voucher_lines[]
+  ec_deposit_allocations ec_deposit_allocations[]
+
+  @@unique([student_id, fee_head_id, academic_year, target_month])
+  @@index([current_voucher_id])
+  @@index([student_id, status])
+  @@index([fee_head_id, period])
+}
+
+/// TAFSD-605: an extracurricular voucher (challan). Never voided and never
+/// absorbs another voucher; no due date, late fee or arrears. Numbered
+/// "EC" + MMYY + the id, so it can never be mistaken for an academic voucher.
+model ec_vouchers {
+  id                       Int                  @id @default(autoincrement())
+  voucher_number           String?              @unique @db.VarChar(16)
+  student_id               Int
+  /// Placement copied at issue, never rewritten.
+  campus_id                Int
+  class_id                 Int
+  section_id               Int?
+  academic_year            String               @db.VarChar(10)
+  issue_date               DateTime             @db.Date
+  expiry_date              DateTime             @db.Date
+  status                   ec_voucher_status    @default(UNPAID)
+  total_amount             Decimal              @db.Decimal(12, 2)
+  amount_paid              Decimal              @default(0) @db.Decimal(12, 2)
+  amount_waived            Decimal              @default(0) @db.Decimal(12, 2)
+  /// A plain id, deliberately without a foreign key: deleting a bank account
+  /// only knows about academic vouchers.
+  bank_account_id          Int?
+  /// The bank details printed on the challan, copied at issue.
+  bank_snapshot            Json
+  /// The expired voucher this one reissued. Unique: a voucher is reissued once.
+  reissued_from_voucher_id Int?                 @unique
+  waived_at                DateTime?            @db.Timestamptz(6)
+  waived_by                String?              @db.VarChar(100)
+  waive_reason             String?              @db.VarChar(500)
+  /// Cache of the latest unpaid render, keyed by a hash of what it shows.
+  pdf_url                  String?
+  pdf_hash                 String?              @db.VarChar(64)
+  /// The stamped receipt: written once, cleared only when the voucher leaves PAID.
+  paid_pdf_url             String?
+  paid_pdf_filename        String?              @db.VarChar(255)
+  paid_pdf_generated_at    DateTime?            @db.Timestamp(6)
+  generated_by_name        String?              @db.VarChar(100)
+  created_by               String?              @db.VarChar(100)
+  bulk_run_id              String?              @db.VarChar(36)
+  created_at               DateTime             @default(now()) @db.Timestamp(6)
+  updated_at               DateTime             @default(now()) @updatedAt @db.Timestamp(6)
+  students                 students             @relation(fields: [student_id], references: [cc], onDelete: Cascade, onUpdate: NoAction)
+  campuses                 campuses             @relation(fields: [campus_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  classes                  classes              @relation(fields: [class_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  sections                 sections?            @relation(fields: [section_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  reissued_from            ec_vouchers?         @relation("ec_voucher_reissue", fields: [reissued_from_voucher_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  reissued_to              ec_vouchers?         @relation("ec_voucher_reissue")
+  ec_voucher_lines         ec_voucher_lines[]
+  ec_deposits              ec_deposits[]
+  current_charges          ec_student_charges[] @relation("ec_charge_current_voucher")
+
+  @@index([student_id, status])
+  @@index([expiry_date])
+  @@index([issue_date])
+  @@index([campus_id, class_id])
+  @@index([bulk_run_id])
+}
+
+/// TAFSD-605: one charge on one EC voucher. amount is what the charge still owed
+/// when this voucher was issued.
+model ec_voucher_lines {
+  id                     Int                      @id @default(autoincrement())
+  voucher_id             Int
+  charge_id              Int
+  description            String                   @db.VarChar(150)
+  amount                 Decimal                  @db.Decimal(12, 2)
+  amount_paid            Decimal                  @default(0) @db.Decimal(12, 2)
+  waived_amount          Decimal                  @default(0) @db.Decimal(12, 2)
+  sort_order             Int                      @default(0)
+  ec_vouchers            ec_vouchers              @relation(fields: [voucher_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  ec_student_charges     ec_student_charges       @relation(fields: [charge_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  ec_deposit_allocations ec_deposit_allocations[]
+
+  @@unique([voucher_id, charge_id])
+  @@index([charge_id])
+}
+
+/// TAFSD-605: money received against exactly one EC voucher.
+model ec_deposits {
+  id                     Int                      @id @default(autoincrement())
+  voucher_id             Int
+  student_id             Int
+  amount                 Decimal                  @db.Decimal(12, 2)
+  /// The day it was paid (from the bank stamp), not the day it was recorded.
+  deposit_date           DateTime                 @db.Date
+  payment_method         String                   @db.VarChar(30)
+  reference_number       String?                  @db.VarChar(100)
+  bank_name              String?                  @db.VarChar(100)
+  remarks                String?                  @db.VarChar(500)
+  recorded_by            String?                  @db.VarChar(100)
+  recorded_by_name       String?                  @db.VarChar(100)
+  created_at             DateTime                 @default(now()) @db.Timestamp(6)
+  ec_vouchers            ec_vouchers              @relation(fields: [voucher_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  students               students                 @relation(fields: [student_id], references: [cc], onDelete: Cascade, onUpdate: NoAction)
+  ec_deposit_allocations ec_deposit_allocations[]
+
+  @@index([voucher_id])
+  @@index([student_id])
+  @@index([deposit_date])
+}
+
+/// TAFSD-605: how one EC deposit splits across its voucher's lines.
+model ec_deposit_allocations {
+  id                 Int                @id @default(autoincrement())
+  deposit_id         Int
+  line_id            Int
+  charge_id          Int
+  amount             Decimal            @db.Decimal(12, 2)
+  ec_deposits        ec_deposits        @relation(fields: [deposit_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  ec_voucher_lines   ec_voucher_lines   @relation(fields: [line_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  ec_student_charges ec_student_charges @relation(fields: [charge_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([deposit_id, line_id])
+  @@index([line_id])
+  @@index([charge_id])
 }

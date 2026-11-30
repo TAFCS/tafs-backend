@@ -72,12 +72,15 @@ const LEFT_SIBLING = row(9, {
   full_name: 'Left Sibling',
 });
 
-function service(roll = ROLL) {
+function service(roll = ROLL, outOfScope: number[] = []) {
   const where = { deleted_at: null, scoped: true };
   const prisma = {
     students: {
-      // The roll, or (TAFSD-452) the families' members across the school.
-      findMany: jest.fn((args: { where: { family_id?: { in: number[] } } }) => {
+      // The roll, or (TAFSD-452) the families' members across the school, or
+      // (TAFSD-573) which of those members the caller may see.
+      findMany: jest.fn((args: { where: { family_id?: { in: number[] }; cc?: { in: number[] } } }) => {
+        const visible = args.where.cc?.in;
+        if (visible) return Promise.resolve(visible.filter((cc) => !outOfScope.includes(cc)).map((cc) => ({ cc })));
         const fam = args.where.family_id?.in;
         if (!fam) return Promise.resolve(roll);
         return Promise.resolve(
@@ -101,7 +104,10 @@ function service(roll = ROLL) {
     houses: { findMany: jest.fn().mockResolvedValue([]) },
     student_categories: { findMany: jest.fn().mockResolvedValue(SEED_CATEGORIES) },
   };
-  const students = { buildStudentsWhere: jest.fn().mockResolvedValue(where) };
+  const students = {
+    buildStudentsWhere: jest.fn().mockResolvedValue(where),
+    withStudentScope: jest.fn((_user: unknown, w: object) => w),
+  };
   const svc = new StudentReportsService(prisma as any, students as any);
   return { svc, prisma, students, where };
 }
@@ -235,6 +241,41 @@ describe('StudentReportsService', () => {
       expect(byCc.get(3)!.other_siblings.map((m) => m.status)).toEqual([
         'LEFT',
       ]);
+    });
+
+    it('TAFSD-573: a sibling outside the caller\'s scope still links, but shows no cc, name, GR, class or categories', async () => {
+      const { svc } = service(ROLL, [2, 9]);
+      const cell = await svc.cellStudents({ rows: 'class' }, user);
+      const byCc = new Map(cell.items.map((s) => [s.cc, s]));
+      expect(byCc.get(1)!.siblings).toEqual([
+        {
+          cc: null,
+          in_scope: false,
+          full_name: null,
+          status: 'ENROLLED',
+          class_name: null,
+          section: null,
+          campus: expect.any(String),
+          gr_number: null,
+          class_id: null,
+          benefits: [],
+        },
+      ]);
+      expect(byCc.get(3)!.other_siblings).toEqual([
+        expect.objectContaining({ cc: null, in_scope: false, full_name: null, status: 'LEFT' }),
+      ]);
+
+      // The full list names siblings in words: the hidden ones by placeholder only.
+      const file = await svc.exportCategories({ rows: 'class', split: 'siblings', part: 'list' }, user);
+      const book = new ExcelJS.Workbook();
+      await book.xlsx.load(file.buffer as any);
+      const text = book.worksheets
+        .flatMap((ws) => ws.getSheetValues() as unknown[])
+        .flatMap((r) => (Array.isArray(r) ? r : []))
+        .map((v) => String(v ?? ''))
+        .join(' | ');
+      expect(text).toContain('SIBLING OUTSIDE YOUR ACCESS (LEFT)');
+      expect(text).not.toMatch(/LEFT SIBLING/i);
     });
 
     it('prints reports A and B as PDF in the school sheet format (TAFSD-455)', async () => {

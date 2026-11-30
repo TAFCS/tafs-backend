@@ -25,6 +25,12 @@ const SECTION_ENTITY_TYPES: Record<string, string[]> = {
     'STUDENT_FEE_INSTALLMENT',
     'BUNDLE_NAME',
     'FAMILY_CREDIT',
+    // TAFSD-605: extracurricular fees.
+    'EC_FEE_HEAD',
+    'EC_CLASS_FEE_SCHEDULE',
+    'EC_STUDENT_CHARGE',
+    'EC_VOUCHER',
+    'EC_DEPOSIT',
   ],
   communication: ['NOTICE', 'EMPLOYEE_NOTICE', 'SUPPORT_TICKET', 'SUPPORT_TICKET_ROUTING', 'CHAT_CONVERSATION', 'CHAT_MESSAGE'],
   hr: [
@@ -666,16 +672,26 @@ export class AuditLogsService {
     // student (an employee, finance or settings change) cannot be placed in the
     // caller's scope and is left out rather than risk showing another campus's.
     // For employee-scoped queries, we have already asserted caller scope above.
-    if (this.isScopeRestricted(requestingUser as IJwtStaffPayload) && !isEmployeeScoped) {
-      clauses.push({
-        students: {
+    // Employee timelines asserted the caller's scope on the employee above.
+    const studentsInScope =
+      !isEmployeeScoped && this.isScopeRestricted(requestingUser as IJwtStaffPayload)
+      ? {
           AND: [
             this.scope.whereForStudents(requestingUser as IJwtStaffPayload),
             applyStudentScope(requestingUser as IJwtStaffPayload, {}),
           ],
-        },
-      });
+        }
+      : null;
+    if (studentsInScope) {
+      clauses.push({ students: studentsInScope });
     }
+    // TAFSD-573: detail rows loaded under a parent the caller can see. One
+    // action (a bulk move, a promotion) can carry rows about other students, so
+    // a row naming a student outside the caller's scope is left out; rows that
+    // name no student are details of the parent itself and stay.
+    const childScope = studentsInScope
+      ? { OR: [{ student_id: null }, { students: studentsInScope }] }
+      : {};
 
     const finalWhere = clauses.length === 1 ? clauses[0] : { AND: clauses };
 
@@ -710,6 +726,7 @@ export class AuditLogsService {
               where: {
                 parent_id: { in: parentIds },
                 id: { notIn: nestedFromMatch.map((c) => c.id) },
+                ...childScope,
               },
               orderBy: { id: 'asc' },
             });
@@ -792,7 +809,7 @@ export class AuditLogsService {
       parentIds.length === 0
         ? []
         : await this.prisma.audit_logs.findMany({
-            where: { parent_id: { in: parentIds } },
+            where: { parent_id: { in: parentIds }, ...childScope },
             orderBy: { id: 'asc' },
           });
 

@@ -34,6 +34,8 @@ export interface ScheduleSheetPaper {
 export interface ScheduleSheetInput {
     layout: ScheduleLayout;
     title: string;
+    /** TAFSD-591: the schedule's own heading. Empty: built from the title. */
+    heading?: string | null;
     segmentLine: string | null;
     /** "2026-2027" */
     academicYear: string;
@@ -86,8 +88,13 @@ export function letterDateLabel(isoDate: string): string {
     return `${MONTHS[m - 1]} ${String(d).padStart(2, '0')}, ${y}`;
 }
 
-/** "FIRST SEMESTER ASSESSMENTS" → "SCHEDULE OF FIRST SEMESTER ASSESSMENTS"; a title that already names the schedule is kept. */
-export function scheduleHeading(title: string): string {
+/**
+ * The schedule sheet's heading. TAFSD-591: the schedule's own heading when it has one; otherwise built from
+ * the title, "FIRST SEMESTER ASSESSMENTS" → "SCHEDULE OF FIRST SEMESTER ASSESSMENTS" (a title that already
+ * names the schedule is kept). The webapp's editor shows the same default (exam-documents.service.ts).
+ */
+export function scheduleHeading(title: string, heading?: string | null): string {
+    if (heading?.trim()) return heading.trim().toUpperCase();
     const t = title.trim().toUpperCase();
     return /\bSCHEDULE\b/.test(t) ? t : `SCHEDULE OF ${t}`;
 }
@@ -253,7 +260,7 @@ export async function buildScheduleWorkbook(input: ScheduleSheetInput): Promise<
     r++;
 
     fullRow(spec.school, spec.schoolFont, spec.schoolFont.size + 6);
-    fullRow(scheduleHeading(input.title), spec.titleFont, spec.titleFont.size + 5);
+    fullRow(scheduleHeading(input.title, input.heading), spec.titleFont, spec.titleFont.size + 5);
     const segment = spec.deriveSegment
         ? segmentHeading(input.segmentLine, classes.map((c) => c.description))
         : (input.segmentLine?.trim().toUpperCase() ?? '');

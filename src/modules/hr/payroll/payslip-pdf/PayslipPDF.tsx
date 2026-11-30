@@ -2,6 +2,7 @@ import React from 'react';
 import { Page, Text, View, Document, StyleSheet, Image } from '@react-pdf/renderer';
 import path from 'path';
 import fs from 'fs';
+import { schoolNameFont } from '../../../documents/school-font';
 
 // Same source asset + branding as the fee voucher challan (FeeChallanPDF.tsx)
 // so the payslip reads as the same family of document.
@@ -43,7 +44,8 @@ const styles = StyleSheet.create({
     borderBottomColor: '#333333',
   },
   logo: { width: 44, height: 44, marginRight: 12 },
-  schoolName: { fontSize: 14, fontWeight: 'bold', color: '#1a1a1a', letterSpacing: 0.3 },
+  // TAFSD-623: the school name prints in the school font.
+  schoolName: { fontSize: 14, fontWeight: 'bold', color: '#1a1a1a', letterSpacing: 0.3, ...schoolNameFont('Helvetica-Bold') },
   schoolSub: { fontSize: 8, color: '#333333', marginTop: 2 },
   docTitle: {
     marginLeft: 'auto',

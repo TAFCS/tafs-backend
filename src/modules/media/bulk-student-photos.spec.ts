@@ -3,8 +3,11 @@ import { parseCcFilename, photoContentHash, studentPhotoKey } from './student-ph
 
 /** TAFSD-483: bulk student photo upload keeps every photo and never double-imports. */
 
+// Real JPEG bytes: uploads are checked by content, not by name (TAFSD-576).
+const jpeg = (content: string) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from(content)]);
+
 function file(name: string, content = name): Express.Multer.File {
-  return { originalname: name, buffer: Buffer.from(content), mimetype: 'image/jpeg' } as any;
+  return { originalname: name, buffer: jpeg(content), mimetype: 'image/jpeg' } as any;
 }
 
 function setup(students: Array<{ cc: number; photograph_url?: string | null }>, historyUrls: string[] = []) {
@@ -78,7 +81,7 @@ describe('MediaService bulk student photos', () => {
 
     expect(row.status).toBe('uploaded');
     const key = storage.upload.mock.calls[0][0] as string;
-    expect(key).toMatch(new RegExp(`^media/students/10/standard-\\d+-${photoContentHash(Buffer.from('10.jpg'))}\\.jpg$`));
+    expect(key).toMatch(new RegExp(`^media/students/10/standard-\\d+-${photoContentHash(jpeg('10.jpg'))}\\.jpg$`));
     expect(prisma.students.update).toHaveBeenCalledWith({ where: { cc: 10 }, data: { photograph_url: row.url } });
     expect(prisma.student_photo_history.create).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ student_id: 10, url: row.url, uploaded_by: 'tester' }) }),
@@ -87,7 +90,7 @@ describe('MediaService bulk student photos', () => {
   });
 
   it('skips an image already in the history (re-running a batch is harmless)', async () => {
-    const hash = photoContentHash(Buffer.from('same-bytes'));
+    const hash = photoContentHash(jpeg('same-bytes'));
     const { service, storage, prisma } = setup(
       [{ cc: 10 }],
       [`https://cdn.test/media/students/10/standard-1-${hash}.jpg`],
@@ -103,5 +106,14 @@ describe('MediaService bulk student photos', () => {
     storage.upload.mockRejectedValueOnce(new Error('Spaces down'));
     const rows = await service.bulkUploadStudentPhotos([file('10.jpg'), file('11.jpg')], {}, 'tester');
     expect(rows.map((r) => r.status)).toEqual(['error', 'uploaded']);
+  });
+
+  it('refuses a file named .jpg that is not an image, and stores nothing', async () => {
+    const { service, storage } = setup([{ cc: 10 }]);
+    const html = { originalname: '10.jpg', buffer: Buffer.from('<html><script>alert(1)</script>'), mimetype: 'image/jpeg' } as any;
+    const [row] = await service.bulkUploadStudentPhotos([html], {}, 'tester');
+    expect(row.status).toBe('error');
+    expect(row.message).toBe('Upload a JPEG, PNG or WebP image');
+    expect(storage.upload).not.toHaveBeenCalled();
   });
 });
