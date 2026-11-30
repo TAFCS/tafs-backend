@@ -2,7 +2,12 @@ import 'reflect-metadata';
 
 // uuid ships ESM that jest here does not transform; nothing below generates an id.
 jest.mock('uuid', () => ({ v4: () => 'test-uuid' }));
-jest.mock('@react-pdf/renderer', () => ({ renderToBuffer: jest.fn() }));
+// The vouchers controller reaches the exam documents PDF (TAFSD-630), which registers fonts on load.
+jest.mock('@react-pdf/renderer', () => ({
+    renderToBuffer: jest.fn(),
+    Font: { register: jest.fn(), registerHyphenationCallback: jest.fn() },
+    StyleSheet: { create: (s: unknown) => s },
+}));
 
 import { ExecutionContext, ForbiddenException } from '@nestjs/common';
 import { GUARDS_METADATA } from '@nestjs/common/constants';

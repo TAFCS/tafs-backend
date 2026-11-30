@@ -3554,6 +3554,12 @@ model exam_schedules {
   layout                  String?                   @db.VarChar(20)
   /// DRAFT | PUBLISHED. Documents are issued only from a published schedule.
   status                  String                    @default("DRAFT") @db.VarChar(20)
+  /// TAFSD-630: a counter or bank deposit that clears a student through their fee date
+  /// issues their document and releases it to the parent app. Off by default; only a
+  /// holder of the release grant turns it on. Starts only after a manual release.
+  auto_release            Boolean                   @default(false)
+  /// TAFSD-630: the message every automatic release on this schedule sends. Null: none.
+  auto_release_message    String?                   @db.VarChar(500)
   created_by              String?                   @db.VarChar(100)
   updated_by              String?                   @db.VarChar(100)
   created_at              DateTime                  @default(now()) @db.Timestamp(6)
@@ -3573,26 +3579,26 @@ model exam_schedules {
 /// subject of every paper row and the notes. Choosing one fills a new schedule;
 /// the admin then only enters the paper dates.
 model exam_schedule_presets {
-  id             Int      @id @default(autoincrement())
-  name           String   @db.VarChar(150)
-  layout         String   @db.VarChar(20)
-  title          String   @db.VarChar(150)
+  id                   Int      @id @default(autoincrement())
+  name                 String   @db.VarChar(150)
+  layout               String   @db.VarChar(20)
+  title                String   @db.VarChar(150)
   /// TAFSD-591: see exam_schedules.schedule_heading.
-  schedule_heading String? @db.VarChar(200)
-  segment_line   String?  @db.VarChar(150)
-  class_ids      Int[]    @default([])
+  schedule_heading     String?  @db.VarChar(200)
+  segment_line         String?  @db.VarChar(150)
+  class_ids            Int[]    @default([])
   /// Paper rows without dates: [{ time, cells: { "<class_id>": subject }, times?: { "<class_id>": time } }]
-  rows           Json     @default("[]")
-  notes          String[] @default([])
+  rows                 Json     @default("[]")
+  notes                String[] @default([])
   /// TAFSD-555: the front-of-document note a schedule made from this preset starts with.
-  document_notes String[] @default([])
+  document_notes       String[] @default([])
   /// TAFSD-631: the back page a schedule made from this preset starts with. Empty: the standard notice.
   back_notice_items    String[] @default([])
   back_notice_subtitle String?  @db.VarChar(200)
-  sort_order     Int      @default(0)
-  created_by     String?  @db.VarChar(100)
-  created_at     DateTime @default(now()) @db.Timestamp(6)
-  updated_at     DateTime @updatedAt @db.Timestamp(6)
+  sort_order           Int      @default(0)
+  created_by           String?  @db.VarChar(100)
+  created_at           DateTime @default(now()) @db.Timestamp(6)
+  updated_at           DateTime @updatedAt @db.Timestamp(6)
 }
 
 model exam_schedule_classes {
@@ -3650,6 +3656,9 @@ model exam_documents {
   released_at                 DateTime?                     @db.Timestamp(6)
   released_by                 String?                       @db.VarChar(100)
   release_message             String?                       @db.VarChar(500)
+  /// TAFSD-630: the deposit whose payment issued this document automatically. Null:
+  /// issued by staff. No FK: the deposit can be reversed and the document stays.
+  auto_deposit_id             Int?
   /// Restrict: a schedule with issued documents can't be deleted.
   exam_schedules              exam_schedules                @relation(fields: [schedule_id], references: [id], onDelete: Restrict)
   students                    students                      @relation(fields: [student_id], references: [cc], onDelete: Cascade)
@@ -3684,8 +3693,12 @@ model exam_document_runs {
   error          String?
   created_by     String         @db.VarChar(100)
   created_at     DateTime       @default(now()) @db.Timestamp(6)
+  /// TAFSD-630: set on the day's "Auto-release" report (Karachi date). That one row is
+  /// added to through the day under the schedule's lock; every other run is write-once.
+  auto_date      DateTime?      @db.Date
   exam_schedules exam_schedules @relation(fields: [schedule_id], references: [id], onDelete: Cascade)
 
+  @@unique([schedule_id, auto_date])
   @@index([schedule_id, created_at])
 }
 

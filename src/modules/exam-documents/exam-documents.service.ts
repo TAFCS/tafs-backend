@@ -62,6 +62,22 @@ import { BackPageDocument, ExamDocPage, ExamDocumentsPDF, pdfPageCount } from '.
 import { CAMBRIDGE_CENTRE, ExamDocPageInput, buildExamDocPage, dmy } from './exam-document-page';
 import { cleanBackNoticeItems, noticeKind, standardBackNoticeText } from './exam-notices';
 import { SettledFront, settleFrontFit } from './exam-front-fit';
+import {
+    AutoOutcome,
+    AutoPreview,
+    AutoResult,
+    SWEEP_LOOKBACK_MINUTES,
+    SYSTEM_PREFIX,
+    autoIssuedReason,
+    autoRunLabel,
+    classStillOpen,
+    cleanAutoReleaseMessage,
+    lastPaperByClass,
+    mergeAutoRows,
+    owedAfterPayment,
+    scheduleAutoReleaseOpen,
+    systemActor,
+} from './exam-auto-release';
 import { buildScheduleWorkbook } from './exam-schedule-export';
 import {
     RunStudent,
@@ -81,6 +97,8 @@ type Staff = IJwtStaffPayload;
 
 /** Advisory-lock namespace for serial allocation (the ticket number). */
 const SERIAL_LOCK_NS = 510;
+/** TAFSD-630: advisory-lock namespace for the day's auto-release report. */
+const AUTO_RUN_LOCK_NS = 630;
 const ROSTER_CAP = 3000;
 const PHOTO_CONCURRENCY = 8;
 
@@ -267,6 +285,9 @@ export class ExamDocumentsService {
             /** TAFSD-631: the schedule's own back page; empty prints the standard notice. */
             back_notice_items: row.back_notice_items ?? [],
             back_notice_subtitle: row.back_notice_subtitle,
+            /** TAFSD-630: auto-release when a payment clears the student, and its message. */
+            auto_release: row.auto_release,
+            auto_release_message: row.auto_release_message,
             /** TAFSD-525: the sheet the export copies; `layout_chosen` false when it was taken from the classes. */
             layout: isScheduleLayout(row.layout) ? row.layout : inferScheduleLayout(classes.map((c) => c.id)),
             layout_chosen: isScheduleLayout(row.layout),
@@ -777,6 +798,43 @@ export class ExamDocumentsService {
         return this.getSchedule(id, user);
     }
 
+    /**
+     * TAFSD-630: switch automatic release on or off and set its message. Turning it on
+     * after staff have already released documents starts the catch-up straight away.
+     */
+    async setAutoRelease(id: number, dto: { enabled: boolean; message?: string | null }, user: Staff) {
+        const existing = await this.loadSchedule(id, user);
+        const message = cleanAutoReleaseMessage(dto.message);
+        await this.prisma.exam_schedules.update({
+            where: { id },
+            data: { auto_release: dto.enabled, auto_release_message: message, updated_by: this.by(user) },
+        });
+        if (existing.auto_release !== dto.enabled) {
+            await this.auditLogs.log({
+                entity_type: 'EXAM_SCHEDULE',
+                entity_id: String(id),
+                action: 'UPDATED',
+                field: 'auto_release',
+                old_value: existing.auto_release ? 'On' : 'Off',
+                new_value: dto.enabled ? 'On' : 'Off',
+                changed_by: this.by(user),
+            });
+        }
+        if ((existing.auto_release_message ?? null) !== message) {
+            await this.auditLogs.log({
+                entity_type: 'EXAM_SCHEDULE',
+                entity_id: String(id),
+                action: 'UPDATED',
+                field: 'auto_release_message',
+                old_value: existing.auto_release_message,
+                new_value: message,
+                changed_by: this.by(user),
+            });
+        }
+        if (dto.enabled && !existing.auto_release && (await this.hasManualRelease(id))) this.startCatchUp(id);
+        return this.getSchedule(id, user);
+    }
+
     async deleteSchedule(id: number, user: Staff) {
         const existing = await this.loadSchedule(id, user);
         if (existing._count.exam_documents > 0) {
@@ -1159,6 +1217,9 @@ export class ExamDocumentsService {
                               released_at: doc.released_at,
                               released_by: doc.released_by,
                               release_message: doc.release_message,
+                              /** TAFSD-630: issued by a payment, and the deposit behind it (null for the catch-up). */
+                              auto_issued: doc.issued_by.startsWith(`${SYSTEM_PREFIX} (`),
+                              auto_deposit_id: doc.auto_deposit_id,
                               parent_opened_at: openedAt.get(doc.id) ?? null,
                           }
                         : null,
@@ -1631,29 +1692,56 @@ export class ExamDocumentsService {
             return { cc, name: s?.full_name ?? `C.C. ${cc}`, outcome, doc: d, familyId: families.get(cc) ?? null };
         });
 
-        const now = new Date();
+        // TAFSD-630: the first release a person makes opens the schedule to automatic release.
+        const gateWasOpen = schedule.auto_release ? await this.hasManualRelease(id) : true;
         const toRelease = rows.filter((r) => r.outcome === 'RELEASED');
+        const done = await this.pushRelease(
+            schedule,
+            toRelease.map((r) => ({ cc: r.cc, name: r.name, familyId: r.familyId!, doc: r.doc!, by: this.by(user) })),
+            message,
+        );
+        for (const r of toRelease) if (!done.has(r.cc)) r.outcome = 'ALREADY_RELEASED';
+        if (!gateWasOpen && done.size) this.startCatchUp(id);
+
+        const count = (o: ReleaseOutcome) => rows.filter((r) => r.outcome === o).length;
+        return {
+            released: count('RELEASED'),
+            already_released: count('ALREADY_RELEASED'),
+            not_issued: count('NOT_ISSUED'),
+            no_family: count('NO_FAMILY'),
+            not_found: count('NOT_FOUND'),
+            students: rows.map((r) => ({ cc: r.cc, name: r.name, outcome: r.outcome, reason: RELEASE_OUTCOME_LABEL[r.outcome] })),
+        };
+    }
+
+    /**
+     * Release documents and push each family. A document someone else released
+     * between the read and here is left out of the returned set. Each item names
+     * who released it: a person, or the system for an automatic release (TAFSD-630).
+     */
+    private async pushRelease(
+        schedule: { title: string },
+        items: { cc: number; name: string; familyId: number; doc: { id: number; doc_type: string }; by: string }[],
+        message: string | null,
+    ): Promise<Set<number>> {
+        const now = new Date();
         const created = await this.prisma.$transaction(async (tx) => {
-            const out: { cc: number; familyId: number; notificationId: number; documentId: number; title: string; body: string }[] = [];
-            for (const r of toRelease) {
-                const doc = r.doc!;
+            const out: { cc: number; by: string; familyId: number; notificationId: number; documentId: number; title: string; body: string }[] = [];
+            for (const r of items) {
                 // Another release may have landed between the read and here.
                 const claimed = await tx.exam_documents.updateMany({
-                    where: { id: doc.id, released_at: null },
-                    data: { released_at: now, released_by: this.by(user), release_message: message },
+                    where: { id: r.doc.id, released_at: null },
+                    data: { released_at: now, released_by: r.by, release_message: message },
                 });
-                if (!claimed.count) {
-                    r.outcome = 'ALREADY_RELEASED';
-                    continue;
-                }
-                const docType = doc.doc_type as ExamDocType;
+                if (!claimed.count) continue;
+                const docType = r.doc.doc_type as ExamDocType;
                 const title = releaseTitle(docType);
                 const body = releaseBody(r.name, schedule.title, docType, message);
                 const n = await tx.exam_document_notifications.create({
-                    data: { family_id: r.familyId!, student_cc: r.cc, exam_document_id: doc.id, doc_type: docType, title, body, message },
+                    data: { family_id: r.familyId, student_cc: r.cc, exam_document_id: r.doc.id, doc_type: docType, title, body, message },
                     select: { id: true },
                 });
-                out.push({ cc: r.cc, familyId: r.familyId!, notificationId: n.id, documentId: doc.id, title, body });
+                out.push({ cc: r.cc, by: r.by, familyId: r.familyId, notificationId: n.id, documentId: r.doc.id, title, body });
             }
             return out;
         });
@@ -1665,7 +1753,7 @@ export class ExamDocumentsService {
                 action: 'UPDATED',
                 field: 'RELEASED_TO_APP',
                 new_value: `Released to the parent app${message ? ` with the message: ${message}` : ''}`,
-                changed_by: this.by(user),
+                changed_by: c.by,
                 student_id: c.cc,
             });
             // The card is already on the Notice Board; a failed push only costs the alert.
@@ -1682,16 +1770,7 @@ export class ExamDocumentsService {
                 this.logger.warn(`Exam document push failed for family ${c.familyId}: ${(e as Error).message}`);
             }
         }
-
-        const count = (o: ReleaseOutcome) => rows.filter((r) => r.outcome === o).length;
-        return {
-            released: count('RELEASED'),
-            already_released: count('ALREADY_RELEASED'),
-            not_issued: count('NOT_ISSUED'),
-            no_family: count('NO_FAMILY'),
-            not_found: count('NOT_FOUND'),
-            students: rows.map((r) => ({ cc: r.cc, name: r.name, outcome: r.outcome, reason: RELEASE_OUTCOME_LABEL[r.outcome] })),
-        };
+        return new Set(created.map((c) => c.cc));
     }
 
     /**
@@ -1737,6 +1816,428 @@ export class ExamDocumentsService {
             not_found: rows.filter((r) => r.outcome === 'NOT_FOUND').length,
             students: rows,
         };
+    }
+
+    // ─── Automatic issue and release on payment (TAFSD-630) ────────────────
+
+    /** Whether a person (not this automation) has released a document from the schedule. */
+    private async hasManualRelease(scheduleId: number): Promise<boolean> {
+        const n = await this.prisma.exam_documents.count({
+            where: { schedule_id: scheduleId, released_at: { not: null }, NOT: { released_by: { startsWith: `${SYSTEM_PREFIX} (` } } },
+        });
+        return n > 0;
+    }
+
+    /** Students by C.C. with no access scope: the automation acts for the school, not for a person. */
+    private async loadStudentsForSystem(where: Prisma.studentsWhereInput): Promise<StudentRow[]> {
+        return this.prisma.students.findMany({ where: { AND: [where, { deleted_at: null }] }, select: STUDENT_SELECT });
+    }
+
+    /**
+     * After a counter, family-credit or bank deposit commits: issue (and, unless held, release) every
+     * document that payment cleared the student for. Never throws: the deposit is
+     * already booked, and anything missed here the 15-minute sweep picks up.
+     */
+    async autoReleaseAfterDeposit(depositId: number, opts: { hold?: boolean } = {}): Promise<AutoResult[]> {
+        try {
+            const dep = await this.prisma.deposits.findUnique({
+                where: { id: depositId },
+                select: { id: true, student_id: true },
+            });
+            // Cash, bank and family credit all count: whatever clears the dues issues the document.
+            if (!dep) return [];
+            return await this.autoReleaseStudent(dep.student_id, dep.id, opts.hold === true);
+        } catch (e) {
+            this.logger.error(`Auto-release after deposit #${depositId} failed: ${(e as Error).stack ?? e}`);
+            return [];
+        }
+    }
+
+    /** The schedules a student can be auto-issued from today, without a document from them yet. */
+    private async openAutoSchedules(where: Prisma.exam_schedulesWhereInput): Promise<ScheduleRow[]> {
+        const today = karachiToday();
+        const rows = await this.prisma.exam_schedules.findMany({
+            where: { AND: [where, { auto_release: true, status: 'PUBLISHED' }] },
+            include: SCHEDULE_INCLUDE,
+        });
+        if (!rows.length) return [];
+        const manual = new Set(
+            (
+                await this.prisma.exam_documents.findMany({
+                    where: {
+                        schedule_id: { in: rows.map((r) => r.id) },
+                        released_at: { not: null },
+                        NOT: { released_by: { startsWith: `${SYSTEM_PREFIX} (` } },
+                    },
+                    distinct: ['schedule_id'],
+                    select: { schedule_id: true },
+                })
+            ).map((d) => d.schedule_id),
+        );
+        return rows.filter((r) =>
+            scheduleAutoReleaseOpen({
+                autoRelease: r.auto_release,
+                status: r.status,
+                issueFrom: iso(r.issue_from),
+                hasManualRelease: manual.has(r.id),
+                today,
+            }),
+        );
+    }
+
+    private async autoReleaseStudent(cc: number, depositId: number, hold: boolean): Promise<AutoResult[]> {
+        const [s] = await this.loadStudentsForSystem({ cc });
+        if (!s || s.status !== 'ENROLLED' || s.class_id == null || s.campus_id == null) return [];
+        const schedules = await this.openAutoSchedules({
+            campus_id: s.campus_id,
+            exam_schedule_classes: { some: { class_id: s.class_id } },
+            exam_documents: { none: { student_id: cc } },
+        });
+        const out: AutoResult[] = [];
+        for (const schedule of schedules) {
+            out.push(...(await this.autoIssue(schedule, [s], new Map([[cc, depositId]]), hold)));
+        }
+        return out;
+    }
+
+    /**
+     * Issue each cleared student's document and release it with the schedule's
+     * auto-release message. `depositOf` names the deposit behind each student; a
+     * student without one is from the catch-up. Every student a deposit brought
+     * here goes into the day's "Auto-release" report, issued or not.
+     */
+    private async autoIssue(schedule: ScheduleRow, students: StudentRow[], depositOf: Map<number, number>, hold: boolean): Promise<AutoResult[]> {
+        const today = karachiToday();
+        const classIds = schedule.exam_schedule_classes.map((c) => c.class_id);
+        const lastPaper = lastPaperByClass(schedule.exam_schedule_papers);
+        const eligible = students.filter(
+            (s) =>
+                !eligibilitySkip(s, { campus_id: schedule.campus_id, class_ids: classIds }) &&
+                classStillOpen(lastPaper.get(s.class_id!) ?? null, today),
+        );
+        if (!eligible.length) return [];
+        const held = new Set(
+            (
+                await this.prisma.exam_documents.findMany({
+                    where: { schedule_id: schedule.id, student_id: { in: eligible.map((s) => s.cc) } },
+                    select: { student_id: true },
+                })
+            ).map((d) => d.student_id),
+        );
+        const fresh = eligible.filter((s) => !held.has(s.cc));
+        if (!fresh.length) return [];
+
+        const feeDateOf = await this.feeDatesFor(schedule, fresh.map((s) => s.cc));
+        const dues = await this.duesForEach(feeDateOf);
+        const result = (s: StudentRow, outcome: AutoOutcome, more: Partial<AutoResult> = {}): AutoResult => ({
+            schedule_id: schedule.id,
+            schedule_title: schedule.title,
+            doc_type: docTypeForClass(s.class_id!),
+            outcome,
+            serial: null,
+            document_id: null,
+            reason: null,
+            ...more,
+        });
+        const reportRow = (s: StudentRow, over: Partial<RunStudent>): RunStudent => ({
+            cc: s.cc,
+            gr: s.gr_number,
+            name: s.full_name,
+            class: s.classes?.description ?? null,
+            section: s.sections?.description ?? null,
+            outcome: 'SKIPPED',
+            reason_code: null,
+            reason: null,
+            owed: null,
+            fee_date: feeDateOf.get(s.cc) ?? null,
+            serial: null,
+            gaps: [],
+            ...over,
+        });
+
+        const results: AutoResult[] = [];
+        const report: RunStudent[] = [];
+        const issued: { s: StudentRow; doc: Prisma.exam_documentsGetPayload<object>; by: string; depositId: number | null }[] = [];
+        for (const s of fresh) {
+            const feeDate = feeDateOf.get(s.cc)!;
+            const why = duesSkip(dues.get(s.cc) ?? NO_DUES, feeDate);
+            const depositId = depositOf.get(s.cc) ?? null;
+            if (why) {
+                results.push(result(s, 'NOT_CLEARED', { reason: why.reason }));
+                // The catch-up looks at everyone; only a student a payment brought here is reported.
+                if (depositId != null) {
+                    report.push(reportRow(s, { reason_code: why.code, reason: `${why.reason} (after deposit #${depositId})`, owed: why.owed }));
+                }
+                continue;
+            }
+            const by = depositId != null ? systemActor(depositId) : `${SYSTEM_PREFIX} (catch-up)`;
+            const now = new Date();
+            try {
+                const doc = await this.prisma.$transaction(async (tx) =>
+                    tx.exam_documents.create({
+                        data: {
+                            schedule_id: schedule.id,
+                            student_id: s.cc,
+                            doc_type: docTypeForClass(s.class_id!),
+                            serial_no: await this.nextSerial(tx, schedule.id),
+                            class_id: s.class_id!,
+                            section_id: s.section_id,
+                            issued_at: now,
+                            issued_by: by,
+                            // Not printed yet: a hold prints it at the counter, a release puts it in the app.
+                            print_count: 0,
+                            last_printed_at: now,
+                            fee_date: new Date(`${feeDate}T00:00:00Z`),
+                            auto_deposit_id: depositId,
+                        },
+                    }),
+                );
+                issued.push({ s, doc, by, depositId });
+                await this.auditLogs.log({
+                    entity_type: 'EXAM_DOCUMENT',
+                    entity_id: String(doc.id),
+                    action: 'CREATED',
+                    field: doc.doc_type,
+                    new_value: `${DOC_TYPE_LABEL[doc.doc_type as keyof typeof DOC_TYPE_LABEL]} #${formatSerial(doc.serial_no)}, ${schedule.title}, cleared through ${feeDateLabel(feeDate)}, issued automatically`,
+                    changed_by: by,
+                    student_id: s.cc,
+                });
+            } catch (e) {
+                if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
+                    results.push(result(s, 'ALREADY_ISSUED'));
+                    continue;
+                }
+                this.logger.error(`Auto-issue failed for C.C. ${s.cc} on schedule ${schedule.id}: ${(e as Error).stack ?? e}`);
+                results.push(result(s, 'FAILED', { reason: 'Could not be issued; it will be tried again' }));
+                report.push(reportRow(s, { reason: 'Could not be issued; it will be tried again within 15 minutes' }));
+            }
+        }
+
+        let released = new Set<number>();
+        const families = new Map<number, number | null>();
+        if (issued.length && !hold) {
+            for (const f of await this.prisma.students.findMany({
+                where: { cc: { in: issued.map((i) => i.s.cc) } },
+                select: { cc: true, family_id: true },
+            })) {
+                families.set(f.cc, f.family_id);
+            }
+            try {
+                released = await this.pushRelease(
+                    schedule,
+                    issued
+                        .filter((i) => families.get(i.s.cc))
+                        .map((i) => ({ cc: i.s.cc, name: i.s.full_name, familyId: families.get(i.s.cc)!, doc: i.doc, by: i.by })),
+                    cleanAutoReleaseMessage(schedule.auto_release_message),
+                );
+            } catch (e) {
+                // Issued, not released: the roster shows it, and staff release it from there.
+                this.logger.error(`Auto-release failed on schedule ${schedule.id}: ${(e as Error).stack ?? e}`);
+            }
+        }
+        for (const i of issued) {
+            const outcome: AutoOutcome = hold ? 'HELD' : released.has(i.s.cc) ? 'RELEASED' : families.get(i.s.cc) ? 'FAILED' : 'NO_FAMILY';
+            const serial = formatSerial(i.doc.serial_no);
+            const reason =
+                outcome === 'FAILED'
+                    ? `Issued (${i.by}), but the release failed. Release it from the list.`
+                    : i.depositId != null
+                      ? autoIssuedReason(outcome, i.depositId)
+                      : outcome === 'NO_FAMILY'
+                        ? 'Issued when release started, not released: no parent account linked'
+                        : 'Issued and released when release started (already cleared)';
+            results.push(result(i.s, outcome, { serial, document_id: i.doc.id, reason }));
+            report.push(reportRow(i.s, { outcome: 'ISSUED', serial, reason }));
+        }
+        await this.saveAutoRun(schedule.id, report);
+        return results;
+    }
+
+    /** Add to the schedule's "Auto-release" report for today; one report per day. Never throws. */
+    private async saveAutoRun(scheduleId: number, rows: RunStudent[]) {
+        if (!rows.length) return;
+        const today = karachiToday();
+        const autoDate = new Date(`${today}T00:00:00Z`);
+        try {
+            await this.prisma.$transaction(async (tx) => {
+                await tx.$executeRaw`SELECT pg_advisory_xact_lock(${AUTO_RUN_LOCK_NS}::int, ${scheduleId}::int)`;
+                const existing = await tx.exam_document_runs.findUnique({
+                    where: { schedule_id_auto_date: { schedule_id: scheduleId, auto_date: autoDate } },
+                    select: { id: true, students: true },
+                });
+                const merged = sortRunStudents(mergeAutoRows((existing?.students as unknown as RunStudent[]) ?? [], rows));
+                const data = {
+                    label: autoRunLabel(today),
+                    ...runCounts(merged),
+                    students: merged as unknown as Prisma.InputJsonValue,
+                };
+                if (existing) await tx.exam_document_runs.update({ where: { id: existing.id }, data });
+                else await tx.exam_document_runs.create({ data: { schedule_id: scheduleId, auto_date: autoDate, created_by: SYSTEM_PREFIX, ...data } });
+            });
+        } catch (e) {
+            this.logger.error(`Could not save the auto-release report for schedule ${scheduleId}: ${(e as Error).message}`);
+        }
+    }
+
+    /**
+     * When a schedule opens to automatic release (the first manual release, or the
+     * switch turned on after one): everyone on it already cleared and without a
+     * document is issued one and released, in the background.
+     */
+    private startCatchUp(scheduleId: number) {
+        setImmediate(() => {
+            this.autoCatchUp(scheduleId).catch((e) =>
+                this.logger.error(`Auto-release catch-up failed for schedule ${scheduleId}: ${(e as Error).stack ?? e}`),
+            );
+        });
+    }
+
+    async autoCatchUp(scheduleId: number): Promise<AutoResult[]> {
+        const [schedule] = await this.openAutoSchedules({ id: scheduleId });
+        if (!schedule) return [];
+        const students = await this.loadStudentsForSystem({
+            status: 'ENROLLED',
+            campus_id: schedule.campus_id,
+            class_id: { in: schedule.exam_schedule_classes.map((c) => c.class_id) },
+            NOT: { exam_documents: { some: { schedule_id: scheduleId } } },
+        });
+        return this.autoIssue(schedule, students, new Map(), false);
+    }
+
+    /**
+     * The 15-minute sweep: every student with a counter, family-credit or bank deposit in the last
+     * two hours, checked again. Catches a restart, a PDF or push error, or a race.
+     * Returns how many documents it issued.
+     */
+    async autoReleaseSweep(): Promise<number> {
+        const any = await this.prisma.exam_schedules.count({ where: { auto_release: true, status: 'PUBLISHED' } });
+        if (!any) return 0;
+        const since = new Date(Date.now() - SWEEP_LOOKBACK_MINUTES * 60_000);
+        const deposits = await this.prisma.deposits.findMany({
+            where: {
+                created_at: { gte: since },
+            },
+            select: { id: true, student_id: true },
+            orderBy: { id: 'asc' },
+        });
+        const latest = new Map(deposits.map((d) => [d.student_id, d.id]));
+        let issued = 0;
+        for (const [cc, depositId] of latest) {
+            try {
+                const out = await this.autoReleaseStudent(cc, depositId, false);
+                issued += out.filter((r) => r.serial).length;
+            } catch (e) {
+                this.logger.error(`Auto-release sweep failed for C.C. ${cc}: ${(e as Error).message}`);
+            }
+        }
+        return issued;
+    }
+
+    /**
+     * The counter's line before Save: for each schedule this student could be
+     * auto-issued from, what they owe through its fee date now and after the
+     * planned payment.
+     */
+    async autoReleasePreview(dto: {
+        student_id: number;
+        voucher_id?: number;
+        distributions?: Record<string, number>;
+        surcharge_amount?: number;
+    }): Promise<AutoPreview[]> {
+        const [s] = await this.loadStudentsForSystem({ cc: dto.student_id });
+        if (!s || s.status !== 'ENROLLED' || s.class_id == null || s.campus_id == null) return [];
+        const schedules = await this.openAutoSchedules({
+            campus_id: s.campus_id,
+            exam_schedule_classes: { some: { class_id: s.class_id } },
+            exam_documents: { none: { student_id: s.cc } },
+        });
+        const today = karachiToday();
+        // The counter pays voucher heads; dues are counted on the fee rows behind them.
+        const byHead = Object.entries(dto.distributions ?? {})
+            .map(([k, v]) => [Number(k), Number(v) || 0] as const)
+            .filter(([k, v]) => Number.isInteger(k) && v > 0);
+        const paying = new Map<number, number>();
+        if (dto.voucher_id && byHead.length) {
+            const amountOf = new Map(byHead);
+            for (const h of await this.prisma.voucher_heads.findMany({
+                where: { voucher_id: dto.voucher_id, id: { in: [...amountOf.keys()] }, vouchers: { student_id: s.cc } },
+                select: { id: true, student_fee_id: true },
+            })) {
+                paying.set(h.student_fee_id, (paying.get(h.student_fee_id) ?? 0) + amountOf.get(h.id)!);
+            }
+        }
+        const heads = paying.size
+            ? await this.prisma.student_fees.findMany({
+                  where: { id: { in: [...paying.keys()] }, student_id: s.cc, is_discount: false, is_arrear_surcharge: false },
+                  select: { id: true, fee_date: true, amount: true, amount_before_discount: true, amount_paid: true, status: true },
+              })
+            : [];
+        const out: AutoPreview[] = [];
+        for (const schedule of schedules) {
+            if (!classStillOpen(lastPaperByClass(schedule.exam_schedule_papers).get(s.class_id) ?? null, today)) continue;
+            const feeDate = (await this.feeDatesFor(schedule, [s.cc])).get(s.cc)!;
+            const d = (await this.duesThrough([s.cc], feeDate)).get(s.cc) ?? NO_DUES;
+            const owedNow = totalOwed(d);
+            const owedAfter = owedAfterPayment(
+                owedNow,
+                heads
+                    .filter((h) => !['PAID', 'WAIVED', 'DISCOUNT'].includes(String(h.status)))
+                    .map((h) => ({
+                        fee_date: iso(h.fee_date),
+                        outstanding: Number(h.amount ?? h.amount_before_discount ?? 0) - Number(h.amount_paid ?? 0),
+                        paying: paying.get(h.id) ?? 0,
+                    })),
+                Number(dto.surcharge_amount ?? 0),
+                d.surcharge_outstanding,
+                feeDate,
+            );
+            out.push({
+                schedule_id: schedule.id,
+                schedule_title: schedule.title,
+                doc_type: docTypeForClass(s.class_id),
+                fee_date: feeDate,
+                owed_now: owedNow,
+                owed_after: owedAfter,
+                not_billed: d.not_billed_outstanding,
+                clears: owedAfter <= 0,
+            });
+        }
+        return out;
+    }
+
+    /**
+     * TAFSD-630: print a document a deposit just issued with "Don't release yet", at
+     * the counter. Only a held one (issued by a payment, not released): anything else
+     * is printed from Exam Documents, under its own grant.
+     */
+    async heldDocumentPdf(documentId: number): Promise<{ buffer: Buffer; filename: string }> {
+        const doc = await this.prisma.exam_documents.findUnique({ where: { id: documentId } });
+        if (!doc || doc.auto_deposit_id == null || doc.released_at) {
+            throw new NotFoundException('No document held at the counter with this id');
+        }
+        const schedule = await this.prisma.exam_schedules.findUnique({ where: { id: doc.schedule_id }, include: SCHEDULE_INCLUDE });
+        const students = new Map((await this.loadStudentsForSystem({ cc: doc.student_id })).map((s) => [s.cc, s]));
+        if (!schedule || !students.size) throw new NotFoundException('Student or schedule not found');
+        const { buffer } = await this.render(schedule, [doc], students);
+        await this.prisma.exam_documents.update({
+            where: { id: doc.id },
+            data: { print_count: { increment: 1 }, last_printed_at: new Date() },
+        });
+        return { buffer, filename: this.filename(schedule, students.get(doc.student_id)) };
+    }
+
+    /** TAFSD-630: documents a deposit issued automatically, for the reversal's message. */
+    async autoIssuedByDeposit(depositId: number) {
+        const docs = await this.prisma.exam_documents.findMany({
+            where: { auto_deposit_id: depositId },
+            select: { serial_no: true, doc_type: true, released_at: true, exam_schedules: { select: { title: true } } },
+        });
+        return docs.map((d) => ({
+            serial: formatSerial(d.serial_no),
+            doc_type: d.doc_type,
+            schedule_title: d.exam_schedules.title,
+            released: Boolean(d.released_at),
+        }));
     }
 
     // ─── The parent app's side (TAFSD-544) ─────────────────────────────────

@@ -8,6 +8,7 @@ import {
     IsDateString,
     IsIn,
     IsInt,
+    IsNumber,
     IsObject,
     IsOptional,
     IsString,
@@ -409,6 +410,44 @@ export class ExamIssueDto {
     @IsOptional()
     @IsBoolean()
     skip_holders?: boolean;
+}
+
+/** TAFSD-630: the schedule's "Auto-release when dues are cleared" switch and its message. */
+export class ExamAutoReleaseDto {
+    @ApiProperty({ description: 'On: a counter or bank deposit that clears a student issues and releases their document, once staff have released one by hand.' })
+    @IsBoolean()
+    enabled!: boolean;
+
+    @ApiPropertyOptional({ description: 'Sent with every automatic release from this schedule. Empty: no message.' })
+    @IsOptional()
+    @IsString()
+    @MaxLength(300)
+    message?: string | null;
+}
+
+/** TAFSD-630: what the counter is about to pay, for the line under the amount. */
+export class ExamAutoReleasePreviewDto {
+    @ApiProperty()
+    @Type(() => Number)
+    @IsInt()
+    student_id!: number;
+
+    @ApiPropertyOptional({ description: 'The voucher being paid.' })
+    @IsOptional()
+    @Type(() => Number)
+    @IsInt()
+    voucher_id?: number;
+
+    @ApiPropertyOptional({ description: 'The planned payment per voucher head id, exactly as Receive Deposit sends it.' })
+    @IsOptional()
+    @IsObject()
+    distributions?: Record<string, number>;
+
+    @ApiPropertyOptional({ description: 'Total paid to arrear surcharges.' })
+    @IsOptional()
+    @Type(() => Number)
+    @IsNumber()
+    surcharge_amount?: number;
 }
 
 /** TAFSD-544: release issued documents to the parent app. */

@@ -14,9 +14,10 @@ import { BulkVoucherJobsModule } from '../bulk-voucher-jobs/bulk-voucher-jobs.mo
 import { VoucherPdfModule } from '../voucher-pdf/voucher-pdf.module';
 import { BulkVoucherLogicService } from './bulk-voucher-logic.service';
 import { ChatModule } from '../chat/chat.module';
+import { ExamDocumentsModule } from '../exam-documents/exam-documents.module';
 
 @Module({
-    imports: [PrismaModule, AuthModule, StorageModule, FcmModule, VoucherPdfModule, forwardRef(() => BulkVoucherJobsModule), forwardRef(() => ChatModule)],
+    imports: [PrismaModule, AuthModule, StorageModule, FcmModule, VoucherPdfModule, forwardRef(() => BulkVoucherJobsModule), forwardRef(() => ChatModule), ExamDocumentsModule],
     providers: [
         VouchersService,
         BulkVoucherLogicService,

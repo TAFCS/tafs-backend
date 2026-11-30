@@ -4,6 +4,7 @@ import { timingSafeEqual } from 'crypto';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { VouchersService } from '../vouchers/vouchers.service';
+import { ExamDocumentsService } from '../exam-documents/exam-documents.service';
 import { ccFromUblConsumerNumber, isUbl1BillConsumerNumber, ubl1BillCharge, ubl1BillConsumerNumber, ublCc } from '../../utils/ubl.util';
 import { UBL_ONEBILL_METHOD, UBL_PAYMENT_METHODS, UblBillInquiryQueryDto, UblBillPaymentDto } from './dto/ubl-bill.dto';
 
@@ -67,6 +68,7 @@ export class UblService {
         private readonly prisma: PrismaService,
         private readonly auditLogs: AuditLogsService,
         private readonly vouchersService: VouchersService,
+        private readonly examDocs: ExamDocumentsService,
     ) {}
 
     /** Credentials come in the X-UBL-User / X-UBL-Password headers (never in the URL). */
@@ -455,6 +457,10 @@ export class UblService {
             } catch (err) {
                 this.logger.error(`UBL audit log not written for ${dto.transaction_id}`, err as any);
             }
+
+            // TAFSD-630: issue and release any exam document this payment cleared. Not
+            // awaited: UBL's reply never waits on it, and it never throws.
+            if (depositId != null) void this.examDocs.autoReleaseAfterDeposit(depositId);
 
             return reply('OK', {
                 transaction_id: dto.transaction_id,

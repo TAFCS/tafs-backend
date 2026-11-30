@@ -5,6 +5,7 @@ import { MeezanBillPaymentDto } from './dto/bill-payment.dto';
 import { Prisma, fee_status_enum } from '@prisma/client';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { VouchersService } from '../vouchers/vouchers.service';
+import { ExamDocumentsService } from '../exam-documents/exam-documents.service';
 
 @Injectable()
 export class MeezanService {
@@ -14,6 +15,7 @@ export class MeezanService {
     private prisma: PrismaService,
     private readonly auditLogs: AuditLogsService,
     private readonly vouchersService: VouchersService,
+    private readonly examDocs: ExamDocumentsService,
   ) {}
 
   private validateAuth(serviceUserId: string, userPassword: string, billCompanyCode?: string) {
@@ -200,7 +202,7 @@ export class MeezanService {
           )
         : null;
 
-      await this.prisma.$transaction(async (tx) => {
+      const depositId = await this.prisma.$transaction(async (tx) => {
         const deposit = await tx.deposits.create({
           data: {
             student_id: voucher.student_id,
@@ -347,6 +349,7 @@ export class MeezanService {
           where: { id: voucher.id },
           data: { status: nextStatus },
         });
+        return deposit.id;
       });
 
       await this.auditLogs.log({
@@ -367,6 +370,10 @@ export class MeezanService {
           `Bank mode=${dto.PaymentMode}`,
         ].join(' | '),
       });
+
+      // TAFSD-630: issue and release any exam document this payment cleared. Not awaited:
+      // the bank's reply never waits on it, and it never throws.
+      void this.examDocs.autoReleaseAfterDeposit(depositId);
 
       return { StatusCode: '00', StatusDesc: 'Success' };
     } catch (err) {
