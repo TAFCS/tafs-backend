@@ -30,8 +30,14 @@ import type { IJwtParentPayload, IJwtStaffPayload } from '../auth/interfaces/jwt
 import { PrismaService } from '../../../prisma/prisma.service';
 import { actionsCover } from '../access/tiles.manifest';
 import { assertMayChangeRecordOf, isSuperAdmin } from '../../common/auth/super-admin';
+import { UPLOAD_LIMITS } from './upload-file-check.util';
 
 type Caller = IJwtStaffPayload | IJwtParentPayload;
+
+/** Who an audit row names: the caller, never 'system' (TAFSD-576). */
+function actorOf(user: Caller): string {
+  return (user as any)?.username || String((user as any)?.sub ?? 'system');
+}
 
 // Which tile actions let a STAFF caller write each kind of photo (TAFSD-365).
 // Scope alone used to be enough, so anyone in scope could replace a photo or a
@@ -132,7 +138,7 @@ export class MediaController {
       },
     },
   })
-  @UseInterceptors(FileInterceptor('file'))
+  @UseInterceptors(FileInterceptor('file', { limits: UPLOAD_LIMITS }))
   async uploadStudentPhoto(
     @Param('cc', ParseIntPipe) cc: number,
     @Param('type') type: string,
@@ -146,13 +152,12 @@ export class MediaController {
       throw new BadRequestException('Invalid photo type. Use "standard" or "blue_bg"');
     }
     const isTemp = temp === 'true';
-    const uploader = (user as any)?.username || (user as any)?.sub || 'system';
     return this.mediaService.uploadStudentPhoto(
       cc,
       file,
       type as 'standard' | 'blue_bg',
       isTemp,
-      uploader,
+      actorOf(user),
     );
   }
 
@@ -187,7 +192,7 @@ export class MediaController {
   @ApiConsumes('multipart/form-data')
   @ApiBody({ schema: { type: 'object', properties: { files: { type: 'array', items: { type: 'string', format: 'binary' } } } } })
   @UseInterceptors(
-    FilesInterceptor('files', BULK_PHOTO_CHUNK_LIMIT, { limits: { fileSize: 10 * 1024 * 1024 } }),
+    FilesInterceptor('files', BULK_PHOTO_CHUNK_LIMIT, { limits: UPLOAD_LIMITS }),
   )
   async bulkUploadStudentPhotos(
     @UploadedFiles() files: Express.Multer.File[],
@@ -195,8 +200,7 @@ export class MediaController {
   ) {
     this.assertStaffMayWrite(user, STUDENT_PHOTO_WRITERS);
     if (!files?.length) throw new BadRequestException('No files uploaded');
-    const uploader = user?.username || String(user?.sub ?? 'system');
-    return this.mediaService.bulkUploadStudentPhotos(files, this.scope.whereForStudents(user), uploader);
+    return this.mediaService.bulkUploadStudentPhotos(files, this.scope.whereForStudents(user), actorOf(user));
   }
 
   @Get('student/:cc/photo-history')
@@ -225,7 +229,7 @@ export class MediaController {
       },
     },
   })
-  @UseInterceptors(FileInterceptor('file'))
+  @UseInterceptors(FileInterceptor('file', { limits: UPLOAD_LIMITS }))
   async uploadGuardianPhoto(
     @Param('id', ParseIntPipe) id: number,
     @UploadedFile() file: Express.Multer.File,
@@ -235,7 +239,7 @@ export class MediaController {
     if (!file) throw new BadRequestException('No file uploaded');
     const isTemp = temp === 'true';
     await this.assertGuardianAccess(user, id, isTemp);
-    return this.mediaService.uploadGuardianPhoto(id, file, isTemp);
+    return this.mediaService.uploadGuardianPhoto(id, file, isTemp, actorOf(user));
   }
 
   @Post('guardian/:id/cnic')
@@ -253,7 +257,7 @@ export class MediaController {
       },
     },
   })
-  @UseInterceptors(FileInterceptor('file'))
+  @UseInterceptors(FileInterceptor('file', { limits: UPLOAD_LIMITS }))
   async uploadGuardianCnic(
     @Param('id', ParseIntPipe) id: number,
     @UploadedFile() file: Express.Multer.File,
@@ -263,7 +267,7 @@ export class MediaController {
     if (!file) throw new BadRequestException('No file uploaded');
     const isTemp = temp === 'true';
     await this.assertGuardianAccess(user, id, isTemp);
-    return this.mediaService.uploadGuardianCnic(id, file, isTemp);
+    return this.mediaService.uploadGuardianCnic(id, file, isTemp, actorOf(user));
   }
 
   @Post('employee/:id/photo')
@@ -281,7 +285,7 @@ export class MediaController {
       },
     },
   })
-  @UseInterceptors(FileInterceptor('file'))
+  @UseInterceptors(FileInterceptor('file', { limits: UPLOAD_LIMITS }))
   async uploadEmployeePhoto(
     @Param('id', ParseIntPipe) id: number,
     @Query('slot') slot: 'profile' | 'father' | 'mother' | 'spouse' = 'profile',
@@ -290,7 +294,7 @@ export class MediaController {
   ) {
     if (!file) throw new BadRequestException('No file uploaded');
     await this.assertEmployeeAccess(user, id);
-    return this.mediaService.uploadEmployeePhoto(id, file, slot);
+    return this.mediaService.uploadEmployeePhoto(id, file, slot, actorOf(user));
   }
 
   @Delete('student/:cc/photo/:type')
@@ -305,7 +309,7 @@ export class MediaController {
     if (type !== 'standard' && type !== 'blue_bg') {
       throw new BadRequestException('Invalid photo type. Use "standard" or "blue_bg"');
     }
-    return this.mediaService.deleteStudentPhoto(cc, type as 'standard' | 'blue_bg');
+    return this.mediaService.deleteStudentPhoto(cc, type as 'standard' | 'blue_bg', actorOf(user));
   }
 
   @Delete('guardian/:id/photo')
@@ -316,7 +320,7 @@ export class MediaController {
     @CurrentUser() user: Caller,
   ) {
     await this.assertGuardianAccess(user, id, false);
-    return this.mediaService.deleteGuardianPhoto(id);
+    return this.mediaService.deleteGuardianPhoto(id, actorOf(user));
   }
 
   @Delete('employee/:id/photo')
@@ -328,7 +332,7 @@ export class MediaController {
     @CurrentUser() user: Caller,
   ) {
     await this.assertEmployeeAccess(user, id);
-    return this.mediaService.deleteEmployeePhoto(id, slot);
+    return this.mediaService.deleteEmployeePhoto(id, slot, actorOf(user));
   }
 
   @Post('employee/:id/leave-attachment')
@@ -348,7 +352,7 @@ export class MediaController {
     },
   })
   @UseInterceptors(
-    FileInterceptor('file', { limits: { fileSize: 10 * 1024 * 1024 } }),
+    FileInterceptor('file', { limits: UPLOAD_LIMITS }),
   )
   async uploadLeaveAttachment(
     @Param('id', ParseIntPipe) id: number,
@@ -357,7 +361,7 @@ export class MediaController {
   ) {
     if (!file) throw new BadRequestException('No file uploaded');
     await this.assertLeaveAttachmentAccess(user, id);
-    return this.mediaService.uploadLeaveAttachment(id, file);
+    return this.mediaService.uploadLeaveAttachment(id, file, actorOf(user));
   }
 
   private async assertLeaveAttachmentAccess(user: IJwtStaffPayload, employeeId: number) {

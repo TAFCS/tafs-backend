@@ -1,14 +1,14 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { StorageService } from '../../common/storage/storage.service';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import {
-  mimeForExtension,
   parseCcFilename,
   photoContentHash,
   studentPhotoKey,
   urlHasContentHash,
 } from './student-photo-key.util';
+import { checkImageOrPdfUpload, checkImageUpload } from './upload-file-check.util';
 
 /** Per-file outcome of a bulk student photo check or upload (TAFSD-483). */
 export type BulkPhotoStatus =
@@ -50,13 +50,13 @@ export class MediaService {
     isTemp = false,
     uploadedBy = 'system',
   ) {
+    const image = checkImageUpload(file);
     const student = await this.prisma.students.findUnique({ where: { cc } });
     if (!student) throw new NotFoundException(`Student with CC ${cc} not found`);
 
-    const extension = file.originalname.split('.').pop() || 'jpg';
-    const key = studentPhotoKey(cc, type, extension, photoContentHash(file.buffer));
+    const key = studentPhotoKey(cc, type, image.ext, photoContentHash(file.buffer));
 
-    const url = await this.storage.upload(key, file.buffer, file.mimetype);
+    const url = await this.storage.upload(key, file.buffer, image.mime);
 
     if (!isTemp) {
       const field = type === 'blue_bg' ? 'photo_blue_bg_url' : 'photograph_url';
@@ -181,7 +181,12 @@ export class MediaService {
     uploadedBy: string,
   ): Promise<BulkPhotoRow> {
     const cc = row.cc!;
-    const { ext } = parseCcFilename(file.originalname)!;
+    let image: ReturnType<typeof checkImageUpload>;
+    try {
+      image = checkImageUpload(file);
+    } catch (err: any) {
+      return { ...row, status: 'error', message: err?.message || 'Not an image' };
+    }
     const hash = photoContentHash(file.buffer);
 
     const history = await this.prisma.student_photo_history.findMany({
@@ -194,9 +199,9 @@ export class MediaService {
     }
 
     const url = await this.storage.upload(
-      studentPhotoKey(cc, 'standard', ext, hash),
+      studentPhotoKey(cc, 'standard', image.ext, hash),
       file.buffer,
-      mimeForExtension(ext),
+      image.mime,
     );
 
     await this.prisma.$transaction([
@@ -252,14 +257,14 @@ export class MediaService {
     return rows;
   }
 
-  async uploadGuardianPhoto(id: number, file: Express.Multer.File, isTemp = false) {
+  async uploadGuardianPhoto(id: number, file: Express.Multer.File, isTemp = false, uploadedBy = 'system') {
+    const image = checkImageUpload(file);
     const guardian = await this.prisma.guardians.findUnique({ where: { id } });
     if (!guardian) throw new NotFoundException(`Guardian with ID ${id} not found`);
 
-    const extension = file.originalname.split('.').pop() || 'jpg';
-    const key = `media/guardians/${id}/profile-${Date.now()}.${extension}`;
+    const key = `media/guardians/${id}/profile-${Date.now()}.${image.ext}`;
 
-    const url = await this.storage.upload(key, file.buffer, file.mimetype);
+    const url = await this.storage.upload(key, file.buffer, image.mime);
 
     if (!isTemp) {
       await this.prisma.guardians.update({
@@ -272,7 +277,7 @@ export class MediaService {
         entity_id: String(id),
         action: 'UPDATED',
         field: 'photo_url',
-        changed_by: 'system',
+        changed_by: uploadedBy,
         note: `Uploaded guardian profile photo for #${id} (${guardian.full_name || 'N/A'}).`,
       });
     }
@@ -280,14 +285,14 @@ export class MediaService {
     return { url };
   }
 
-  async uploadGuardianCnic(id: number, file: Express.Multer.File, isTemp = false) {
+  async uploadGuardianCnic(id: number, file: Express.Multer.File, isTemp = false, uploadedBy = 'system') {
+    const image = checkImageUpload(file);
     const guardian = await this.prisma.guardians.findUnique({ where: { id } });
     if (!guardian) throw new NotFoundException(`Guardian with ID ${id} not found`);
 
-    const extension = file.originalname.split('.').pop() || 'jpg';
-    const key = `media/guardians/${id}/cnic-${Date.now()}.${extension}`;
+    const key = `media/guardians/${id}/cnic-${Date.now()}.${image.ext}`;
 
-    const url = await this.storage.upload(key, file.buffer, file.mimetype);
+    const url = await this.storage.upload(key, file.buffer, image.mime);
 
     if (!isTemp) {
       await this.prisma.guardians.update({
@@ -300,7 +305,7 @@ export class MediaService {
         entity_id: String(id),
         action: 'UPDATED',
         field: 'cnic_pic_url',
-        changed_by: 'system',
+        changed_by: uploadedBy,
         note: `Uploaded guardian CNIC image for #${id} (${guardian.full_name || 'N/A'}).`,
       });
     }
@@ -312,14 +317,15 @@ export class MediaService {
     id: number,
     file: Express.Multer.File,
     slot: 'profile' | 'father' | 'mother' | 'spouse' = 'profile',
+    uploadedBy = 'system',
   ) {
+    const image = checkImageUpload(file);
     const employee = await this.prisma.employee_profiles.findUnique({ where: { id } });
     if (!employee) throw new NotFoundException(`Employee with ID ${id} not found`);
 
-    const extension = file.originalname.split('.').pop() || 'jpg';
-    const key = `media/employees/${id}/${slot}-${Date.now()}.${extension}`;
+    const key = `media/employees/${id}/${slot}-${Date.now()}.${image.ext}`;
 
-    const url = await this.storage.upload(key, file.buffer, file.mimetype);
+    const url = await this.storage.upload(key, file.buffer, image.mime);
 
     const columnMap: Record<string, string> = {
       profile: 'photo_url',
@@ -340,14 +346,14 @@ export class MediaService {
       entity_id: String(id),
       action: 'UPDATED',
       field: targetColumn,
-      changed_by: 'system',
+      changed_by: uploadedBy,
       note: `Uploaded employee ${slot} photo for #${id} (${employee.full_name || 'N/A'}).`,
     });
 
     return { url };
   }
 
-  async deleteStudentPhoto(cc: number, type: 'standard' | 'blue_bg') {
+  async deleteStudentPhoto(cc: number, type: 'standard' | 'blue_bg', removedBy = 'system') {
     const student = await this.prisma.students.findUnique({ where: { cc } });
     if (!student) throw new NotFoundException(`Student with CC ${cc} not found`);
 
@@ -362,7 +368,7 @@ export class MediaService {
       entity_id: String(cc),
       action: 'UPDATED',
       field,
-      changed_by: 'system',
+      changed_by: removedBy,
       student_id: cc,
       note: `Removed student ${type === 'blue_bg' ? 'blue-background photo' : 'standard photo'} for CC ${cc}.`,
     });
@@ -370,7 +376,7 @@ export class MediaService {
     return { message: 'Photo removed successfully' };
   }
 
-  async deleteGuardianPhoto(id: number) {
+  async deleteGuardianPhoto(id: number, removedBy = 'system') {
     const guardian = await this.prisma.guardians.findUnique({ where: { id } });
     if (!guardian) throw new NotFoundException(`Guardian with ID ${id} not found`);
 
@@ -384,14 +390,14 @@ export class MediaService {
       entity_id: String(id),
       action: 'UPDATED',
       field: 'photo_url',
-      changed_by: 'system',
+      changed_by: removedBy,
       note: `Removed guardian photo for #${id}.`,
     });
 
     return { message: 'Photo removed successfully' };
   }
 
-  async deleteEmployeePhoto(id: number, slot: 'profile' | 'father' | 'mother' | 'spouse' = 'profile') {
+  async deleteEmployeePhoto(id: number, slot: 'profile' | 'father' | 'mother' | 'spouse' = 'profile', removedBy = 'system') {
     const employee = await this.prisma.employee_profiles.findUnique({ where: { id } });
     if (!employee) throw new NotFoundException(`Employee with ID ${id} not found`);
 
@@ -413,35 +419,28 @@ export class MediaService {
       entity_id: String(id),
       action: 'UPDATED',
       field: targetColumn,
-      changed_by: 'system',
+      changed_by: removedBy,
       note: `Removed employee ${slot} photo for #${id}.`,
     });
 
     return { message: 'Photo removed successfully' };
   }
 
-  async uploadLeaveAttachment(id: number, file: Express.Multer.File) {
+  async uploadLeaveAttachment(id: number, file: Express.Multer.File, uploadedBy = 'system') {
+    const checked = checkImageOrPdfUpload(file);
     const employee = await this.prisma.employee_profiles.findUnique({ where: { id } });
     if (!employee) throw new NotFoundException(`Employee with ID ${id} not found`);
 
-    const mime = file.mimetype.toLowerCase();
-    const isImage = mime.startsWith('image/');
-    const isPdf = mime === 'application/pdf';
-    if (!isImage && !isPdf) {
-      throw new BadRequestException('Only image or PDF attachments are allowed');
-    }
-
-    const extension = file.originalname.split('.').pop() || (isPdf ? 'pdf' : 'jpg');
-    const key = `media/employees/${id}/leave-${Date.now()}.${extension}`;
-    const url = await this.storage.upload(key, file.buffer, file.mimetype);
-    const attachmentType = isImage ? 'image' : 'document';
+    const key = `media/employees/${id}/leave-${Date.now()}.${checked.ext}`;
+    const url = await this.storage.upload(key, file.buffer, checked.mime);
+    const attachmentType = checked.ext === 'pdf' ? 'document' : 'image';
 
     await this.auditLogs.log({
       entity_type: 'LEAVE_REQUEST',
       entity_id: String(id),
       action: 'UPDATED',
       field: 'attachment',
-      changed_by: 'system',
+      changed_by: uploadedBy,
       note: `Uploaded leave ${attachmentType} attachment for employee #${id} (${employee.full_name || 'N/A'}, file: ${file.originalname}).`,
     });
 

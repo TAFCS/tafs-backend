@@ -227,7 +227,7 @@ describe('photos (/media)', () => {
         // The first photo is the admission photo: the student is still flagged.
         expect((await student(STUDENT.A1)).uniform_photo_pending).toBe(true);
 
-        const second = await ctx.as.dirClerk.post(`/media/student/${STUDENT.A1}/photo/standard`).attach('file', Buffer.from([0xff, 0xd8, 9, 9]), 'b.jpg');
+        const second = await ctx.as.dirClerk.post(`/media/student/${STUDENT.A1}/photo/standard`).attach('file', Buffer.from([0xff, 0xd8, 0xff, 0xe1, 9, 9]), 'b.jpg');
         expect(second.status).toBe(201);
         expect((await student(STUDENT.A1)).uniform_photo_pending).toBe(false);
         expect(await ctx.prisma.student_photo_history.count({ where: { student_id: STUDENT.A1 } })).toBe(2);
@@ -237,10 +237,42 @@ describe('photos (/media)', () => {
         expect((await student(STUDENT.A1)).photograph_url).toBeNull();
     });
 
-    it('uploads a guardian photo', async () => {
+    it('uploads a guardian photo, audited as the user who did it', async () => {
         const res = await ctx.as.dirClerk.post(`/media/guardian/${ctx.ids.fatherId}/photo`).attach('file', jpeg, 'f.jpg');
         expect(res.status).toBe(201);
         expect((await ctx.prisma.guardians.findUniqueOrThrow({ where: { id: ctx.ids.fatherId } })).photo_url).toBe(res.body.url);
+        // TAFSD-576: these rows used to say changed_by 'system'.
+        const audit = await waitForAudit(() =>
+            ctx.prisma.audit_logs.findMany({ where: { entity_type: 'GUARDIAN', entity_id: String(ctx.ids.fatherId), field: 'photo_url' } }),
+        );
+        expect(audit[0].changed_by).toBe('dbsuite.dirclerk');
+    });
+
+    // TAFSD-576: uploads land public-read on the CDN, so the type comes from the
+    // file's bytes. A web page named .jpg and sent as image/jpeg used to be stored.
+    it('refuses a file that is not an image, whatever its name and Content-Type', async () => {
+        const html = Buffer.from('<html><script>alert(1)</script></html>');
+        const asJpeg = { filename: 'a.jpg', contentType: 'image/jpeg' };
+        const studentRes = await ctx.as.dirClerk.post(`/media/student/${STUDENT.A1}/photo/standard`).attach('file', html, asJpeg);
+        expect(studentRes.status).toBe(400);
+        expect(studentRes.body.message).toBe('Upload a JPEG, PNG or WebP image');
+        expect((await ctx.as.dirClerk.post(`/media/guardian/${ctx.ids.fatherId}/photo`).attach('file', html, asJpeg)).status).toBe(400);
+        expect((await ctx.as.dirClerk.post(`/media/guardian/${ctx.ids.fatherId}/cnic`).attach('file', html, asJpeg)).status).toBe(400);
+        expect((await student(STUDENT.A1)).photograph_url).toBeNull();
+    });
+
+    it('refuses a photo over 10 MB', async () => {
+        const big = Buffer.concat([jpeg, Buffer.alloc(10 * 1024 * 1024)]);
+        const res = await ctx.as.dirClerk.post(`/media/student/${STUDENT.A1}/photo/standard`).attach('file', big, 'big.jpg');
+        expect(res.status).toBe(413);
+        expect((await student(STUDENT.A1)).photograph_url).toBeNull();
+    });
+
+    it('stores the type found in the bytes: a PNG named .html is saved as .png', async () => {
+        const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7, 7]);
+        const res = await ctx.as.dirClerk.post(`/media/guardian/${ctx.ids.fatherId}/cnic`).attach('file', png, { filename: 'card.html', contentType: 'text/html' });
+        expect(res.status).toBe(201);
+        expect(res.body.url).toMatch(/\/cnic-\d+\.png$/);
     });
 
     it('refuses a wrong photo type, a missing file, a reader, and another campus', async () => {
