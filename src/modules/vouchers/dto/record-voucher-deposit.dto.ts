@@ -64,4 +64,10 @@ export class RecordVoucherDepositDto {
     @IsBoolean()
     @IsOptional()
     pay_from_credit?: boolean;
+
+    // TAFSD-630: "Don't release yet". A statement of entry / admit card this payment
+    // clears is issued and printed at the counter, but not released to the parent app.
+    @IsBoolean()
+    @IsOptional()
+    hold_exam_documents?: boolean;
 }

@@ -116,7 +116,7 @@ describe('UblService', () => {
         };
         const vouchers: any = { findOne: jest.fn().mockResolvedValue(v), recordDeposit: jest.fn().mockResolvedValue({}) };
         const audit: any = { log: jest.fn().mockResolvedValue(undefined) };
-        const svc = new UblService(prisma, audit, vouchers);
+        const svc = new UblService(prisma, audit, vouchers, { autoReleaseAfterDeposit: jest.fn().mockResolvedValue([]) } as any);
         const sleep = jest.fn().mockResolvedValue(undefined);
         (svc as any).sleep = sleep;
         return { svc, prisma, vouchers, audit, sleep };
