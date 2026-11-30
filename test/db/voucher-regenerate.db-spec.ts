@@ -130,7 +130,9 @@ describe('POST /vouchers/:id/regenerate', () => {
             validity_date: new Date('2026-09-30'),
             late_fee_charge: true,
             reprint_fee_charge: true,
-            is_revised: true,
+            // TAFSD-625: REVISED is paused (no voucher_revised_enabled row), so
+            // asking for it has no effect. The switched-on case is tested below.
+            is_revised: false,
             released_to_parent_at: null,
             status: 'UNPAID',
         });
@@ -154,6 +156,23 @@ describe('POST /vouchers/:id/regenerate', () => {
         // would make it, not OVERDUE (TAFSD-622).
         expect(restored.status).toBe('EXPIRED');
         expect(restored.superseded_by_voucher_id).toBeNull();
+    });
+
+    it('sets REVISED only while voucher_revised_enabled is true (TAFSD-625)', async () => {
+        await prisma.app_config.upsert({
+            where: { key: 'voucher_revised_enabled' },
+            create: { key: 'voucher_revised_enabled', value: 'true' },
+            update: { value: 'true' },
+        });
+        try {
+            const v1 = await issue(SEP, 9);
+            const res = await admin.post(`/vouchers/${v1}/regenerate`).send(SETTINGS);
+            expect(res.status).toBe(200);
+            const v2 = res.body.data.voucher.id as number;
+            expect((await voucher(v2)).is_revised).toBe(true);
+        } finally {
+            await prisma.app_config.deleteMany({ where: { key: 'voucher_revised_enabled' } });
+        }
     });
 
     it('re-derives the surcharge, keeps the chain, and only the latest voucher can be regenerated', async () => {
