@@ -55,7 +55,9 @@ async function main() {
                 sectionName: 'A',
                 serialNo: 7,
                 issuedAt: new Date('2026-12-09T05:00:00Z'),
-                student: { cc: 4137, gr: '6120', fullName: 'Hamza Arif', father: 'Muhammad Arif Siddiqui', dob: new Date('2014-05-22'), gender: 'Male' },
+                // TAFSD-632: the footer names who generated the PDF.
+                issuedBy: 'Muhammad Shuja ur Rahman',
+                student: { cc: 4137, gr: '6120', fullName: 'Hamza Arif', father: 'Muhammad Arif Siddiqui', dob: new Date('2014-05-22'), gender: 'Male', discipline: 'Pre-Engineering' },
                 photo: null,
             });
         const base = page([]);

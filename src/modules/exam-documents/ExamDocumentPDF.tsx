@@ -76,6 +76,8 @@ export interface ExamDocPage {
     gender: string | null;
     /** Admit card's GROUP box: SCIENCE for VI–VIII, the directory's discipline for IX–X. */
     group: string;
+    /** TAFSD-632: a statement of entry's DISCIPLINE box, from the student's latest admission. */
+    discipline: string;
     photo: string | null;
     initials: string;
     papers: ExamPaperLine[];
@@ -102,12 +104,14 @@ export interface ExamDocPage {
      * (exam-document-page.ts examFooterLines). Each prints on one line, shrunk to fit.
      */
     footerLines: string[];
+    /** TAFSD-632: when this PDF was generated, day, date and time ("TUESDAY, DECEMBER 1, 2026  ·  3:42 PM"). */
     issuedLong: string;
+    /** TAFSD-632: who generated it, in capitals. Empty: the line is left out. */
+    issuedBy: string;
 }
 
 const F = { r: 'Times-Roman', b: 'Times-Bold', i: 'Times-Italic', bi: 'Times-BoldItalic' };
 const INK = '#111111';
-const MUTED = '#444444';
 const RULE = '#111111';
 const SHADE = '#f2f2f2';
 const LABEL_W = 142;
@@ -141,10 +145,12 @@ const s = StyleSheet.create({
     tr: { flexDirection: 'row', borderTopWidth: 0.5, borderTopColor: '#9a9a9a' },
     td: { fontSize: 10, paddingHorizontal: 5, textAlign: 'center' },
     vline: { borderLeftWidth: 0.5, borderLeftColor: '#9a9a9a' },
+    // TAFSD-632: the whole footer is bold, in full black.
     footerBox: { borderWidth: 0.9, borderColor: RULE, paddingVertical: 4, paddingHorizontal: 6, alignItems: 'center' },
     footCampus: { fontFamily: F.b, fontSize: 9, letterSpacing: 0.4 },
-    footText: { fontSize: 7.5, marginTop: 1.5, textAlign: 'center', color: MUTED },
-    sysNote: { fontFamily: F.i, fontSize: 7.5, textAlign: 'center', marginTop: 3, color: MUTED },
+    footText: { fontFamily: F.b, fontSize: 7.5, marginTop: 1.5, textAlign: 'center' },
+    footStamp: { fontFamily: F.b, fontSize: 8.5 },
+    sysNote: { fontFamily: F.b, fontSize: 7.5, textAlign: 'center', marginTop: 3 },
     pageNo: { fontFamily: F.b, fontSize: 9, textAlign: 'center', marginTop: 3, letterSpacing: 0.3 },
 });
 
@@ -226,12 +232,20 @@ function EntryFields({ d }: { d: ExamDocPage }) {
                     <View style={{ flex: 1 }} />
                     <Field label="LEVEL" value={klassOf(d).toUpperCase()} labelW={44} boxW={88} mt={0} fitW={88} />
                 </View>
+                {/* TAFSD-632: C.C., G.R., father's name and discipline, as on the admit card. */}
+                <View style={s.row}>
+                    <Field label="C.C. #" value={d.cc} boxW={120} />
+                    <View style={{ flex: 1 }} />
+                    <Field label="G.R. #" value={d.gr} labelW={44} boxW={88} fitW={88} />
+                </View>
                 <Field label="CANDIDATE'S NAME" value={d.name} fitW={NAME_BOX_W} />
+                <Field label="FATHER'S NAME" value={d.father} fitW={NAME_BOX_W} />
                 <View style={s.row}>
                     <Field label="DATE OF BIRTH" value={d.dob} boxW={120} />
                     <View style={{ flex: 1 }} />
                     <Field label="GENDER" value={d.gender ?? ''} labelW={50} boxW={40} />
                 </View>
+                <Field label="DISCIPLINE" value={d.discipline} fitW={NAME_BOX_W} />
                 <Field label="PREVIOUS ENTRY DETAIL" value="" />
             </View>
             <Photo d={d} />
@@ -315,8 +329,10 @@ export const FRONT_BOX = {
  * longer notes (scripts/exam-front-note-calibrate.ts): 118.5 to 156 points on a statement of
  * entry (Jr I has the least), 52 to 64 on an admit card. These are the low ends, so a measured
  * fit rarely spills; settleFrontFit renders the page and takes room back when one does.
+ * TAFSD-632: the statement of entry's C.C. / G.R., father's name and discipline rows and the
+ * footer's ISSUED BY line took most of that room: 27.8 to 52.8 now, 52 to 64.5 on an admit card.
  */
-export const FRONT_SPARE = { entry: 118, admit: 52 };
+export const FRONT_SPARE = { entry: 27, admit: 52 };
 
 const ENTRY_NOTE_SIZES = [9.5, 9, 8.5, 8, 7.5, 7, 6.5];
 
@@ -421,7 +437,7 @@ export function fitEntry(lineCounts: number[], notes: string[], slack = 0): Fron
 }
 
 /** TAFSD-603: one footer line as the footer box sets it (7.5pt Times Roman, 1.5pt above it). */
-const FOOTER_LINE_H = FOOTER_AREAS.EXAM_DOCUMENT.size * TIMES_DEFAULT_LH.r + 1.5;
+const FOOTER_LINE_H = FOOTER_AREAS.EXAM_DOCUMENT.size * TIMES_DEFAULT_LH.b + 1.5;
 /** The footer FRONT_SPARE was measured with: the campus line and two lines under it. */
 const CALIBRATED_FOOTER_LINES = 2;
 
@@ -518,25 +534,31 @@ function FrontNotes({ lines, size = 9.5 }: { lines: string[]; size?: number }) {
 }
 
 /** TAFSD-555: the box under the table on the front of either document. */
-export function FrontNoteBox({ d }: { d: ExamDocPage }) {
+export function FrontNoteBox({ d, spread = false }: { d: ExamDocPage; spread?: boolean }) {
     // TAFSD-631: no front note set, no box. The note starts empty and is the admin's to write.
     if (!d.frontNotes.length) return null;
     const { noteSize } = frontFit(d);
-    if (d.docType === 'ADMIT_CARD') return <AdmitNotes notes={d.frontNotes} size={noteSize} />;
+    if (d.docType === 'ADMIT_CARD') return <AdmitNotes notes={d.frontNotes} size={noteSize} spread={spread} />;
     return <FrontNotes lines={d.frontNotes} size={noteSize} />;
 }
 
-/** The admit card's notes, numbered under NOTE: as on the school's own admit card. */
-function AdmitNotes({ notes, size }: { notes: string[]; size: number }) {
+/**
+ * The admit card's notes, numbered under NOTE: as on the school's own admit card.
+ * TAFSD-632: on the printed page the box runs down to the footer and the notes spread out
+ * evenly inside it, so the card has no empty band above the footer.
+ */
+function AdmitNotes({ notes, size, spread }: { notes: string[]; size: number; spread: boolean }) {
     return (
-        <View style={{ marginTop: 9, borderWidth: 0.9, borderColor: RULE, paddingVertical: 5, paddingHorizontal: 8 }}>
+        <View style={[{ marginTop: 9, borderWidth: 0.9, borderColor: RULE, paddingVertical: 5, paddingHorizontal: 8 }, spread ? { flexGrow: 1, flexShrink: 0 } : {}]}>
             <Text style={{ fontFamily: F.b, fontSize: 9, textDecoration: 'underline', marginBottom: 3 }}>NOTE:</Text>
-            {notes.map((n, i) => (
-                <View key={i} style={[s.row, { alignItems: 'flex-start', marginTop: i ? 1.5 : 0 }]} wrap={false}>
-                    <Text style={{ width: 16, fontSize: size, lineHeight: 1.3 }}>{`${i + 1}.`}</Text>
-                    <Text style={{ flex: 1, fontSize: size, lineHeight: 1.3 }}>{n.toUpperCase()}</Text>
-                </View>
-            ))}
+            <View style={spread ? { flexGrow: 1, flexShrink: 0, justifyContent: 'space-evenly' } : {}}>
+                {notes.map((n, i) => (
+                    <View key={i} style={[s.row, { alignItems: 'flex-start', marginTop: i ? 1.5 : 0 }]} wrap={false}>
+                        <Text style={{ width: 16, fontSize: size, lineHeight: 1.3 }}>{`${i + 1}.`}</Text>
+                        <Text style={{ flex: 1, fontSize: size, lineHeight: 1.3 }}>{n.toUpperCase()}</Text>
+                    </View>
+                ))}
+            </View>
         </View>
     );
 }
@@ -545,8 +567,12 @@ function Footer({ d, page, of, right }: { d: ExamDocPage; page: number; of: numb
     return (
         <View style={{ marginTop: 6 }}>
             <View style={[s.row, { borderWidth: 0.9, borderColor: RULE, paddingVertical: 3.5, paddingHorizontal: 8, marginBottom: 5 }]}>
-                <Text style={{ fontFamily: F.bi, fontSize: 8.5 }}>{`DAY & DATE OF ISSUANCE : ${d.issuedLong.toUpperCase()}`}</Text>
-                {right ? <Text style={{ fontFamily: F.bi, fontSize: 8.5, marginLeft: 'auto' }}>{right}</Text> : null}
+                {/* TAFSD-632: when this copy was generated, and by whom. */}
+                <View>
+                    <Text style={s.footStamp}>{`DAY, DATE & TIME OF ISSUANCE : ${d.issuedLong.toUpperCase()}`}</Text>
+                    {d.issuedBy ? <Text style={[s.footStamp, { marginTop: 2 }]}>{`ISSUED BY : ${d.issuedBy}`}</Text> : null}
+                </View>
+                {right ? <Text style={[s.footStamp, { marginLeft: 'auto', width: 150, textAlign: 'right' }]}>{right}</Text> : null}
             </View>
             <View style={s.footerBox}>
                 <Text style={s.footCampus}>{d.campusLine}</Text>
@@ -571,8 +597,9 @@ function FrontPage({ d, of }: { d: ExamDocPage; of: number }) {
                 <Header d={d} />
                 {d.docType === 'ADMIT_CARD' ? <AdmitFields d={d} /> : <EntryFields d={d} />}
                 <PapersTable d={d} />
-                <FrontNoteBox d={d} />
-                <View style={{ flex: 1 }} />
+                <FrontNoteBox d={d} spread />
+                {/* TAFSD-632: an admit card's note box takes the free space itself. */}
+                {d.docType === 'ADMIT_CARD' && d.frontNotes.length ? null : <View style={{ flex: 1 }} />}
                 {/* TAFSD-528: no signature boxes on either document; the footer says none is needed. */}
                 <Footer d={d} page={1} of={of} right={of > 1 ? 'PLEASE TURN OVER FOR THE RULES OF ASSESSMENTS' : undefined} />
             </View>
@@ -770,7 +797,7 @@ export const FOOTER_STRIP_HEIGHT = 180;
  * same Footer component and styles a statement of entry or admit card prints with, inside the
  * same page padding and frame, on a strip of page as wide as A4.
  */
-export function ExamFooterStripPDF({ d }: { d: Pick<ExamDocPage, 'campusLine' | 'footerLines' | 'issuedLong'> }) {
+export function ExamFooterStripPDF({ d }: { d: Pick<ExamDocPage, 'campusLine' | 'footerLines' | 'issuedLong' | 'issuedBy'> }) {
     return (
         <Document title="Footer preview" author="TAFS">
             <Page size={[595.28, FOOTER_STRIP_HEIGHT]} style={s.page}>

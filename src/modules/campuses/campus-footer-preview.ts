@@ -10,7 +10,7 @@ import {
     footerProblems,
 } from '../documents/campus-footer';
 import { ExamFooterStripPDF, FOOTER_STRIP_HEIGHT } from '../exam-documents/ExamDocumentPDF';
-import { examFooterLines, karachiLong } from '../exam-documents/exam-document-page';
+import { examFooterLines, karachiStamp } from '../exam-documents/exam-document-page';
 import { SLC_FOOTER_STRIP_HEIGHT, renderSlcFooterStrip, resolveSlcTemplate } from '../enrollments/slc-template';
 
 /**
@@ -68,7 +68,8 @@ export async function campusFooterPreview(campus: FooterPreviewCampus, draft: re
             d: {
                 campusLine: `${campus.campus_name.toUpperCase()} : SECONDARY SEGMENT`,
                 footerLines: examLines,
-                issuedLong: karachiLong(new Date()),
+                issuedLong: karachiStamp(new Date()),
+                issuedBy: 'STAFF MEMBER NAME',
             },
         }) as any,
     );
