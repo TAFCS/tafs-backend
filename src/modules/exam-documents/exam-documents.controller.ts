@@ -103,6 +103,14 @@ export class ExamDocumentsController {
         return createApiResponse(await this.service.deletePreset(id, user), HttpStatus.OK, 'Preset removed');
     }
 
+    @Post('schedules/back-notice-preview')
+    @HttpCode(HttpStatus.OK)
+    @ApiOperation({ summary: "The back of an unsaved schedule's statements of entry: the standard notice per sheet, whether the schedule's own rules fit, and each page as it would print" })
+    @RequireAction('student.exam_documents#manage_schedules')
+    async previewBackNotice(@Body() dto: ExamFrontNotePreviewDto, @CurrentUser() user: IJwtStaffPayload) {
+        return createApiResponse(await this.service.previewBackNotice(dto, user), HttpStatus.OK, 'Back page preview');
+    }
+
     @Post('schedules/front-note-preview')
     @HttpCode(HttpStatus.OK)
     @ApiOperation({ summary: "Live preview of an unsaved schedule's front note: each class's front page as it would print" })

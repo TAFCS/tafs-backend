@@ -19,7 +19,7 @@ import { SCHOOL_FONT_AVAILABLE, SCHOOL_FONT_FAMILY } from '../documents/school-f
  *
  * TAFSD-555: which note goes where.
  *   Front of both documents, the box under the table: the schedule's front note
- *     (`frontNotes`, set in the editor), or the two standard lines when it is empty.
+ *     (`frontNotes`, set in the editor); nothing when it is empty (TAFSD-631).
  *     Bullets on a statement of entry, numbered under NOTE: on an admit card.
  *   Back of a statement of entry: the fixed Notice to Candidates, then the results /
  *     PTM line from the schedule sheet's notes (`notes`).
@@ -124,7 +124,8 @@ const s = StyleSheet.create({
     logoMotto: { width: 100, height: 29, marginTop: 4 },
     logoCambridge: { width: 118, height: 26.9, marginTop: 5 },
     school: { fontFamily: HEADING_FONT, fontSize: 18, textAlign: 'center', letterSpacing: 0.3, marginTop: 4 },
-    docTitle: { fontFamily: HEADING_FONT, fontSize: 14, textAlign: 'center', marginTop: 4, letterSpacing: 2 },
+    // TAFSD-631: only the school's name is set in the school's font; the document's title is plain Times Bold.
+    docTitle: { fontFamily: F.b, fontSize: 14, textAlign: 'center', marginTop: 4, letterSpacing: 2 },
     titleLine: { fontFamily: F.b, fontSize: 11.5, textAlign: 'center', marginTop: 1.5 },
     row: { flexDirection: 'row', alignItems: 'center' },
     label: { fontFamily: F.b, fontSize: 9.5, letterSpacing: 0.3 },
@@ -517,8 +518,9 @@ function FrontNotes({ lines, size = 9.5 }: { lines: string[]; size?: number }) {
 }
 
 /** TAFSD-555: the box under the table on the front of either document. */
-function FrontNoteBox({ d }: { d: ExamDocPage }) {
-    if (!d.frontNotes.length) return <FrontNotes lines={standardFrontNotes(d)} />;
+export function FrontNoteBox({ d }: { d: ExamDocPage }) {
+    // TAFSD-631: no front note set, no box. The note starts empty and is the admin's to write.
+    if (!d.frontNotes.length) return null;
     const { noteSize } = frontFit(d);
     if (d.docType === 'ADMIT_CARD') return <AdmitNotes notes={d.frontNotes} size={noteSize} />;
     return <FrontNotes lines={d.frontNotes} size={noteSize} />;
@@ -650,6 +652,9 @@ function BulletList({ items, size }: { items: string[]; size: number }) {
 }
 
 function CambridgeRules({ items, size, sign }: { items: NoticeItem[]; size: number; sign: number }) {
+    // TAFSD-631: the sign prints once, under the first rule with a list (the school's "You must not:"),
+    // or under the last rule when an edited page has no list.
+    const signAt = items.findIndex((it) => it.sub?.length) >= 0 ? items.findIndex((it) => it.sub?.length) : items.length - 1;
     return (
         <View style={{ borderWidth: 0.9, borderColor: RULE, paddingVertical: 14, paddingHorizontal: 14 }}>
             {items.map((it, i) => (
@@ -668,7 +673,7 @@ function CambridgeRules({ items, size, sign }: { items: NoticeItem[]; size: numb
                             <Text style={{ flex: 1, fontSize: size, lineHeight: 1.3, textAlign: 'justify' }}>{t}</Text>
                         </View>
                     ))}
-                    {it.sub && sign ? (
+                    {i === signAt && sign ? (
                         <View style={{ alignItems: 'center', marginTop: 10 }}>
                             <NoPhones size={sign} />
                         </View>
@@ -701,7 +706,7 @@ function NoticePage({ d, notice, of }: { d: ExamDocPage; notice: Notice; of: num
                             ) : null}
                         </>
                     ) : (
-                        <BulletList items={[...notice.items.map(noticeItemText), ...d.notes]} size={size} />
+                        <BulletList items={[...notice.items.flatMap((it) => [noticeItemText(it), ...(it.sub ?? []).map((t) => `– ${t}`)]), ...d.notes]} size={size} />
                     )}
                 </View>
                 <View style={{ flex: 1 }} />
@@ -709,6 +714,19 @@ function NoticePage({ d, notice, of }: { d: ExamDocPage; notice: Notice; of: num
             </View>
         </Page>
     );
+}
+
+/**
+ * TAFSD-631: only the back page of a statement of entry, for the schedule editor's
+ * preview and the save-time check that an edited notice still fits on one sheet.
+ */
+export function BackPageDocument({ d }: { d: ExamDocPage }) {
+    return <Document title="Notice to candidates">{d.notice ? <NoticePage d={d} notice={d.notice} of={2} /> : null}</Document>;
+}
+
+/** Pages in a rendered PDF (react-pdf writes one /Type /Page object per page). */
+export function pdfPageCount(pdf: Buffer): number {
+    return (pdf.toString('latin1').match(/\/Type\s*\/Page[^s]/g) ?? []).length;
 }
 
 /** A statement of entry is two pages (the notice on the back); an admit card is one. */

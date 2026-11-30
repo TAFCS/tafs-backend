@@ -42,6 +42,7 @@ import {
     effectiveFeeDate,
     feeDateLabel,
     formatSerial,
+    isSecondaryClass,
     isSessionLabel,
     issueWindowOpen,
     notOfferedClasses,
@@ -57,8 +58,9 @@ import {
     releaseOutcome,
     releaseTitle,
 } from './exam-document-release';
-import { ExamDocPage, ExamDocumentsPDF } from './ExamDocumentPDF';
-import { CAMBRIDGE_CENTRE, buildExamDocPage, dmy } from './exam-document-page';
+import { BackPageDocument, ExamDocPage, ExamDocumentsPDF, pdfPageCount } from './ExamDocumentPDF';
+import { CAMBRIDGE_CENTRE, ExamDocPageInput, buildExamDocPage, dmy } from './exam-document-page';
+import { cleanBackNoticeItems, noticeKind, standardBackNoticeText } from './exam-notices';
 import { SettledFront, settleFrontFit } from './exam-front-fit';
 import { buildScheduleWorkbook } from './exam-schedule-export';
 import {
@@ -142,6 +144,30 @@ export function sampleFrontPage(
         student: { cc: 1234, gr: '0000', fullName: 'Sample Student', father: 'Sample Father', dob: new Date('2012-01-01T00:00:00Z'), gender: null },
         photo: null,
     });
+}
+
+/** TAFSD-631: a sample statement of entry's input, for laying out its back page. */
+function sampleInput(title: string, notes: string[], campus: SampleCampus, classId: number, className: string): ExamDocPageInput {
+    return {
+        schedule: {
+            title: title || 'ASSESSMENTS',
+            segmentLine: null,
+            academicYear: '',
+            notes,
+            campusName: campus.campus_name,
+            campusAddress: campus.address,
+            campusUan: campus.uan_number,
+            campusFooter: campus.document_footer,
+            papers: [],
+        },
+        classId,
+        className,
+        sectionName: 'A',
+        serialNo: 1,
+        issuedAt: new Date(),
+        student: { cc: 1234, gr: '0000', fullName: 'Sample Student', father: 'Sample Father', dob: null, gender: null },
+        photo: null,
+    };
 }
 
 function karachiToday(): string {
@@ -236,8 +262,11 @@ export class ExamDocumentsService {
             students_with_own_fee_date: row._count.exam_schedule_fee_dates,
             issue_from: iso(row.issue_from),
             notes: row.notes,
-            /** TAFSD-555: the front-of-document note; empty prints the standard two lines. */
+            /** TAFSD-555: the front-of-document note; empty prints no note box (TAFSD-631). */
             document_notes: row.document_notes ?? [],
+            /** TAFSD-631: the schedule's own back page; empty prints the standard notice. */
+            back_notice_items: row.back_notice_items ?? [],
+            back_notice_subtitle: row.back_notice_subtitle,
             /** TAFSD-525: the sheet the export copies; `layout_chosen` false when it was taken from the classes. */
             layout: isScheduleLayout(row.layout) ? row.layout : inferScheduleLayout(classes.map((c) => c.id)),
             layout_chosen: isScheduleLayout(row.layout),
@@ -359,6 +388,8 @@ export class ExamDocumentsService {
             rows: presetRows(r.rows),
             notes: r.notes,
             document_notes: r.document_notes ?? [],
+            back_notice_items: r.back_notice_items ?? [],
+            back_notice_subtitle: r.back_notice_subtitle,
             created_by: r.created_by,
             updated_at: r.updated_at,
         }));
@@ -384,6 +415,8 @@ export class ExamDocumentsService {
                 rows: rows as unknown as Prisma.InputJsonValue,
                 notes: dto.notes.map((n) => n.trim()).filter(Boolean),
                 document_notes: cleanNotes(dto.document_notes),
+                back_notice_items: cleanBackNoticeItems(dto.back_notice_items),
+                back_notice_subtitle: dto.back_notice_subtitle?.trim() || null,
                 sort_order: (last._max.sort_order ?? 0) + 10,
                 created_by: this.by(user),
             },
@@ -460,7 +493,83 @@ export class ExamDocumentsService {
                 );
             }
         }
-        return { classIds, feeDate, notes, documentNotes };
+        // TAFSD-631: an edited back page that cannot fit on one sheet, even at the smallest size, is refused.
+        const backNoticeItems = cleanBackNoticeItems(dto.back_notice_items);
+        const backNoticeSubtitle = dto.back_notice_subtitle?.trim() || null;
+        if (backNoticeItems.length) {
+            const spills = (
+                await this.settleBacks(dto.title ?? '', notes, { subtitle: backNoticeSubtitle, items: backNoticeItems }, campus, classes)
+            ).filter((b) => !b.fits);
+            if (spills.length) {
+                throw new BadRequestException(
+                    `The back page does not fit on one sheet for ${spills.flatMap((b) => b.classNames).join(', ')}. Shorten the rules.`,
+                );
+            }
+        }
+        return { classIds, feeDate, notes, documentNotes, backNoticeItems, backNoticeSubtitle };
+    }
+
+    /**
+     * TAFSD-631: the back page of each kind of statement of entry the schedule's classes
+     * print (Junior, Senior, or the Cambridge box), rendered as it would issue. Admit-card
+     * classes have no back page and are left out.
+     */
+    private async settleBacks(
+        title: string,
+        notes: string[],
+        backNotice: { subtitle: string | null; items: string[] },
+        campus: SampleCampus,
+        classes: { id: number; description: string }[],
+    ) {
+        const groups = new Map<string, { classId: number; classNames: string[] }>();
+        for (const c of [...classes].sort((a, b) => a.id - b.id)) {
+            if (isSecondaryClass(c.id)) continue;
+            const key = noticeKind(c.id);
+            const g = groups.get(key) ?? { classId: c.id, classNames: [] };
+            g.classNames.push(c.description);
+            groups.set(key, g);
+        }
+        const out: { kind: string; classId: number; classNames: string[]; fits: boolean; pdf: Buffer; page: ExamDocPage }[] = [];
+        for (const [kind, g] of groups) {
+            const page = buildExamDocPage({
+                ...sampleInput(title, notes, campus, g.classId, g.classNames[0]),
+                schedule: { ...sampleInput(title, notes, campus, g.classId, g.classNames[0]).schedule, backNotice },
+            });
+            const pdf = Buffer.from(await renderToBuffer(React.createElement(BackPageDocument, { d: page }) as any));
+            out.push({ kind, classId: g.classId, classNames: g.classNames, fits: pdfPageCount(pdf) <= 1, pdf, page });
+        }
+        return out;
+    }
+
+    /**
+     * TAFSD-631: the schedule editor's back-page panel. For each kind of statement of entry the
+     * draft's classes print, the standard notice as editable text (what prints when the schedule
+     * has no rules of its own), whether the draft's rules fit on one sheet, and the rendered page.
+     */
+    async previewBackNotice(dto: ExamFrontNotePreviewDto, user: Staff) {
+        this.scope.assertCampus(user, dto.campus_id);
+        const campus = await this.prisma.campuses.findUnique({
+            where: { id: dto.campus_id },
+            select: { campus_name: true, address: true, uan_number: true, document_footer: true },
+        });
+        if (!campus) throw new BadRequestException('Unknown campus');
+        const classIds = [...new Set(dto.class_ids)];
+        const classes = await this.prisma.classes.findMany({ where: { id: { in: classIds } }, select: { id: true, description: true } });
+        const title = dto.title?.trim() ?? '';
+        const notes = (dto.notes ?? []).map((n) => n.trim()).filter(Boolean);
+        const items = cleanBackNoticeItems(dto.back_notice_items);
+        const subtitle = dto.back_notice_subtitle?.trim() || null;
+        const backs = await this.settleBacks(title, notes, { subtitle, items }, campus, classes);
+        return {
+            custom: items.length > 0,
+            kinds: backs.map((b) => ({
+                kind: b.kind,
+                class_names: b.classNames,
+                fits: b.fits,
+                standard: standardBackNoticeText(b.classId, notes),
+                pdf_base64: b.pdf.toString('base64'),
+            })),
+        };
     }
 
     /** TAFSD-555: lay out and render the front page of every class's documents, as they would print. */
@@ -515,7 +624,8 @@ export class ExamDocumentsService {
             doc_type: page.docType,
             papers: page.papers.length,
             /** The front note this class prints: the schedule's own, or the two standard lines. */
-            standard_lines: !documentNotes.length,
+            // TAFSD-631: an empty front note prints no box at all.
+            no_note_box: !documentNotes.length,
             fits: settled.fits,
             note_size: settled.fit.noteSize,
             full_note_size: settled.fullNoteSize,
@@ -554,7 +664,7 @@ export class ExamDocumentsService {
     }
 
     async createSchedule(dto: ExamScheduleUpsertDto, user: Staff) {
-        const { classIds, feeDate, notes, documentNotes } = await this.validateUpsert(dto, user);
+        const { classIds, feeDate, notes, documentNotes, backNoticeItems, backNoticeSubtitle } = await this.validateUpsert(dto, user);
         const created = await this.prisma.exam_schedules.create({
             data: {
                 campus_id: dto.campus_id,
@@ -568,6 +678,8 @@ export class ExamDocumentsService {
                 issue_from: dto.issue_from ? new Date(`${dto.issue_from.slice(0, 10)}T00:00:00Z`) : null,
                 notes,
                 document_notes: documentNotes,
+                back_notice_items: backNoticeItems,
+                back_notice_subtitle: backNoticeSubtitle,
                 status: 'DRAFT',
                 created_by: this.by(user),
                 updated_by: this.by(user),
@@ -588,7 +700,7 @@ export class ExamDocumentsService {
 
     async updateSchedule(id: number, dto: ExamScheduleUpsertDto, user: Staff) {
         const existing = await this.loadSchedule(id, user);
-        const { classIds, feeDate, notes, documentNotes } = await this.validateUpsert(dto, user);
+        const { classIds, feeDate, notes, documentNotes, backNoticeItems, backNoticeSubtitle } = await this.validateUpsert(dto, user);
 
         if (existing._count.exam_documents > 0) {
             if (dto.campus_id !== existing.campus_id) {
@@ -621,6 +733,8 @@ export class ExamDocumentsService {
                     issue_from: dto.issue_from ? new Date(`${dto.issue_from.slice(0, 10)}T00:00:00Z`) : null,
                     notes,
                     document_notes: documentNotes,
+                    back_notice_items: backNoticeItems,
+                    back_notice_subtitle: backNoticeSubtitle,
                     updated_by: this.by(user),
                     exam_schedule_classes: { create: classIds.map((class_id) => ({ class_id })) },
                     exam_schedule_papers: { create: this.paperRows(dto) },
@@ -1804,6 +1918,7 @@ export class ExamDocumentsService {
                 academicYear: schedule.academic_year,
                 notes: schedule.notes,
                 documentNotes: schedule.document_notes ?? [],
+                backNotice: { subtitle: schedule.back_notice_subtitle, items: schedule.back_notice_items ?? [] },
                 campusName: schedule.campuses.campus_name,
                 campusAddress: schedule.campuses.address,
                 campusUan: schedule.campuses.uan_number,
