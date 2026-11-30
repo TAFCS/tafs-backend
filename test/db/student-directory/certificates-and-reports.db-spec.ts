@@ -44,6 +44,54 @@ describe('certificates', () => {
         expect((await ctx.prisma.students.findUniqueOrThrow({ where: { cc: STUDENT.A1 } })).slc_number).toBe(Number(slc));
     });
 
+    describe('last date of attendance (TAFSD-596)', () => {
+        const mark = (date: string, status: 'PRESENT' | 'LATE' | 'ABSENT' | 'EXCUSED', source: 'BIOMETRIC' | 'MANUAL' | 'SYSTEM') =>
+            ctx.prisma.attendance_student_daily.create({
+                data: { student_cc: STUDENT.A1, campus_id: CAMPUS_A, date: new Date(date), status, source },
+            });
+        beforeEach(async () => {
+            await ctx.prisma.students.update({ where: { cc: STUDENT.A1 }, data: { status: 'LEFT' } });
+        });
+
+        it("is the student's last day marked present or late, not the day the form is opened", async () => {
+            await mark('2026-11-12', 'PRESENT', 'BIOMETRIC');
+            await mark('2026-11-14', 'LATE', 'MANUAL');
+            // Later days that aren't attendance: absent, and a holiday the system excused.
+            await mark('2026-11-16', 'ABSENT', 'MANUAL');
+            await mark('2026-11-17', 'EXCUSED', 'SYSTEM');
+
+            const res = await ctx.as.dirClerk.get(`/enrollments/${STUDENT.A1}/leaving-certificate`);
+            expect(res.status).toBe(200);
+            expect(res.body.data.last_date_of_attendance).toEqual({ month: 'NOVEMBER', day: '14', year: '2026' });
+            expect(res.body.data.last_attendance).toEqual({ found: true, date: '2026-11-14', source: 'MANUAL' });
+        });
+
+        it('falls back to today, and says so, when the student has no attendance', async () => {
+            await mark('2026-11-16', 'ABSENT', 'MANUAL');
+            const res = await ctx.as.dirClerk.get(`/enrollments/${STUDENT.A1}/leaving-certificate`);
+            const now = new Date();
+            const months = ['JANUARY', 'FEBRUARY', 'MARCH', 'APRIL', 'MAY', 'JUNE', 'JULY', 'AUGUST', 'SEPTEMBER', 'OCTOBER', 'NOVEMBER', 'DECEMBER'];
+            expect(res.body.data.last_date_of_attendance).toEqual({
+                month: months[now.getMonth()], day: String(now.getDate()).padStart(2, '0'), year: String(now.getFullYear()),
+            });
+            expect(res.body.data.last_attendance).toEqual({ found: false, date: null, source: null });
+        });
+
+        it('accepts the payload back from the form and prints the attendance date', async () => {
+            await mark('2026-11-14', 'PRESENT', 'BIOMETRIC');
+            const fill = jest.spyOn(slcTemplate, 'fillLeavingCertificate');
+            try {
+                const data = (await ctx.as.dirClerk.get(`/enrollments/${STUDENT.A1}/leaving-certificate`)).body.data;
+                const res = await ctx.as.dirClerk.post(`/enrollments/${STUDENT.A1}/leaving-certificate/pdf`).send(data).buffer(true).parse(binary);
+                expect(res.status).toBe(201);
+                const [printed] = fill.mock.calls[0];
+                expect(printed.last_date_of_attendance).toEqual({ month: 'NOVEMBER', day: '14', year: '2026' });
+            } finally {
+                fill.mockRestore();
+            }
+        });
+    });
+
     it('renders the leaving certificate as a PDF', async () => {
         await ctx.prisma.students.update({ where: { cc: STUDENT.A1 }, data: { status: 'LEFT' } });
         const res = await ctx.as.dirClerk.post(`/enrollments/${STUDENT.A1}/leaving-certificate/pdf`).send({}).buffer(true).parse(binary);
