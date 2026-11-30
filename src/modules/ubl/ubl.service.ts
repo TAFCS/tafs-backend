@@ -35,6 +35,17 @@ const reply = (key: ResponseKey, extra: Record<string, unknown> = {}) => ({
 });
 
 const PAYMENT_METHOD_LABEL = 'ubl';
+
+/**
+ * TAFSD-585: a request that finds its transaction id claimed by another one
+ * still booking polls this often, this many times (10 seconds), then answers 99.
+ * A claim older than the stale limit with no deposit belongs to a process that
+ * died mid-booking, and is taken over. Booking takes seconds; the limit is far
+ * above that so a slow booking is never taken over.
+ */
+const UBL_CLAIM_POLL_MS = 250;
+const UBL_CLAIM_MAX_POLLS = 40;
+const UBL_CLAIM_STALE_MS = 5 * 60_000;
 const AUDIT_ACTOR = 'ubl-bank';
 
 /** YYYY-MM-DD of an instant in Pakistan time — vouchers' due/validity dates are calendar dates. */
@@ -186,6 +197,85 @@ export class UblService {
         }
     }
 
+    /**
+     * The 08 reply for a transaction TAFS has already booked, or null. The log
+     * row outlives a reversed deposit, so a retry of a payment the school has
+     * since reversed is still a duplicate, never a second booking. A log row
+     * with no deposit yet is a claim still being booked: not a duplicate here,
+     * claimTransaction waits on it.
+     */
+    private async postedReply(transactionId: string) {
+        const existing = await this.prisma.deposits.findFirst({
+            where: { payment_method: PAYMENT_METHOD_LABEL, reference_number: transactionId },
+            select: { id: true },
+        });
+        if (existing) return reply('DUPLICATE', { transaction_id: transactionId, tafs_receipt_id: String(existing.id) });
+        const logged = await this.prisma.ubl_transactions.findUnique({
+            where: { transaction_id: transactionId },
+            select: { deposit_id: true },
+        });
+        if (logged?.deposit_id != null) {
+            return reply('DUPLICATE', { transaction_id: transactionId, tafs_receipt_id: String(logged.deposit_id) });
+        }
+        return null;
+    }
+
+    /** Overridden in specs, which run on fake timers. */
+    private sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+    /**
+     * TAFSD-585: insert the transaction's log row (deposit_id empty) before
+     * booking. The unique transaction_id lets exactly one request through. A
+     * request that loses waits for the winner: once it books, the loser answers
+     * 08 with the same receipt; if it fails and frees the id, the loser takes it.
+     * A claim left by a process that died mid-booking is taken over once stale.
+     */
+    private async claimTransaction(
+        transactionId: string,
+        data: Prisma.ubl_transactionsUncheckedCreateInput,
+    ): Promise<{ id: number } | { reply: ReturnType<typeof reply> }> {
+        for (let polls = 0; ; polls++) {
+            try {
+                const row = await this.prisma.ubl_transactions.create({ data: { ...data, deposit_id: null }, select: { id: true } });
+                return { id: row.id };
+            } catch (err) {
+                if ((err as { code?: string })?.code !== 'P2002') throw err;
+            }
+
+            const posted = await this.postedReply(transactionId);
+            if (posted) return { reply: posted };
+
+            const held = await this.prisma.ubl_transactions.findUnique({
+                where: { transaction_id: transactionId },
+                select: { id: true, created_at: true },
+            });
+            if (!held) continue; // freed between our insert and this read: try again
+            const staleBefore = new Date(Date.now() - UBL_CLAIM_STALE_MS);
+            if (held.created_at < staleBefore) {
+                const freed = await this.prisma.ubl_transactions.deleteMany({
+                    where: { id: held.id, deposit_id: null, created_at: { lt: staleBefore } },
+                });
+                if (freed.count > 0) {
+                    this.logger.warn(`UBL transaction ${transactionId}: took over a stale claim (log row ${held.id})`);
+                    continue;
+                }
+            }
+            if (polls >= UBL_CLAIM_MAX_POLLS) {
+                return { reply: reply('GENERAL_ERROR', { response_desc: 'This transaction is still being processed; retry later' }) };
+            }
+            await this.sleep(UBL_CLAIM_POLL_MS);
+        }
+    }
+
+    /** Free a claim whose booking failed. Only ever removes a row with no deposit. */
+    private async releaseClaim(id: number) {
+        try {
+            await this.prisma.ubl_transactions.deleteMany({ where: { id, deposit_id: null } });
+        } catch (err) {
+            this.logger.error(`UBL claim ${id} not released; it frees itself once stale`, err as any);
+        }
+    }
+
     async billPayment(dto: UblBillPaymentDto) {
         try {
             // The consumer number decides 1Bill; channel only splits CC payments by where they came in.
@@ -210,27 +300,8 @@ export class UblService {
             const channel = oneBill ? 'ONEBILL' : dto.channel!;
 
             // Idempotent on UBL's transaction id: a retry after a timeout never books twice.
-            const existing = await this.prisma.deposits.findFirst({
-                where: { payment_method: PAYMENT_METHOD_LABEL, reference_number: dto.transaction_id },
-                select: { id: true },
-            });
-            if (existing) return reply('DUPLICATE', { transaction_id: dto.transaction_id, tafs_receipt_id: String(existing.id) });
-            // The log outlives a reversed deposit, so a retry of a transaction the
-            // school has since reversed is still a duplicate, never a second booking.
-            // Read defensively (CLAUDE.md rule 11): before the migration lands the
-            // table is missing, and that must not stop UBL payments.
-            const logged = await this.prisma.ubl_transactions
-                .findUnique({ where: { transaction_id: dto.transaction_id }, select: { deposit_id: true } })
-                .catch((err) => {
-                    this.logger.warn(`UBL transaction log unavailable: ${(err as Error)?.message ?? err}`);
-                    return null;
-                });
-            if (logged) {
-                return reply('DUPLICATE', {
-                    transaction_id: dto.transaction_id,
-                    tafs_receipt_id: logged.deposit_id != null ? String(logged.deposit_id) : null,
-                });
-            }
+            const posted = await this.postedReply(dto.transaction_id);
+            if (posted) return posted;
 
             const txnAt = new Date(dto.transaction_datetime);
             if (Number.isNaN(txnAt.getTime())) {
@@ -286,85 +357,108 @@ export class UblService {
                 channelFee.gt(0) ? `1Bill fee PKR ${channelFee.toFixed(0)} (not booked)` : null,
             ].filter(Boolean).join(' · ');
 
-            await this.vouchersService.recordDeposit(
-                voucher.id,
-                {
-                    amount: Number(booked.toFixed(2)),
-                    distributions,
-                    late_fee: lateFee.gt(0) ? Number(lateFee.toFixed(2)) : undefined,
-                    surcharge_allocations: surchargeAllocations.length ? surchargeAllocations : undefined,
-                    payment_method: PAYMENT_METHOD_LABEL,
-                    reference_number: dto.transaction_id,
-                } as any,
-                AUDIT_ACTOR,
-            );
-
-            const deposit = await this.prisma.deposits.findFirst({
-                where: { payment_method: PAYMENT_METHOD_LABEL, reference_number: dto.transaction_id, student_id: cc },
-                orderBy: { id: 'desc' },
-                select: { id: true },
+            // TAFSD-585: claim the transaction id before booking. The log's unique
+            // key is the only thing that stops two copies of one payment (UBL resends
+            // after a timeout, often while the first is still running) both passing
+            // the duplicate check above and both booking. A database lock can't be
+            // held across recordDeposit here: it opens its own transaction, and on a
+            // pool of five a lock-holding connection waiting for a second one can stall.
+            const claim = await this.claimTransaction(dto.transaction_id, {
+                transaction_id: dto.transaction_id,
+                consumer_number: dto.consumer_number,
+                student_id: cc,
+                voucher_id: voucher.id,
+                voucher_number: voucher.voucher_number ?? null,
+                channel,
+                payment_method: method,
+                amount_received: received,
+                amount_booked: booked,
+                channel_fee: channelFee,
+                transaction_at: txnAt,
+                branch_code: dto.branch_code ?? null,
+                payer_bank_code: dto.payer_bank_code ?? null,
+                payer_bank_name: dto.payer_bank_name ?? null,
+                instrument_number: dto.instrument_number ?? null,
             });
-            if (deposit) {
-                await this.prisma.deposits.update({
-                    where: { id: deposit.id },
-                    data: {
-                        deposit_date: txnAt,
-                        remarks: methodNote,
-                        bank_code: dto.payer_bank_code ?? null,
-                        bank_name: dto.payer_bank_name ?? (oneBill ? null : 'UBL'),
-                    },
-                });
+            if ('reply' in claim) return claim.reply;
+
+            try {
+                await this.vouchersService.recordDeposit(
+                    voucher.id,
+                    {
+                        amount: Number(booked.toFixed(2)),
+                        distributions,
+                        late_fee: lateFee.gt(0) ? Number(lateFee.toFixed(2)) : undefined,
+                        surcharge_allocations: surchargeAllocations.length ? surchargeAllocations : undefined,
+                        payment_method: PAYMENT_METHOD_LABEL,
+                        reference_number: dto.transaction_id,
+                    } as any,
+                    AUDIT_ACTOR,
+                );
+            } catch (err) {
+                // Nothing was booked: free the id so UBL's retry can book it.
+                await this.releaseClaim(claim.id);
+                throw err;
             }
 
-            // The settlement reconciliation reads this log. The payment is already
-            // booked, so a failure here is logged, not returned to UBL as an error.
+            // The payment is booked. Nothing below may turn that into an error for
+            // UBL: a 99 here would tell the bank to retry a payment TAFS already holds.
+            let depositId: number | null = null;
             try {
-                await this.prisma.ubl_transactions.create({
-                    data: {
-                        transaction_id: dto.transaction_id,
-                        consumer_number: dto.consumer_number,
-                        student_id: cc,
-                        voucher_id: voucher.id,
-                        voucher_number: voucher.voucher_number ?? null,
-                        channel,
-                        payment_method: method,
-                        amount_received: received,
-                        amount_booked: booked,
-                        channel_fee: channelFee,
-                        transaction_at: txnAt,
-                        branch_code: dto.branch_code ?? null,
-                        payer_bank_code: dto.payer_bank_code ?? null,
-                        payer_bank_name: dto.payer_bank_name ?? null,
-                        instrument_number: dto.instrument_number ?? null,
-                        deposit_id: deposit?.id ?? null,
-                    },
+                const deposit = await this.prisma.deposits.findFirst({
+                    where: { payment_method: PAYMENT_METHOD_LABEL, reference_number: dto.transaction_id, student_id: cc },
+                    orderBy: { id: 'desc' },
+                    select: { id: true },
+                });
+                depositId = deposit?.id ?? null;
+                if (deposit) {
+                    await this.prisma.deposits.update({
+                        where: { id: deposit.id },
+                        data: {
+                            deposit_date: txnAt,
+                            remarks: methodNote,
+                            bank_code: dto.payer_bank_code ?? null,
+                            bank_name: dto.payer_bank_name ?? (oneBill ? null : 'UBL'),
+                        },
+                    });
+                }
+            } catch (err) {
+                this.logger.error(`UBL deposit details not saved for ${dto.transaction_id}`, err as any);
+            }
+
+            // The settlement reconciliation reads deposit_id off the log row.
+            try {
+                await this.prisma.ubl_transactions.update({ where: { id: claim.id }, data: { deposit_id: depositId } });
+            } catch (err) {
+                this.logger.error(`UBL transaction log not linked to deposit for ${dto.transaction_id}`, err as any);
+            }
+
+            try {
+                await this.auditLogs.log({
+                    entity_type: 'VOUCHER',
+                    entity_id: String(voucher.id),
+                    action: 'UPDATED',
+                    field: 'status',
+                    old_value: voucher.status,
+                    new_value: 'PAID',
+                    changed_by: AUDIT_ACTOR,
+                    student_id: cc,
+                    note: [
+                        `UBL bill payment posted for voucher #${voucher.id}.`,
+                        `Booked=Rs. ${booked.toFixed(0)}`,
+                        `Received=Rs. ${received.toFixed(0)}`,
+                        `Channel=${channel}`,
+                        `Method=${method}`,
+                        `Txn=${dto.transaction_id}`,
+                    ].join(' | '),
                 });
             } catch (err) {
-                this.logger.error(`UBL transaction log write failed for ${dto.transaction_id}`, err as any);
+                this.logger.error(`UBL audit log not written for ${dto.transaction_id}`, err as any);
             }
-
-            await this.auditLogs.log({
-                entity_type: 'VOUCHER',
-                entity_id: String(voucher.id),
-                action: 'UPDATED',
-                field: 'status',
-                old_value: voucher.status,
-                new_value: 'PAID',
-                changed_by: AUDIT_ACTOR,
-                student_id: cc,
-                note: [
-                    `UBL bill payment posted for voucher #${voucher.id}.`,
-                    `Booked=Rs. ${booked.toFixed(0)}`,
-                    `Received=Rs. ${received.toFixed(0)}`,
-                    `Channel=${channel}`,
-                    `Method=${method}`,
-                    `Txn=${dto.transaction_id}`,
-                ].join(' | '),
-            });
 
             return reply('OK', {
                 transaction_id: dto.transaction_id,
-                tafs_receipt_id: deposit ? String(deposit.id) : null,
+                tafs_receipt_id: depositId != null ? String(depositId) : null,
                 voucher_number: voucher.voucher_number,
                 amount_booked: Number(booked.toFixed(2)),
                 channel_fee: Number(channelFee.toFixed(2)),
