@@ -137,6 +137,9 @@ describe('clearing the deposit of a split with no balance voucher', () => {
     it('undoes the split: the original voucher is live again with every fee unpaid', async () => {
         const res = await admin.post(`/vouchers/${receiptId}/clear-deposit`).send({ depositId });
         expect(res.status).toBe(200);
+        // TAFSD-618: the message says the split was undone, not that heads went to Not Issued.
+        expect(res.body.outcome).toBe('SPLIT_UNDONE');
+        expect(res.body.message).toMatch(/split was undone/);
 
         expect(await prisma.vouchers.findUnique({ where: { id: receiptId } })).toBeNull();
         expect(await prisma.deposits.count()).toBe(0);
@@ -168,6 +171,8 @@ describe('clearing the deposit of a split with no balance voucher', () => {
 
         const res = await admin.post(`/vouchers/${receiptId}/clear-deposit`).send({ depositId });
         expect(res.status).toBe(200);
+        expect(res.body.outcome).toBe('VOUCHER_DELETED');
+        expect(res.body.message).toMatch(/back to Not Issued/);
 
         expect(await prisma.vouchers.findUnique({ where: { id: receiptId } })).toBeNull();
         expect(await prisma.deposits.count()).toBe(0);

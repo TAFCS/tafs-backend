@@ -496,11 +496,18 @@ each site on what it is actually asking:
 
 | The site is asking | `VOID` | `EXPIRED` | `WAIVED` |
 |---|---|---|---|
-| can it take a deposit? | no | no | no |
+| can the bank (UBL) take it? | no | no (`04`) | no |
+| can the counter (Receive Deposit) take it? | no | **yes, with a warning** | no |
 | show it as the student's active voucher? | no | no | no |
 | was it replaced by a newer voucher? | **yes** | **NO** | **NO** |
 
-The first two rows are why `EXPIRED` belongs beside `VOID` in most places. The
+**Expired vouchers at the counter (TAFSD-618).** `recordDeposit()` accepts a deposit on an
+`EXPIRED` voucher and `/vouchers/deposit` shows an orange warning first. This is deliberate: a
+family that turns up late with the printed voucher can still pay it, and the cashier decides.
+Only the bank refuses it (`ubl.service.ts`, reply code `04`), because the bank cannot judge.
+Do not add `EXPIRED` to the deposit guard beside `VOID`.
+
+The bank row and the active-voucher row are why `EXPIRED` belongs beside `VOID` in most places. The
 third row is the one that bites: it governs reactivation on delete, and `7b6dda5`
 got it wrong by treating a status sweep as mechanical. See **Rule A**,
 "Never re-add `EXPIRED` to that exclusion".
