@@ -1,5 +1,6 @@
 import React from 'react';
 import * as ExcelJS from 'exceljs';
+import { SCHOOL_FONT_AVAILABLE, isSchoolFontName } from '../documents/school-font';
 import {
   Document,
   Font,
@@ -127,6 +128,8 @@ const cellPadding = (cell: ExcelJS.Cell, scale: number) =>
   2 + (cell.alignment?.indent ?? 0) * 4 * scale;
 
 const fontFamily = (font: Partial<ExcelJS.Font> | undefined): StandardFont => {
+  // TAFSD-623: a cell set in the school font (the school name) prints in it.
+  if (isSchoolFontName(font?.name)) return SCHOOL_FONT_AVAILABLE ? 'Template Caps SSi' : 'Times-Bold';
   const serif = /times|serif/i.test(font?.name ?? '');
   if (serif) return font?.bold ? 'Times-Bold' : 'Times-Roman';
   return font?.bold ? 'Helvetica-Bold' : 'Helvetica';

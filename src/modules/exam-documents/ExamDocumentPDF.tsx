@@ -7,6 +7,7 @@ import type { Notice, NoticeItem } from './exam-notices';
 import { noticeItemText } from './exam-notices';
 import { TIMES_DEFAULT_LH, timesLines } from '../documents/times-metrics';
 import { FOOTER_AREAS, fitFooterLine } from '../documents/campus-footer';
+import { SCHOOL_FONT_AVAILABLE, SCHOOL_FONT_FAMILY } from '../documents/school-font';
 
 /**
  * TAFSD-510: admit card (VI–X) and statement of entry (every other class).
@@ -32,13 +33,9 @@ Font.registerHyphenationCallback((word) => [word]);
  * TAFSD-627: the school's own font is Template Caps SSi (Southern Software), a
  * commercial font that is not on npm, so the school's copy lives in fonts/. It sets
  * the school name and the document title. Without the file the headings fall back
- * to Times Bold.
+ * to Times Bold. Registered once in documents/school-font.ts (TAFSD-623).
  */
-const SCHOOL_FONT_FILE = ['Template_Caps_SSi.ttf']
-    .map((f) => path.join(process.cwd(), 'fonts', f))
-    .find((f) => fs.existsSync(f));
-if (SCHOOL_FONT_FILE) Font.register({ family: 'Template Caps SSi', src: SCHOOL_FONT_FILE });
-export const HEADING_FONT = SCHOOL_FONT_FILE ? 'Template Caps SSi' : 'Times-Bold';
+export const HEADING_FONT = SCHOOL_FONT_AVAILABLE ? SCHOOL_FONT_FAMILY : 'Times-Bold';
 
 const LOGOS = path.join(process.cwd(), 'logos');
 export const EXAM_LOGO = {

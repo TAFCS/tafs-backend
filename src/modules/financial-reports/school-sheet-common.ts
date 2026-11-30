@@ -11,6 +11,7 @@ import {
   textWidthPt,
   wrappedLineCount,
 } from './standard-font-widths';
+import { SCHOOL_FONT_AVAILABLE, SCHOOL_FONT_EXCEL_NAME, isSchoolFontName } from '../documents/school-font';
 
 /**
  * TAFSD-425: what every school-format sheet shares — the defaulters sheet
@@ -29,11 +30,12 @@ export function writeBanner(
   text: string,
   size: number,
   height: number,
+  fontName: string = SHEET_SERIF,
 ): number {
   if (lastCol > 1) sheet.mergeCells(line, 1, line, lastCol);
   const cell = sheet.getCell(line, 1);
   cell.value = text;
-  cell.font = { name: SHEET_SERIF, bold: true, size };
+  cell.font = { name: fontName, bold: true, size };
   cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
   sheet.getRow(line).height = height;
   return line + 1;
@@ -67,7 +69,9 @@ export function writeTitleBlock(
   line: number,
   t: SheetTitle,
 ): number {
-  line = writeBanner(sheet, lastCol, line, t.school, 26, 40);
+  // TAFSD-623: the school name in the school font. Excel shows it on computers
+  // that have the font (the school's do); the PDF always embeds it.
+  line = writeBanner(sheet, lastCol, line, t.school, 26, 40, SCHOOL_FONT_EXCEL_NAME);
   if (t.classesLine)
     line = writeBanner(sheet, lastCol, line, t.classesLine, 15, 22);
   line = writeBanner(sheet, lastCol, line, t.title, 22, 32);
@@ -76,7 +80,11 @@ export function writeTitleBlock(
 }
 
 const fontOf = (font: Partial<ExcelJS.Font> | undefined): StandardFont =>
-  /times|serif/i.test(font?.name ?? '')
+  isSchoolFontName(font?.name)
+    ? SCHOOL_FONT_AVAILABLE
+      ? 'Template Caps SSi'
+      : 'Times-Bold'
+    : /times|serif/i.test(font?.name ?? '')
     ? font?.bold
       ? 'Times-Bold'
       : 'Times-Roman'

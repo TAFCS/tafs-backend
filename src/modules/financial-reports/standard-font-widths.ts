@@ -44,13 +44,26 @@ const WIDTHS: Record<StandardFont, number[]> = {
     556, 278, 889, 611, 611, 611, 611, 389, 556, 333, 611, 556, 778, 556, 556,
     500, 389, 280, 389, 584, 556, 1000, 278, 278, 278, 500, 500,
   ],
+  // TAFSD-623: the school font (documents/school-font.ts), measured from
+  // fonts/Template_Caps_SSi.ttf with fontkit. It has no curly quotes or dashes;
+  // those take the widest common width below, as anything else missing does.
+  'Template Caps SSi': [
+    278, 337, 410, 574, 574, 728, 696, 334, 419, 419, 574, 574, 334, 250, 325,
+    332, 574, 574, 574, 574, 574, 574, 574, 574, 574, 574, 325, 334, 500, 574,
+    500, 540, 707, 619, 670, 584, 648, 587, 566, 620, 755, 398, 538, 734, 532,
+    783, 671, 634, 636, 640, 699, 563, 594, 677, 603, 821, 608, 597, 523, 392,
+    500, 392, 500, 500, 334, 619, 670, 584, 648, 587, 566, 620, 755, 398, 538,
+    734, 532, 783, 671, 634, 636, 640, 699, 563, 594, 677, 603, 821, 608, 597,
+    523, 434, 500, 434, 667, 1000, 1000, 1000, 1000, 1000, 1000, 1000,
+  ],
 };
 
 export type StandardFont =
   | 'Times-Roman'
   | 'Times-Bold'
   | 'Helvetica'
-  | 'Helvetica-Bold';
+  | 'Helvetica-Bold'
+  | 'Template Caps SSi';
 
 /** Anything outside the table is measured as the font's widest common glyph, so it is never under-sized. */
 const FALLBACK = 1000;

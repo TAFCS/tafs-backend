@@ -2,6 +2,7 @@ import React from 'react';
 import { Page, Text, View, Document, StyleSheet, Image } from '@react-pdf/renderer';
 import path from 'path';
 import fs from 'fs';
+import { schoolNameFont } from '../documents/school-font';
 
 const LOGO_PATH = path.join(process.cwd(), 'src', 'assets', 'logo.png');
 let LOGO_BUFFER: Buffer | null = null;
@@ -96,6 +97,8 @@ const styles = StyleSheet.create({
     color: '#1a1a1a',
     letterSpacing: 0.2,
     textTransform: 'uppercase',
+    // TAFSD-623: the school name prints in the school font.
+    ...schoolNameFont('Helvetica-Bold'),
   },
   schoolAddress: {
     fontSize: 7,
