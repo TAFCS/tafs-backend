@@ -3168,6 +3168,15 @@ export class VouchersService {
     }
 
     async recordDeposit(voucherId: number, dto: RecordVoucherDepositDto, changedBy: string = 'system', user?: IJwtStaffPayload) {
+        return (await this.recordDepositWithId(voucherId, dto, changedBy, user)).voucher;
+    }
+
+    /**
+     * recordDeposit, also handing back the deposit it booked (null when nothing was
+     * booked). TAFSD-630: the counter and UBL need it to start an automatic exam
+     * document release once the deposit has committed.
+     */
+    async recordDepositWithId(voucherId: number, dto: RecordVoucherDepositDto, changedBy: string = 'system', user?: IJwtStaffPayload) {
         const depositAmount = new Prisma.Decimal(dto.amount);
         const lateFeeAmount = new Prisma.Decimal(dto.late_fee ?? 0);
         const distributionEntries = Object.entries(dto.distributions ?? {})
@@ -3733,7 +3742,7 @@ export class VouchersService {
         await this.flushAuditEvents(creditEvents, changedBy);
 
         // 3. FINAL FULL FETCH
-        return this.findOne(voucherId);
+        return { voucher: await this.findOne(voucherId), depositId: createdDepositId ?? null };
     }
 
     /** TAFSD-421: one ledger row, with its audit event sent after the transaction commits. */

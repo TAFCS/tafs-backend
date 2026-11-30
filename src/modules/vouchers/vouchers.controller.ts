@@ -30,6 +30,9 @@ import { FilterVouchersDto } from './dto/filter-vouchers.dto';
 import { FilterPendingReleaseVouchersDto } from './dto/filter-pending-release-vouchers.dto';
 import { RecordVoucherDepositDto } from './dto/record-voucher-deposit.dto';
 import { ClearDepositDto } from './dto/clear-deposit.dto';
+import { ExamDocumentsService } from '../exam-documents/exam-documents.service';
+import { ExamAutoReleasePreviewDto } from '../exam-documents/dto/exam-documents.dto';
+import { reversalNote } from '../exam-documents/exam-auto-release';
 import { WaiveVoucherDto } from './dto/waive-voucher.dto';
 import { SplitPartiallyPaidDto } from './dto/split-partially-paid.dto';
 import { GenerateVoucherPdfDto } from './dto/generate-voucher-pdf.dto';
@@ -73,6 +76,7 @@ export class VouchersController {
         private readonly vouchersService: VouchersService,
         @Inject(forwardRef(() => BulkVoucherJobsService))
         private readonly bulkJobsService: BulkVoucherJobsService,
+        private readonly examDocs: ExamDocumentsService,
     ) {}
 
     @Post()
@@ -471,12 +475,58 @@ export class VouchersController {
             throw new ForbiddenException('Missing permission: Pay a voucher from family credit.');
         }
         const changedBy = req.user?.username || req.user?.id || 'system';
-        const voucher = await this.vouchersService.recordDeposit(id, dto, changedBy, user);
+        const { voucher, depositId } = await this.vouchersService.recordDepositWithId(id, dto, changedBy, user);
+        // TAFSD-630: the deposit has committed. Issue (and, unless held, release) any
+        // exam document it cleared. Never fails the deposit; the sweep retries misses.
+        const exam_documents =
+            depositId && dto.pay_from_credit !== true
+                ? await this.examDocs.autoReleaseAfterDeposit(depositId, { hold: dto.hold_exam_documents === true })
+                : [];
         return {
             success: true,
             message: 'Voucher deposit recorded successfully',
             data: voucher,
+            deposit_id: depositId,
+            exam_documents,
         };
+    }
+
+    /**
+     * TAFSD-630: the line under the amount on Receive Deposit. For each exam schedule
+     * that auto-releases for this student, what they owe through its fee date now and
+     * after the planned payment.
+     */
+    @Post('exam-documents/auto-release-preview')
+    @UseGuards(JwtStaffGuard, PoliciesGuard, TileActionGuard)
+    @RequireAction('finance.receive_deposit#record')
+    @HttpCode(HttpStatus.OK)
+    @CheckPolicies(
+        (ability) =>
+            ability.can(Action.Update, 'Voucher') ||
+            ability.can(Action.Manage, 'all'),
+    )
+    async examAutoReleasePreview(@Body() dto: ExamAutoReleasePreviewDto) {
+        return { success: true, data: await this.examDocs.autoReleasePreview(dto) };
+    }
+
+    /** TAFSD-630: the PDF of a document held at the counter with "Don't release yet". */
+    @Get('exam-documents/held/:documentId/pdf')
+    @UseGuards(JwtStaffGuard, PoliciesGuard, TileActionGuard)
+    @RequireAction('finance.receive_deposit#record')
+    @CheckPolicies(
+        (ability) =>
+            ability.can(Action.Update, 'Voucher') ||
+            ability.can(Action.Manage, 'all'),
+    )
+    async heldExamDocumentPdf(@Param('documentId', ParseIntPipe) documentId: number, @Res() res: Response) {
+        const { buffer, filename } = await this.examDocs.heldDocumentPdf(documentId);
+        res.set({
+            'Content-Type': 'application/pdf',
+            'Content-Disposition': `inline; filename="${filename}"`,
+            'Content-Length': buffer.length,
+            'Access-Control-Expose-Headers': 'Content-Disposition',
+        });
+        res.end(buffer);
     }
 
     @Post(':id/waive')
@@ -547,13 +597,15 @@ export class VouchersController {
         @CurrentUser() user: IJwtStaffPayload,
     ) {
         const changedBy = req.user?.username || req.user?.id || 'system';
+        // TAFSD-630: read before the deposit is gone.
+        const examNote = reversalNote(await this.examDocs.autoIssuedByDeposit(dto.depositId)) ?? '';
         const { voucher, outcome } = await this.vouchersService.clearDepositWithOutcome(id, dto.depositId, changedBy, user);
         // TAFSD-618: say what really happened. Payment History shows this text.
         const message = {
             SPLIT_UNDONE: `Deposit reversed. The split was undone: the original voucher is unpaid again and both split vouchers were deleted.`,
             VOUCHER_DELETED: `Deposit reversed. Voucher #${id} was deleted and its fee heads are back to Not Issued. Issue a new voucher for them.`,
             RECALCULATED: `Deposit reversed. Voucher #${id} was recalculated from the payments that remain.`,
-        }[outcome];
+        }[outcome] + examNote;
         return {
             success: true,
             message,

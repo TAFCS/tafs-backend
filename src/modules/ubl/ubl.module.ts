@@ -1,3 +1,4 @@
+import { ExamDocumentsModule } from '../exam-documents/exam-documents.module';
 import { MiddlewareConsumer, Module, NestModule, RequestMethod } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
 import { VouchersModule } from '../vouchers/vouchers.module';
@@ -8,7 +9,7 @@ import { UblService } from './ubl.service';
 import { UblAccessMiddleware } from './ubl-access.middleware';
 
 @Module({
-  imports: [VouchersModule, AuthModule],
+  imports: [VouchersModule, AuthModule, ExamDocumentsModule],
   controllers: [UblController, UblReconciliationController],
   providers: [UblService, UblReconciliationService],
   exports: [UblService],

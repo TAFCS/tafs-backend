@@ -32,6 +32,7 @@ import {
     ExamReleaseDto,
     ExamRosterQueryDto,
     ExamUnreleaseDto,
+    ExamAutoReleaseDto,
     ExamScheduleListQueryDto,
     ExamScheduleStatusDto,
     ExamScheduleFeeDateDto,
@@ -274,6 +275,19 @@ export class ExamDocumentsController {
             'Access-Control-Expose-Headers': 'Content-Disposition',
         });
         res.send(buffer);
+    }
+
+    // TAFSD-630: automatic release reaches parents too, so only the release grant turns it on.
+    @Patch('schedules/:id/auto-release')
+    @ApiOperation({ summary: 'Switch "Auto-release when dues are cleared" on or off, with the message it sends' })
+    @RequireAction('student.exam_documents#release')
+    async autoRelease(
+        @Param('id', ParseIntPipe) id: number,
+        @Body() dto: ExamAutoReleaseDto,
+        @CurrentUser() user: IJwtStaffPayload,
+    ) {
+        const out = await this.service.setAutoRelease(id, dto, user);
+        return createApiResponse(out, HttpStatus.OK, dto.enabled ? 'Auto-release is on' : 'Auto-release is off');
     }
 
     // TAFSD-544: its own action, because it reaches every parent in the release.
