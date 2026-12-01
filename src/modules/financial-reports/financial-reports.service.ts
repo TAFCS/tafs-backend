@@ -40,12 +40,14 @@ import type {
   DefaulterView,
   ExportDefaultersQueryDto,
   DefaulterGroupBy,
+  ExportCollectionsQueryDto,
   ExportDepositsQueryDto,
   ExportFeeHeadsQueryDto,
   ExportFeeMatrixQueryDto,
   ExportFeePositionQueryDto,
   FinancialReportQueryDto,
   DefaulterColumnKey,
+  ListCollectionsQueryDto,
   ListDefaultersQueryDto,
   ListDepositsQueryDto,
   ListFeeHeadsQueryDto,
@@ -79,6 +81,17 @@ import {
   type RecoverySummary,
   summarizeRecoveries,
 } from './consolidated-recoveries';
+import {
+  COLLECTION_BUCKET_LABELS,
+  addSplit,
+  depositMatchesBuckets,
+  emptySplit,
+  feeMonthsLabel,
+  summarizeDeposit,
+  type CollectionBucket,
+  type CollectionGroupBy,
+  type CollectionSplit,
+} from './collections-summary';
 import {
   buildFeePositionSheets,
   FEE_POSITION_LAYOUT_LINE,
@@ -121,9 +134,18 @@ const SCHOOL_SHEET_TOTAL_KEYS = new Set([
   'amount', 'amount_paid', 'waived', 'waived_amount', 'outstanding', 'billed', 'discount',
   'total_amount', 'to_family_credit', 'paid_from_credit', 'fee_heads', 'late_fee', 'surcharge', 'lps_total',
   'head_count', 'student_count', 'discount_count',
+  // TAFSD-640: Collections Summary.
+  'current_month', 'defaulters_amount', 'advance_amount', 'unallocated', 'payment_count',
 ]);
 /** Of those, the counts (no thousands format). */
-const SCHOOL_SHEET_COUNT_KEYS = new Set(['head_count', 'student_count', 'discount_count']);
+const SCHOOL_SHEET_COUNT_KEYS = new Set(['head_count', 'student_count', 'discount_count', 'payment_count']);
+/** TAFSD-640: the first column of the Collections Summary by group. */
+const COLLECTION_GROUP_HEADERS: Record<CollectionGroupBy, string> = {
+  day: 'Day',
+  campus: 'Campus',
+  class: 'Class',
+  payment_method: 'Payment method',
+};
 /** What a student owes in one calendar month, and which fee heads it is made of. */
 type DefaulterOwedMonth = {
   owed: number;
@@ -293,6 +315,47 @@ const DEPOSIT_SELECT = {
     },
   },
 } satisfies Prisma.depositsSelect;
+
+/** TAFSD-640: a deposit with what each allocation paid for, to classify it. */
+const COLLECTION_DEPOSIT_SELECT = {
+  id: true,
+  deposit_date: true,
+  payment_method: true,
+  bank_name: true,
+  reference_number: true,
+  total_amount: true,
+  excess_amount: true,
+  from_credit: true,
+  deposit_allocations: {
+    select: {
+      type: true,
+      amount: true,
+      student_fees: { select: { target_month: true, academic_year: true, term_start_month: true, fee_date: true } },
+      vouchers: { select: { fee_date: true } },
+    },
+  },
+  students: {
+    select: {
+      cc: true,
+      gr_number: true,
+      full_name: true,
+      class_id: true,
+      campuses: { select: { campus_name: true } },
+      classes: { select: { description: true } },
+      sections: { select: { description: true } },
+    },
+  },
+} satisfies Prisma.depositsSelect;
+
+/** A deposit on the Collections Summary, summarized. */
+type CollectionRow = {
+  deposit: Prisma.depositsGetPayload<{ select: typeof COLLECTION_DEPOSIT_SELECT }>;
+  /** Day received, YYYY-MM-DD in Pakistan time. */
+  day: string;
+  split: CollectionSplit;
+  feeMonths: number[];
+  buckets: CollectionBucket[];
+};
 
 const MATRIX_STUDENT_SELECT = {
   cc: true,
@@ -1193,6 +1256,27 @@ export class FinancialReportsService {
         discounts_applied_total: appliedDiscounts.amount,
         discounts_applied_count: appliedDiscounts.count,
       },
+    };
+  }
+
+  /**
+   * TAFSD-640: Collections Summary — the money received in the period, each
+   * rupee split into current month / defaulters (arrears) / advance by
+   * collections-summary.ts. The same deposits as the Deposits report
+   * (buildDepositsWhere: scope and filters), credit payments included since
+   * they settled fees too, narrowed by student_id and bucket.
+   */
+  async listCollections(query: ListCollectionsQueryDto, user: IJwtStaffPayload) {
+    this.assertDateRange(query);
+    const rows = await this.loadCollections(query, user);
+    const page = query.page ?? 1;
+    const limit = Math.min(query.limit ?? 50, 200);
+    const totals = rows.reduce((t, r) => addSplit(t, r.split), emptySplit());
+    return {
+      items: rows.slice((page - 1) * limit, page * limit).map((r) => this.mapCollection(r)),
+      pagination: createPaginationMeta(page, limit, rows.length),
+      totals: { count: rows.length, ...this.splitOut(totals) },
+      groups: this.groupCollections(rows, query.group_by ?? 'day'),
     };
   }
 
@@ -2113,6 +2197,250 @@ export class FinancialReportsService {
       this.depositsFilterWords(query),
       user,
     );
+  }
+
+  /**
+   * TAFSD-640: Collections Summary as a sheet. `payments` (default) is a row
+   * per payment, one tab per campus; `summary` is a row per group_by group.
+   */
+  async exportCollections(query: ExportCollectionsQueryDto, user: IJwtStaffPayload): Promise<ExportFile> {
+    this.assertDateRange(query);
+    const rows = await this.loadCollections(query, user);
+    const groupBy = query.group_by ?? 'day';
+    const anyUnallocated = rows.some((r) => r.split.unallocated !== 0);
+    const money: ExportColumn[] = [
+      { header: 'Cash received', key: 'total_amount', width: 14 },
+      { header: 'From family credit', key: 'paid_from_credit', width: 14 },
+      { header: 'Current month', key: 'current_month', width: 14 },
+      { header: 'Defaulters (arrears)', key: 'defaulters_amount', width: 16 },
+      { header: 'Advance', key: 'advance_amount', width: 14 },
+      { header: 'Late fee', key: 'late_fee', width: 12 },
+      { header: 'To family credit', key: 'to_family_credit', width: 14 },
+      ...(anyUnallocated ? [{ header: 'Unallocated', key: 'unallocated', width: 12 }] : []),
+    ];
+    const moneyOf = (s: CollectionSplit) => ({
+      total_amount: s.cash,
+      paid_from_credit: s.fromCredit,
+      current_month: s.current,
+      defaulters_amount: s.defaulters,
+      advance_amount: s.advance,
+      late_fee: s.lateFee,
+      to_family_credit: s.toCredit,
+      ...(anyUnallocated ? { unallocated: s.unallocated } : {}),
+    });
+    const filterWords = this.collectionsFilterWords(query);
+    const stamp = `${query.from_date}-to-${query.to_date}`;
+
+    if (query.view === 'summary') {
+      const groups = this.groupCollections(rows, groupBy);
+      const columns: ExportColumn[] = [
+        { header: COLLECTION_GROUP_HEADERS[groupBy], key: 'group_label', width: 24 },
+        { header: 'Payments', key: 'payment_count', width: 10 },
+        ...money,
+      ];
+      const data = groups.map((g) => ({
+        group_label: g.label,
+        payment_count: g.count,
+        ...moneyOf(this.splitIn(g)),
+      }));
+      return this.buildSchoolExportFile(
+        'Collections',
+        'COLLECTIONS SUMMARY',
+        `collections-summary-${groupBy}-${stamp}`,
+        columns,
+        data,
+        query,
+        [...filterWords, `GROUPED BY: ${COLLECTION_GROUP_HEADERS[groupBy].toUpperCase()}`],
+        user,
+      );
+    }
+
+    const columns: ExportColumn[] = [
+      { header: 'Deposit date', key: 'deposit_date', width: 20 },
+      { header: 'CC', key: 'cc', width: 10 },
+      { header: 'GR', key: 'gr_number', width: 12 },
+      { header: 'Name', key: 'student_name', width: 28 },
+      { header: 'Campus', key: 'campus', width: 18 },
+      { header: 'Class', key: 'class_name', width: 16 },
+      { header: 'Section', key: 'section', width: 12 },
+      { header: 'Payment method', key: 'payment_method', width: 16 },
+      { header: 'Fee months paid', key: 'fee_months', width: 26 },
+      ...money,
+    ];
+    const data = rows.map((r) => {
+      const item = this.mapCollection(r);
+      return {
+        deposit_date: item.deposit_date,
+        cc: item.cc,
+        gr_number: item.gr_number ?? '',
+        student_name: item.student_name,
+        campus: item.campus,
+        class_name: item.class_name,
+        section: item.section,
+        payment_method: item.payment_method ?? '',
+        fee_months: item.fee_months,
+        ...moneyOf(r.split),
+      };
+    });
+    return this.buildSchoolExportFile(
+      'Collections',
+      'COLLECTIONS SUMMARY',
+      `collections-summary-${stamp}`,
+      columns,
+      data,
+      query,
+      filterWords,
+      user,
+    );
+  }
+
+  /** Every deposit matching the filters, summarized, oldest first. */
+  private async loadCollections(query: ListCollectionsQueryDto, user: IJwtStaffPayload): Promise<CollectionRow[]> {
+    const where: Prisma.depositsWhereInput = {
+      ...this.buildDepositsWhere(query, user),
+      ...(query.student_id?.length && { student_id: { in: query.student_id } }),
+    };
+    const [deposits, classTerms] = await Promise.all([
+      this.prisma.deposits.findMany({
+        where,
+        select: COLLECTION_DEPOSIT_SELECT,
+        orderBy: [{ deposit_date: 'asc' }, { id: 'asc' }],
+        take: EXPORT_ROW_CAP + 1,
+      }),
+      this.loadClassTerms(),
+    ]);
+    // Every payment is summarized to group and total, so the cap is on the
+    // report itself, not only on its export.
+    if (deposits.length > EXPORT_ROW_CAP) {
+      throw new BadRequestException(
+        `Collections Summary covers up to ${EXPORT_ROW_CAP.toLocaleString()} payments at a time. Narrow the date range or add filters.`,
+      );
+    }
+
+    const rows: CollectionRow[] = [];
+    for (const d of deposits) {
+      const day = this.pktDate(d.deposit_date);
+      const [year, month] = day.split('-').map(Number);
+      const term = { classId: d.students.class_id, classTerms };
+      const summary = summarizeDeposit({
+        id: d.id,
+        receivedMonth: year * 12 + month,
+        totalAmount: this.toMoney(d.total_amount),
+        excessAmount: this.toMoney(d.excess_amount),
+        fromCredit: d.from_credit,
+        allocations: d.deposit_allocations.map((a) => ({
+          type: a.type,
+          amount: this.toMoney(a.amount),
+          feeMonth: a.student_fees
+            ? monthAbsoluteIndex(a.student_fees.target_month, a.student_fees.academic_year, termOfHead(a.student_fees, term))
+            : null,
+          headFeeDate: this.formatDateOnly(a.student_fees?.fee_date ?? null),
+          voucherFeeDate: this.formatDateOnly(a.vouchers?.fee_date ?? null),
+        })),
+      });
+      if (!depositMatchesBuckets(summary, query.bucket)) continue;
+      const { id: _id, feeMonths, buckets, ...split } = summary;
+      rows.push({ deposit: d, day, split, feeMonths, buckets });
+    }
+    return rows;
+  }
+
+  private mapCollection(r: CollectionRow) {
+    const d = r.deposit;
+    return {
+      id: d.id,
+      deposit_date: this.formatDateTime(d.deposit_date),
+      cc: d.students.cc,
+      gr_number: d.students.gr_number,
+      student_name: d.students.full_name,
+      campus: d.students.campuses?.campus_name ?? '',
+      class_name: d.students.classes?.description ?? '',
+      section: d.students.sections?.description ?? '',
+      payment_method: d.payment_method,
+      bank_name: d.bank_name,
+      reference_number: d.reference_number,
+      fee_months: feeMonthsLabel(r.feeMonths),
+      buckets: r.buckets,
+      ...this.splitOut(r.split),
+    };
+  }
+
+  /** One row per day / campus / class / payment method, in that group's order. */
+  private groupCollections(rows: CollectionRow[], groupBy: CollectionGroupBy) {
+    const groups = new Map<string, { key: string; label: string; count: number; split: CollectionSplit }>();
+    for (const r of rows) {
+      const d = r.deposit;
+      let key: string;
+      let label: string;
+      if (groupBy === 'day') {
+        key = r.day;
+        label = r.day.split('-').reverse().join('-');
+      } else if (groupBy === 'campus') {
+        label = d.students.campuses?.campus_name?.trim() || 'Unassigned';
+        key = label;
+      } else if (groupBy === 'class') {
+        label = d.students.classes?.description?.trim() || 'Unassigned';
+        key = label;
+      } else {
+        label = d.payment_method?.trim() || 'Not recorded';
+        key = label;
+      }
+      let g = groups.get(key);
+      if (!g) {
+        g = { key, label, count: 0, split: emptySplit() };
+        groups.set(key, g);
+      }
+      g.count++;
+      addSplit(g.split, r.split);
+    }
+    return [...groups.values()]
+      .sort((a, b) => a.key.localeCompare(b.key, undefined, { numeric: true }))
+      .map((g) => ({ key: g.key, label: g.label, count: g.count, ...this.splitOut(g.split) }));
+  }
+
+  private splitOut(s: CollectionSplit) {
+    return {
+      cash: s.cash,
+      from_credit: s.fromCredit,
+      current: s.current,
+      defaulters: s.defaulters,
+      advance: s.advance,
+      late_fee: s.lateFee,
+      collected: s.collected,
+      to_credit: s.toCredit,
+      unallocated: s.unallocated,
+      discount_applied: s.discountApplied,
+    };
+  }
+
+  private splitIn(o: ReturnType<FinancialReportsService['splitOut']>): CollectionSplit {
+    return {
+      cash: o.cash,
+      fromCredit: o.from_credit,
+      current: o.current,
+      defaulters: o.defaulters,
+      advance: o.advance,
+      lateFee: o.late_fee,
+      collected: o.collected,
+      toCredit: o.to_credit,
+      unallocated: o.unallocated,
+      discountApplied: o.discount_applied,
+    };
+  }
+
+  /** Collections filters beyond the shared student ones, in words. */
+  private collectionsFilterWords(query: ListCollectionsQueryDto): string[] {
+    const lines = this.depositsFilterWords(query);
+    if (query.bucket?.length) {
+      lines.push(`PAYMENTS WITH: ${query.bucket.map((b) => COLLECTION_BUCKET_LABELS[b]).join(', ').toUpperCase()}`);
+    }
+    if (query.student_id?.length) lines.push(`STUDENTS (CC): ${query.student_id.join(', ')}`);
+    return lines;
+  }
+
+  /** A stored instant's day, YYYY-MM-DD in Pakistan time. */
+  private pktDate(date: Date): string {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Karachi' }).format(date);
   }
 
   /**

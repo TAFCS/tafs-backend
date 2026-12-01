@@ -20,6 +20,12 @@ import {
 } from '../../../common/transforms/query-array.transform';
 import { SEVERITY_BAND_IDS, SeverityBand } from '../defaulter-severity';
 import { FEE_POSITION_LAYOUTS, type FeePositionLayout } from '../fee-position';
+import {
+  COLLECTION_BUCKETS,
+  COLLECTION_GROUP_BY,
+  type CollectionBucket,
+  type CollectionGroupBy,
+} from '../collections-summary';
 
 function toOptionalBoolean({ value }: { value: unknown }): boolean | undefined {
   if (value === undefined || value === null || value === '') return undefined;
@@ -604,4 +610,45 @@ export class ExportDepositsQueryDto extends ListDepositsQueryDto {
   @ArrayMinSize(1)
   @IsIn(DEFAULTER_COLUMN_KEYS, { each: true })
   columns?: DefaulterColumnKey[];
+}
+
+/**
+ * TAFSD-640: Collections Summary. The Deposits filters, plus which money to
+ * show and how to group it. Every filter is a list; empty means all.
+ */
+export class ListCollectionsQueryDto extends ListDepositsQueryDto {
+  /** Only payments with money in one of these groups. */
+  @IsOptional()
+  @Transform(toStringArray)
+  @IsArray()
+  @IsIn(COLLECTION_BUCKETS, { each: true })
+  bucket?: CollectionBucket[];
+
+  /** Only these students (cc), picked from the student search. */
+  @IsOptional()
+  @Transform(toNumberArray)
+  @IsArray()
+  @IsInt({ each: true })
+  student_id?: number[];
+
+  /** Rows of the summary table. Default: day. */
+  @IsOptional()
+  @IsIn(COLLECTION_GROUP_BY)
+  group_by?: CollectionGroupBy;
+}
+
+export class ExportCollectionsQueryDto extends ListCollectionsQueryDto {
+  @IsOptional()
+  @IsIn(['xlsx', 'csv', 'pdf'])
+  format?: 'xlsx' | 'csv' | 'pdf';
+
+  /** The PDF's paper; a sheet too wide for A4 prints on A3 regardless. Omitted = A4. */
+  @IsOptional()
+  @IsIn(['A4', 'A3'])
+  paper?: 'A4' | 'A3';
+
+  /** payments (default): a row per payment; summary: a row per group_by group. */
+  @IsOptional()
+  @IsIn(['payments', 'summary'])
+  view?: 'payments' | 'summary';
 }

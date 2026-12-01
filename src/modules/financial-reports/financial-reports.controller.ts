@@ -25,11 +25,13 @@ import { createApiResponse } from '../../utils/serializer.util';
 import { FinancialReportsService } from './financial-reports.service';
 import { DefaulterNotifyService } from './defaulter-notify.service';
 import {
+  ExportCollectionsQueryDto,
   ExportDefaultersQueryDto,
   ExportDepositsQueryDto,
   ExportFeeHeadsQueryDto,
   ExportFeeMatrixQueryDto,
   ExportFeePositionQueryDto,
+  ListCollectionsQueryDto,
   ListDefaultersQueryDto,
   ListDepositsQueryDto,
   ListFeeHeadsQueryDto,
@@ -174,6 +176,30 @@ export class FinancialReportsController {
     @Res() res: Response,
   ) {
     const file = await this.financialReportsService.exportDeposits(query, user);
+    this.sendFile(res, file);
+  }
+
+  // TAFSD-640: money received, split into current month / defaulters / advance.
+  @Get('collections')
+  @CheckPolicies(canReadAnalytics)
+  @RequireAction('finance.financial_reports#collections.view')
+  async listCollections(
+    @Query() query: ListCollectionsQueryDto,
+    @CurrentUser() user: IJwtStaffPayload,
+  ) {
+    const data = await this.financialReportsService.listCollections(query, user);
+    return createApiResponse(data, HttpStatus.OK, 'Collections summary retrieved successfully');
+  }
+
+  @Get('collections/export')
+  @CheckPolicies(canReadAnalytics)
+  @RequireAction('finance.financial_reports#collections.view', 'finance.financial_reports#export')
+  async exportCollections(
+    @Query() query: ExportCollectionsQueryDto,
+    @CurrentUser() user: IJwtStaffPayload,
+    @Res() res: Response,
+  ) {
+    const file = await this.financialReportsService.exportCollections(query, user);
     this.sendFile(res, file);
   }
 

@@ -41,7 +41,7 @@ function routeKeys(handler: string): string[] {
 describe('Financial Reports tab permissions', () => {
   it('gives every tab to anyone granted the tile, so the split took nothing away', () => {
     const r = computeEffectiveAccess({ ...base, role: StaffRole.EMPLOYEE });
-    for (const tab of ['fee_heads.view', 'deposits.view', 'fee_matrix.view', 'defaulters.view']) {
+    for (const tab of ['fee_heads.view', 'deposits.view', 'collections.view', 'fee_matrix.view', 'defaulters.view']) {
       expect(held(r)).toContain(k(tab));
     }
   });
@@ -79,6 +79,8 @@ describe('Financial Reports tab permissions', () => {
     expectRoute('fee-position/export', ['fee_heads.view', 'export']);
     expectRoute('deposits', ['deposits.view']);
     expectRoute('deposits/export', ['deposits.view', 'export']);
+    expectRoute('collections', ['collections.view']);
+    expectRoute('collections/export', ['collections.view', 'export']);
     expectRoute('fee-matrix', ['fee_matrix.view']);
     expectRoute('fee-matrix/export', ['fee_matrix.view', 'export']);
     expectRoute('defaulters', ['defaulters.view']);

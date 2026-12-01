@@ -527,6 +527,8 @@ const FINANCIAL_REPORTS_ACTIONS: TileAction[] = [
 
   { id: 'fee_heads.view', label: 'Fee Heads tab', description: 'Fee heads (accrual) report and its snapshots', default: true, implies: ['view'] },
   { id: 'deposits.view', label: 'Deposits tab', description: 'Deposits (cash) report', default: true, implies: ['view'] },
+  // TAFSD-640: money received in a period, split into current month / defaulters / advance.
+  { id: 'collections.view', label: 'Collections Summary tab', description: 'Money received, split into current month, defaulters (arrears) and advance', default: true, implies: ['view'] },
   { id: 'fee_matrix.view', label: 'Fee Matrix tab', description: 'Student x month fee matrix', default: true, implies: ['view'] },
   { id: 'defaulters.view', label: 'Defaulters tab', description: 'Defaulters list', default: true, implies: ['view'] },
   // UBL Collections: every UBL payment matched against UBL's settlement statements.
@@ -1216,7 +1218,7 @@ export const TILES_MANIFEST: TileManifestEntry[] = [
   { id: 'student.house_balancer', module: 'student', label: 'House Balancer', description: 'Random evenly balanced house redistribution', href: '/house-balancer', capabilities: ['academic.campuses.view'], actions: HOUSE_BALANCER_ACTIONS, legacyFullAccessCapabilities: ['academic.campuses.edit'] },
 
   // ── Finance ──────────────────────────────────────────────────────────────
-  { id: 'finance.financial_reports', module: 'finance', label: 'Financial Reports', description: 'Fee heads (accrual), deposits (cash), a student x month fee matrix, and the defaulters list, with filters and exports', href: '/financial-reports', capabilities: ['system.analytics.view'], actions: FINANCIAL_REPORTS_ACTIONS, legacyFullAccessCapabilities: ['system.analytics.finalize'] },
+  { id: 'finance.financial_reports', module: 'finance', label: 'Financial Reports', description: 'Fee heads (accrual), deposits (cash), a collections summary (current, arrears, advance), a student x month fee matrix, and the defaulters list, with filters and exports', href: '/financial-reports', capabilities: ['system.analytics.view'], actions: FINANCIAL_REPORTS_ACTIONS, legacyFullAccessCapabilities: ['system.analytics.finalize'] },
   { id: 'finance.class_fee_schedule', module: 'finance', label: 'Class Fee Schedule', description: 'Per-class fee configuration', href: '/classwise-fees-schedule', capabilities: ['fee_admin.classwise_schedule.view'], actions: CLASS_FEE_SCHEDULE_ACTIONS, legacyFullAccessCapabilities: ['fee_admin.classwise_schedule.edit'] },
   { id: 'finance.student_overrides', module: 'finance', label: 'Student Overrides', description: 'Individual fee adjustments', href: '/studentwise-fees', capabilities: ['fee_admin.studentwise_schedule.view'], actions: STUDENT_OVERRIDES_ACTIONS, legacyFullAccessCapabilities: ['fee_admin.studentwise_schedule.edit'] },
   { id: 'finance.single_voucher', module: 'finance', label: 'Single Voucher Issuance', description: 'Print individual fee slips', href: '/fee-challan', capabilities: ['finance.vouchers.view'], actions: SINGLE_VOUCHER_ACTIONS, legacyFullAccessCapabilities: ['finance.vouchers.generate_single'] },
