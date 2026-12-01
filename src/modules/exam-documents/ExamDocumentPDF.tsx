@@ -661,9 +661,10 @@ export function noticeLayout(notice: Notice, notes: string[]): { size: number; s
             h += linesFor(noticeItemText(it), w, size) * lh + gap;
             for (const sub of it.sub ?? []) h += linesFor(cambridge ? sub : `– ${sub}`, cambridge ? BACK.subW : BACK.boxBulletW, size) * lh + gap;
         }
+        // TAFSD-638: the schedule's notes (the results / PTM line) are inside the box, after the rules.
         if (notes.length) {
-            h += size * 1.2; // the gap under the box
-            for (const n of notes) h += linesFor(n, BACK.bulletW, size) * size * BULLET_LH + gap;
+            if (cambridge) h += size * 0.8; // the gap above them under the numbered rules
+            for (const n of notes) h += linesFor(n, BACK.boxBulletW, size) * size * BULLET_LH + gap;
         }
         return h + 28; // the box's padding (TAFSD-634: every sheet has the box)
     };
@@ -708,7 +709,7 @@ function BulletList({ items, size }: { items: string[]; size: number }) {
     );
 }
 
-function CambridgeRules({ items, size, sign }: { items: NoticeItem[]; size: number; sign: number }) {
+function CambridgeRules({ items, size, sign, notes }: { items: NoticeItem[]; size: number; sign: number; notes: string[] }) {
     // TAFSD-631: the sign prints once, under the first rule with a list (the school's "You must not:"),
     // or under the last rule when an edited page has no list.
     const signAt = items.findIndex((it) => it.sub?.length) >= 0 ? items.findIndex((it) => it.sub?.length) : items.length - 1;
@@ -737,6 +738,12 @@ function CambridgeRules({ items, size, sign }: { items: NoticeItem[]; size: numb
                     ) : null}
                 </View>
             ))}
+            {/* TAFSD-638: the schedule's notes (the results / PTM line) close the box. */}
+            {notes.length ? (
+                <View style={{ marginTop: size * 0.8 }}>
+                    <BulletList items={notes} size={size} />
+                </View>
+            ) : null}
         </View>
     );
 }
@@ -752,19 +759,14 @@ function NoticePage({ d, notice, of }: { d: ExamDocPage; notice: Notice; of: num
                 <Text style={{ fontFamily: F.b, fontSize: 22, textAlign: 'center', marginTop: 40 }}>{notice.title}</Text>
                 <Text style={{ fontFamily: F.b, fontSize: 12.5, textAlign: 'center', marginTop: 8, marginBottom: 16 }}>{notice.subtitle}</Text>
                 <View style={{ paddingHorizontal: 30 }}>
-                    {/* TAFSD-634: every sheet's rules sit in a box, as on the O / A Level sheet; the schedule's notes (the PTM line…) print under it. */}
+                    {/* TAFSD-634: every sheet's rules sit in a box, as on the O / A Level sheet. TAFSD-638: the schedule's notes (the PTM line…) are its last lines. */}
                     {notice.style === 'cambridge' ? (
-                        <CambridgeRules items={notice.items} size={size} sign={sign} />
+                        <CambridgeRules items={notice.items} size={size} sign={sign} notes={d.notes} />
                     ) : (
                         <View style={RULES_BOX}>
-                            <BulletList items={notice.items.flatMap((it) => [noticeItemText(it), ...(it.sub ?? []).map((t) => `– ${t}`)])} size={size} />
+                            <BulletList items={[...notice.items.flatMap((it) => [noticeItemText(it), ...(it.sub ?? []).map((t) => `– ${t}`)]), ...d.notes]} size={size} />
                         </View>
                     )}
-                    {d.notes.length ? (
-                        <View style={{ marginTop: size * 1.2 }}>
-                            <BulletList items={d.notes} size={size} />
-                        </View>
-                    ) : null}
                 </View>
                 <View style={{ flex: 1 }} />
                 <Text style={s.pageNo}>{pageCountLabel(2, of)}</Text>
