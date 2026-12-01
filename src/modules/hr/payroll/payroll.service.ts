@@ -2922,6 +2922,15 @@ export class PayrollService {
     return scoped.length > 0 ? { campus_id: { in: [...scoped] } } : {};
   }
 
+  /**
+   * TAFSD-641: runs with at least one employee from these segments. A run has
+   * no segment of its own (a campus run spans all of them), so this goes by
+   * the segment each employee on the run is in now.
+   */
+  private runSegmentWhere(segmentIds: number[]): Prisma.payroll_runsWhereInput {
+    return { payroll_run_lines: { some: { employee_profiles: { segment_id: { in: segmentIds } } } } };
+  }
+
   /** TAFSD-641: every filter is multi-select, and an empty one means all. */
   async listRuns(query: ListPayrollRunsQueryDto, user: IJwtStaffPayload) {
     const and: Prisma.payroll_runsWhereInput[] = [this.runCampusWhere(user, query.campus_id)];
@@ -2943,6 +2952,8 @@ export class PayrollService {
         }),
       });
     }
+
+    if (query.segment_id?.length) and.push(this.runSegmentWhere(query.segment_id));
 
     const runs = await this.prisma.payroll_runs.findMany({
       where: { AND: and },
@@ -2991,7 +3002,13 @@ export class PayrollService {
     if (runNumber !== null && Number.isSafeInteger(runNumber)) match.unshift({ id: runNumber });
 
     const runs = await this.prisma.payroll_runs.findMany({
-      where: { AND: [this.runCampusWhere(user, query.campus_id), { OR: match }] },
+      where: {
+        AND: [
+          this.runCampusWhere(user, query.campus_id),
+          ...(query.segment_id?.length ? [this.runSegmentWhere(query.segment_id)] : []),
+          { OR: match },
+        ],
+      },
       select: {
         id: true,
         period_start: true,

@@ -157,3 +157,22 @@ describe('searchSimple', () => {
     expect(args.select.payroll_run_lines).toBeUndefined();
   });
 });
+
+describe('segment filter', () => {
+  it('lists runs with at least one employee from the picked segments', async () => {
+    const svc = buildList();
+    await svc.listRuns({ segment_id: [4, 5] }, user);
+    const [, segment] = svc.prisma.payroll_runs.findMany.mock.calls[0][0].where.AND;
+    expect(segment).toEqual({
+      payroll_run_lines: { some: { employee_profiles: { segment_id: { in: [4, 5] } } } },
+    });
+  });
+
+  it('narrows search the same way, after the campus scope', async () => {
+    const svc = buildList([7]);
+    await svc.searchSimple({ q: 'pre', segment_id: [4] }, user);
+    const and = svc.prisma.payroll_runs.findMany.mock.calls[0][0].where.AND;
+    expect(and[0]).toEqual({ campus_id: { in: [7] } });
+    expect(and[1]).toEqual({ payroll_run_lines: { some: { employee_profiles: { segment_id: { in: [4] } } } } });
+  });
+});

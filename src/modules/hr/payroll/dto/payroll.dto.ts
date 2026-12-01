@@ -126,6 +126,13 @@ export class ListPayrollRunsQueryDto {
   @IsArray()
   @Matches(/^\d{4}-(0[1-9]|1[0-2])$/, { each: true })
   cycle?: string[];
+
+  /** Runs with at least one employee from these segments on them. */
+  @IsOptional()
+  @Transform(toNumberArray)
+  @IsArray()
+  @IsInt({ each: true })
+  segment_id?: number[];
 }
 
 /** TAFSD-641: GET hr/payroll/runs/search-simple. */
@@ -140,6 +147,12 @@ export class SearchPayrollRunsQueryDto {
   @IsArray()
   @IsInt({ each: true })
   campus_id?: number[];
+
+  @IsOptional()
+  @Transform(toNumberArray)
+  @IsArray()
+  @IsInt({ each: true })
+  segment_id?: number[];
 }
 
 export class AttendanceMatrixQueryDto {
