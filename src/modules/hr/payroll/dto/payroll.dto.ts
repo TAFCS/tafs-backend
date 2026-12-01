@@ -1,6 +1,6 @@
-import { ArrayMaxSize, ArrayNotEmpty, IsArray, IsDateString, IsInt, IsOptional, IsPositive, IsString, Max, Min } from 'class-validator';
+import { ArrayMaxSize, ArrayNotEmpty, IsArray, IsDateString, IsIn, IsInt, IsOptional, IsPositive, IsString, Matches, Max, MaxLength, Min } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
-import { toNumberArray } from '../../../../common/transforms/query-array.transform';
+import { toNumberArray, toStringArray } from '../../../../common/transforms/query-array.transform';
 
 /**
  * The payroll period is always the fixed school cycle — 26th of the
@@ -55,6 +55,18 @@ export class GeneratePayrollRunDto {
   @IsInt({ each: true })
   @Type(() => Number)
   only_employee_ids?: number[];
+
+  /**
+   * TAFSD-641: generate the employees in only_employee_ids as a separate run
+   * with this name (e.g. "Pre Primary") instead of adding them to the campus
+   * run. Generating the same name again recomputes that run. Without it,
+   * generating works exactly as before.
+   */
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim().replace(/\s+/g, ' ') : value))
+  @IsString()
+  @MaxLength(80)
+  group_name?: string;
 }
 
 /**
@@ -84,11 +96,50 @@ export class GenerateCustomPayrollRunDto {
   notes?: string;
 }
 
+/** TAFSD-641: the run types the Payroll page filters by. */
+export const PAYROLL_RUN_TYPES = ['CAMPUS', 'SEPARATE', 'CUSTOM', 'TEST'] as const;
+export type PayrollRunType = (typeof PAYROLL_RUN_TYPES)[number];
+
+/** Every filter is multi-select; an empty one means all (TAFSD-641). */
 export class ListPayrollRunsQueryDto {
   @IsOptional()
-  @Type(() => Number)
-  @IsInt()
-  campus_id?: number;
+  @Transform(toNumberArray)
+  @IsArray()
+  @IsInt({ each: true })
+  campus_id?: number[];
+
+  @IsOptional()
+  @Transform(toStringArray)
+  @IsArray()
+  @IsIn(['DRAFT', 'FINALIZED'], { each: true })
+  status?: string[];
+
+  @IsOptional()
+  @Transform(toStringArray)
+  @IsArray()
+  @IsIn(PAYROLL_RUN_TYPES, { each: true })
+  type?: PayrollRunType[];
+
+  /** Payroll months as YYYY-MM, matched on the month a run ends in. */
+  @IsOptional()
+  @Transform(toStringArray)
+  @IsArray()
+  @Matches(/^\d{4}-(0[1-9]|1[0-2])$/, { each: true })
+  cycle?: string[];
+}
+
+/** TAFSD-641: GET hr/payroll/runs/search-simple. */
+export class SearchPayrollRunsQueryDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  q?: string;
+
+  @IsOptional()
+  @Transform(toNumberArray)
+  @IsArray()
+  @IsInt({ each: true })
+  campus_id?: number[];
 }
 
 export class AttendanceMatrixQueryDto {

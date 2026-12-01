@@ -11,7 +11,7 @@ import { Action } from '../../auth/casl/actions';
 import type { IJwtStaffPayload } from '../../auth/interfaces/jwt-payload.interface';
 import { createApiResponse } from '../../../utils/serializer.util';
 import { PayrollService } from './payroll.service';
-import { GenerateCustomPayrollRunDto, GeneratePayrollRunDto, ListPayrollRunsQueryDto } from './dto/payroll.dto';
+import { GenerateCustomPayrollRunDto, GeneratePayrollRunDto, ListPayrollRunsQueryDto, SearchPayrollRunsQueryDto } from './dto/payroll.dto';
 import { BulkStatutoryWaiversDto, DecidePayrollFlagDto, SetDeductionWaiversDto, DisbursePayrollLineDto, ExcludePayrollLineDto, SetFullPayDto, SetStatutoryWaiversDto, SettlePayrollLineDto } from './dto/payroll-self.dto';
 
 @ApiTags('HR Payroll')
@@ -44,6 +44,16 @@ export class PayrollController {
   async generateCustom(@Body() dto: GenerateCustomPayrollRunDto, @CurrentUser() user: IJwtStaffPayload) {
     const data = await this.payrollService.generateCustomRun(dto, user);
     return createApiResponse(data, HttpStatus.CREATED, 'Custom payroll run generated successfully');
+  }
+
+  // TAFSD-641: find a run by number, name, campus or an employee on it.
+  // Declared before ':id' so the path isn't read as a run id.
+  @Get('search-simple')
+  @CheckPolicies((ability) => ability.can(Action.Read, 'Payroll'))
+  @RequireAction('hr.payroll#view')
+  async searchSimple(@Query() query: SearchPayrollRunsQueryDto, @CurrentUser() user: IJwtStaffPayload) {
+    const data = await this.payrollService.searchSimple(query, user);
+    return createApiResponse(data, HttpStatus.OK, 'Payroll runs found');
   }
 
   @Get(':id')

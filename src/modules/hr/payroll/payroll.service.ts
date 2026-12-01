@@ -9,7 +9,14 @@ import { AuditLogsService } from '../../audit-logs/audit-logs.service';
 import { CalendarDayResolverService } from '../calendar/calendar-day-resolver.service';
 import { EmployeeExpectedTimesService } from '../../timetables/employee-expected-times.service';
 import { StorageService } from '../../../common/storage/storage.service';
-import { AttendanceMatrixQueryDto, GenerateCustomPayrollRunDto, GeneratePayrollRunDto, ListPayrollRunsQueryDto } from './dto/payroll.dto';
+import {
+  AttendanceMatrixQueryDto,
+  GenerateCustomPayrollRunDto,
+  GeneratePayrollRunDto,
+  ListPayrollRunsQueryDto,
+  PayrollRunType,
+  SearchPayrollRunsQueryDto,
+} from './dto/payroll.dto';
 import { DisbursePayrollLineDto, ExcludePayrollLineDto, SettlePayrollLineDto } from './dto/payroll-self.dto';
 import { computePayrollWindow, monthShareOfDay, partialMonthDivisor } from './payroll-period.util';
 import { EmployeeLineColumn, addEmployeeLinesSheet, addMatrixSheet, tagLabels, tenureLabel } from './payroll-excel.util';
@@ -125,6 +132,12 @@ const EDGE_LOOKUP_DAYS = 21;
 
 function addUtcDays(d: Date, days: number): Date {
   return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + days));
+}
+
+/** How a skip or overlap reason names a run: custom run, or payroll run (with its name, TAFSD-641). */
+function runKindLabel(run: { kind: PayrollRunKind; group_name: string }): string {
+  if (run.kind === PayrollRunKind.CUSTOM) return 'custom run';
+  return run.group_name ? `payroll run "${run.group_name}"` : 'payroll run';
 }
 
 export interface DayPunch {
@@ -465,7 +478,9 @@ export class PayrollService {
       select: {
         employee_id: true,
         employee_profiles: { select: { full_name: true, employee_code: true } },
-        payroll_runs: { select: { id: true, period_start: true, period_end: true, kind: true, campuses: { select: { campus_name: true } } } },
+        payroll_runs: {
+          select: { id: true, period_start: true, period_end: true, kind: true, group_name: true, campuses: { select: { campus_name: true } } },
+        },
       },
     });
   }
@@ -475,8 +490,7 @@ export class PayrollService {
       const who = c.employee_profiles.full_name ?? `Employee #${c.employee_id}`;
       const code = c.employee_profiles.employee_code ? ` (${c.employee_profiles.employee_code})` : '';
       const r = c.payroll_runs;
-      const kind = r.kind === PayrollRunKind.CUSTOM ? 'custom run' : 'payroll run';
-      return `${who}${code}: ${kind} #${r.id}, ${r.period_start.toISOString().slice(0, 10)} to ${r.period_end.toISOString().slice(0, 10)}, ${r.campuses.campus_name}`;
+      return `${who}${code}: ${runKindLabel(r)} #${r.id}, ${r.period_start.toISOString().slice(0, 10)} to ${r.period_end.toISOString().slice(0, 10)}, ${r.campuses.campus_name}`;
     });
     const more = conflicts.length > 10 ? `; and ${conflicts.length - 10} more` : '';
     return (
@@ -2149,6 +2163,15 @@ export class PayrollService {
     // just those employees instead of every paid employee on the campus.
     const isTest = !!dto.employee_ids?.length;
     const onlyIds = !isTest && dto.only_employee_ids?.length ? [...new Set(dto.only_employee_ids)] : null;
+    // TAFSD-641: a named, separate run for the picked employees. '' is the
+    // campus run, which is what every generate without a name still targets.
+    const groupName = dto.group_name?.trim() ?? '';
+    if (groupName && isTest) {
+      throw new BadRequestException('A test run cannot also be a separate named run.');
+    }
+    if (groupName && !onlyIds) {
+      throw new BadRequestException('Pick the employees for a separate run; it only ever covers the employees picked for it.');
+    }
 
     const roster = isTest
       ? await this.prisma.employee_profiles.findMany({
@@ -2191,12 +2214,13 @@ export class PayrollService {
 
     const existing = await this.prisma.payroll_runs.findUnique({
       where: {
-        campus_id_period_start_period_end_is_test_kind: {
+        run_slot: {
           campus_id: dto.campus_id,
           period_start: periodStart,
           period_end: periodEnd,
           is_test: isTest,
           kind: PayrollRunKind.REGULAR,
+          group_name: groupName,
         },
       },
     });
@@ -2223,7 +2247,7 @@ export class PayrollService {
             employee_id: c.employee_id,
             full_name: c.employee_profiles.full_name,
             employee_code: c.employee_profiles.employee_code,
-            reason: `Already on ${r.kind === PayrollRunKind.CUSTOM ? 'custom run' : 'payroll run'} #${r.id} (${r.period_start.toISOString().slice(0, 10)} to ${r.period_end.toISOString().slice(0, 10)}, ${r.campuses.campus_name}) for overlapping dates`,
+            reason: `Already on ${runKindLabel(r)} #${r.id} (${r.period_start.toISOString().slice(0, 10)} to ${r.period_end.toISOString().slice(0, 10)}, ${r.campuses.campus_name}) for overlapping dates`,
           });
         }
       }
@@ -2295,6 +2319,7 @@ export class PayrollService {
             generated_by: user.sub,
             is_test: isTest,
             kind: PayrollRunKind.REGULAR,
+            group_name: groupName,
           },
         });
 
@@ -2343,7 +2368,7 @@ export class PayrollService {
       field: 'status',
       new_value: isTest ? 'DRAFT_TEST' : 'DRAFT',
       changed_by: auditActorLabel(user),
-      note: `${existing ? 'Regenerated' : 'Generated'} payroll run for campus ${dto.campus_id}, ${dto.year}-${String(dto.month).padStart(2, '0')} (${touchedCount} of ${employees.length} employee(s) touched${isTest ? ', test' : ''}${onlyIds ? `, selected employees only, ${skipped.length} skipped` : ''}).`,
+      note: `${existing ? 'Regenerated' : 'Generated'} payroll run${groupName ? ` "${groupName}"` : ''} for campus ${dto.campus_id}, ${dto.year}-${String(dto.month).padStart(2, '0')} (${touchedCount} of ${employees.length} employee(s) touched${isTest ? ', test' : ''}${onlyIds ? `, selected employees only, ${skipped.length} skipped` : ''}).`,
     });
 
     const result = await this.getRun(run.id, user);
@@ -2884,23 +2909,49 @@ export class PayrollService {
     return Buffer.from(await workbook.xlsx.writeBuffer());
   }
 
+  /**
+   * Campus part of a run query: the requested campuses (each asserted), else
+   * the caller's campus scope, else every campus.
+   */
+  private runCampusWhere(user: IJwtStaffPayload, requested?: number[]): Prisma.payroll_runsWhereInput {
+    if (requested?.length) {
+      for (const id of requested) this.assertCampusAccess(user, id);
+      return { campus_id: { in: requested } };
+    }
+    const scoped = this.scope.scopeOf(user).campuses;
+    return scoped.length > 0 ? { campus_id: { in: [...scoped] } } : {};
+  }
+
+  /** TAFSD-641: every filter is multi-select, and an empty one means all. */
   async listRuns(query: ListPayrollRunsQueryDto, user: IJwtStaffPayload) {
-    const campusId = query.campus_id;
-    if (campusId) this.assertCampusAccess(user, campusId);
-    const universalCampuses = this.scope.scopeOf(user).campuses;
-    const campusFilter = campusId
-      ? { campus_id: campusId }
-      : universalCampuses.length > 0
-        ? { campus_id: { in: universalCampuses } }
-        : undefined;
+    const and: Prisma.payroll_runsWhereInput[] = [this.runCampusWhere(user, query.campus_id)];
+    if (query.status?.length) and.push({ status: { in: query.status as PayrollRunStatus[] } });
+    if (query.type?.length) {
+      const byType: Record<PayrollRunType, Prisma.payroll_runsWhereInput> = {
+        CAMPUS: { is_test: false, kind: PayrollRunKind.REGULAR, group_name: '' },
+        SEPARATE: { is_test: false, kind: PayrollRunKind.REGULAR, NOT: { group_name: '' } },
+        CUSTOM: { is_test: false, kind: PayrollRunKind.CUSTOM },
+        TEST: { is_test: true },
+      };
+      and.push({ OR: query.type.map((t) => byType[t]) });
+    }
+    if (query.cycle?.length) {
+      and.push({
+        OR: query.cycle.map((c) => {
+          const [y, m] = c.split('-').map(Number);
+          return { period_end: { gte: new Date(Date.UTC(y, m - 1, 1)), lt: new Date(Date.UTC(y, m, 1)) } };
+        }),
+      });
+    }
 
     const runs = await this.prisma.payroll_runs.findMany({
-      where: campusFilter,
+      where: { AND: and },
       include: {
         campuses: { select: { id: true, campus_name: true } },
         _count: { select: { payroll_run_lines: true } },
       },
-      orderBy: { period_start: 'desc' },
+      // Newest cycle first; a campus's run and its separate runs sit together.
+      orderBy: [{ period_start: 'desc' }, { campus_id: 'asc' }, { group_name: 'asc' }, { id: 'desc' }],
     });
     if (runs.length === 0) return [];
 
@@ -2915,6 +2966,46 @@ export class PayrollService {
       ...run,
       totals: sumByRunId.get(run.id) ?? { net_pay: null, total_deductions: null, unresolved_days: null },
     }));
+  }
+
+  /**
+   * TAFSD-641: GET hr/payroll/runs/search-simple. Finds runs by number, name,
+   * campus, or an employee's name or code on the run. An empty q returns [].
+   * Returns only what identifies a run; the list endpoint returns full rows.
+   * Scoped like listRuns, so it can never find a run the list would hide.
+   */
+  async searchSimple(query: SearchPayrollRunsQueryDto, user: IJwtStaffPayload) {
+    const q = query.q?.trim() ?? '';
+    if (!q) return [];
+    const runNumber = /^#?\d+$/.test(q) ? Number(q.replace('#', '')) : null;
+    const contains = { contains: q, mode: Prisma.QueryMode.insensitive };
+    const match: Prisma.payroll_runsWhereInput[] = [
+      { group_name: contains },
+      { campuses: { campus_name: contains } },
+      {
+        payroll_run_lines: {
+          some: { employee_profiles: { OR: [{ full_name: contains }, { employee_code: contains }] } },
+        },
+      },
+    ];
+    if (runNumber !== null && Number.isSafeInteger(runNumber)) match.unshift({ id: runNumber });
+
+    const runs = await this.prisma.payroll_runs.findMany({
+      where: { AND: [this.runCampusWhere(user, query.campus_id), { OR: match }] },
+      select: {
+        id: true,
+        period_start: true,
+        period_end: true,
+        status: true,
+        kind: true,
+        is_test: true,
+        group_name: true,
+        campuses: { select: { id: true, campus_name: true } },
+      },
+      orderBy: [{ period_start: 'desc' }, { id: 'desc' }],
+      take: 20,
+    });
+    return runs;
   }
 
   async getRun(id: number, user: IJwtStaffPayload) {

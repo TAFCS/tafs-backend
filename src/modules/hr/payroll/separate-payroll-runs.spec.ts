@@ -1,0 +1,159 @@
+import { BadRequestException } from '@nestjs/common';
+import { PayrollService } from './payroll.service';
+
+// TAFSD-641: picked employees can be generated as a separate, named run
+// (e.g. "Pre Primary") with its own card, instead of being added to the
+// campus run. Generating without a name works exactly as before.
+
+const user = { sub: 'u1', role: 'SUPER_ADMIN' } as any;
+const emp = (id: number) => ({ id, campus_id: 10 });
+
+function build(opts: { roster: any[]; existing?: any; overlapping?: any[] }) {
+  const svc = Object.create(PayrollService.prototype) as any;
+  svc.prisma = {
+    employee_profiles: { findMany: jest.fn(async () => opts.roster) },
+    payroll_run_exclusions: { findMany: jest.fn(async () => []) },
+    payroll_runs: {
+      findUnique: jest.fn(async () => opts.existing ?? null),
+      create: jest.fn(async ({ data }: any) => ({ id: 200, ...data })),
+      update: jest.fn(async ({ where }: any) => ({ id: where.id, ...opts.existing })),
+    },
+    payroll_run_lines: { createMany: jest.fn(async () => ({})), findMany: jest.fn(async () => []) },
+  };
+  svc.auditLogs = { log: jest.fn() };
+  svc.assertCampusAccess = jest.fn();
+  svc.findOverlappingLines = jest.fn(async () => opts.overlapping ?? []);
+  svc.computeEmployeeLinesForRange = jest.fn(async (emps: any[]) => emps.map((e) => ({ employee_id: e.id })));
+  svc.detectFlagsForLine = jest.fn(() => []);
+  svc.syncPayrollFlagsForEmployee = jest.fn();
+  svc.upsertOpenLines = jest.fn(async (_r: number, _c: number, group: any[]) => ({ touched: group.length, finalized: 0, excluded: 0 }));
+  svc.getRun = jest.fn(async (id: number) => ({ id }));
+  return svc;
+}
+
+const slotOf = (svc: any) => svc.prisma.payroll_runs.findUnique.mock.calls[0][0].where.run_slot;
+
+describe('generateRun with group_name (separate run)', () => {
+  it('looks up and creates the run under its own name, not the campus run', async () => {
+    const svc = build({ roster: [emp(1), emp(2)] });
+    await svc.generateRun({ campus_id: 10, year: 2026, month: 11, only_employee_ids: [2], group_name: 'Junior Cambridge' }, user);
+    expect(slotOf(svc)).toEqual(expect.objectContaining({ campus_id: 10, is_test: false, kind: 'REGULAR', group_name: 'Junior Cambridge' }));
+    expect(svc.prisma.payroll_runs.create.mock.calls[0][0].data).toEqual(
+      expect.objectContaining({ group_name: 'Junior Cambridge', is_test: false }),
+    );
+    expect(svc.computeEmployeeLinesForRange.mock.calls[0][0].map((e: any) => e.id)).toEqual([2]);
+  });
+
+  it('generating the same name again recomputes that run in place', async () => {
+    const svc = build({ roster: [emp(1), emp(2)], existing: { id: 55, is_test: false, status: 'DRAFT', group_name: 'Pre Primary' } });
+    await svc.generateRun({ campus_id: 10, year: 2026, month: 11, only_employee_ids: [1], group_name: 'Pre Primary' }, user);
+    expect(svc.prisma.payroll_runs.create).not.toHaveBeenCalled();
+    expect(svc.upsertOpenLines.mock.calls[0][0]).toBe(55);
+    // Only this run's own line is ignored by the overlap check, so anyone on
+    // the campus run or another separate run is never paid twice.
+    expect(svc.findOverlappingLines.mock.calls[0][3]).toEqual([55]);
+  });
+
+  it('skips a pick already on another run for the cycle, naming that run', async () => {
+    const svc = build({
+      roster: [emp(1), emp(2)],
+      overlapping: [
+        {
+          employee_id: 1,
+          employee_profiles: { full_name: 'Already Paid', employee_code: 'GEJ-9' },
+          payroll_runs: {
+            id: 40,
+            kind: 'REGULAR',
+            group_name: 'Pre Primary',
+            period_start: new Date('2026-10-26'),
+            period_end: new Date('2026-11-25'),
+            campuses: { campus_name: 'Johar' },
+          },
+        },
+      ],
+    });
+    const res = await svc.generateRun(
+      { campus_id: 10, year: 2026, month: 11, only_employee_ids: [1, 2], group_name: 'Junior Cambridge' },
+      user,
+    );
+    expect(svc.computeEmployeeLinesForRange.mock.calls[0][0].map((e: any) => e.id)).toEqual([2]);
+    expect(res.skipped_employees).toEqual([
+      expect.objectContaining({ employee_id: 1, reason: expect.stringContaining('payroll run "Pre Primary" #40') }),
+    ]);
+  });
+
+  it('without a name, picks still go to the campus run as before', async () => {
+    const svc = build({ roster: [emp(1)] });
+    await svc.generateRun({ campus_id: 10, year: 2026, month: 11, only_employee_ids: [1] }, user);
+    expect(slotOf(svc).group_name).toBe('');
+    expect(svc.prisma.payroll_runs.create.mock.calls[0][0].data.group_name).toBe('');
+  });
+
+  it('a whole-campus generate keeps targeting the campus run', async () => {
+    const svc = build({ roster: [emp(1), emp(2)] });
+    await svc.generateRun({ campus_id: 10, year: 2026, month: 11 }, user);
+    expect(slotOf(svc).group_name).toBe('');
+  });
+
+  it('refuses a name without picked employees, and on a test run', async () => {
+    const svc = build({ roster: [emp(1)] });
+    await expect(svc.generateRun({ campus_id: 10, year: 2026, month: 11, group_name: 'Pre Primary' }, user)).rejects.toThrow(
+      BadRequestException,
+    );
+    await expect(
+      svc.generateRun({ campus_id: 10, year: 2026, month: 11, employee_ids: [1], group_name: 'Pre Primary' }, user),
+    ).rejects.toThrow(/test run/);
+    expect(svc.prisma.payroll_runs.create).not.toHaveBeenCalled();
+  });
+});
+
+function buildList(scopedCampuses: number[] = []) {
+  const svc = Object.create(PayrollService.prototype) as any;
+  svc.prisma = {
+    payroll_runs: { findMany: jest.fn(async () => []) },
+    payroll_run_lines: { groupBy: jest.fn(async () => []) },
+  };
+  svc.scope = { scopeOf: () => ({ campuses: scopedCampuses }), assertCampus: jest.fn() };
+  svc.assertCampusAccess = jest.fn();
+  return svc;
+}
+
+describe('listRuns filters (multi-select, empty = all)', () => {
+  it('with no filters, only the caller scope narrows the list', async () => {
+    const svc = buildList([3, 4]);
+    await svc.listRuns({}, user);
+    expect(svc.prisma.payroll_runs.findMany.mock.calls[0][0].where).toEqual({ AND: [{ campus_id: { in: [3, 4] } }] });
+  });
+
+  it('asserts each picked campus and ORs types and cycles', async () => {
+    const svc = buildList();
+    await svc.listRuns({ campus_id: [1, 2], status: ['DRAFT'], type: ['SEPARATE', 'CAMPUS'], cycle: ['2026-11', '2026-10'] }, user);
+    expect(svc.assertCampusAccess.mock.calls.map((c: any[]) => c[1])).toEqual([1, 2]);
+    const [campus, status, types, cycles] = svc.prisma.payroll_runs.findMany.mock.calls[0][0].where.AND;
+    expect(campus).toEqual({ campus_id: { in: [1, 2] } });
+    expect(status).toEqual({ status: { in: ['DRAFT'] } });
+    expect(types.OR).toEqual([
+      { is_test: false, kind: 'REGULAR', NOT: { group_name: '' } },
+      { is_test: false, kind: 'REGULAR', group_name: '' },
+    ]);
+    expect(cycles.OR[0]).toEqual({ period_end: { gte: new Date('2026-11-01T00:00:00Z'), lt: new Date('2026-12-01T00:00:00Z') } });
+  });
+});
+
+describe('searchSimple', () => {
+  it('returns [] for an empty query without touching the database', async () => {
+    const svc = buildList();
+    expect(await svc.searchSimple({ q: '  ' }, user)).toEqual([]);
+    expect(svc.prisma.payroll_runs.findMany).not.toHaveBeenCalled();
+  });
+
+  it('is scoped to the caller campuses and matches a run number', async () => {
+    const svc = buildList([7]);
+    await svc.searchSimple({ q: '#12' }, user);
+    const args = svc.prisma.payroll_runs.findMany.mock.calls[0][0];
+    expect(args.where.AND[0]).toEqual({ campus_id: { in: [7] } });
+    expect(args.where.AND[1].OR[0]).toEqual({ id: 12 });
+    expect(args.take).toBe(20);
+    expect(args.select.payroll_run_lines).toBeUndefined();
+  });
+});

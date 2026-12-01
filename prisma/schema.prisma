@@ -2034,12 +2034,16 @@ model payroll_runs {
   /// longer shows a run to employees; null = staff can't see it yet.
   released_to_staff_at   DateTime?                @db.Timestamp(6)
   released_by            String?                  @db.VarChar(255)
+  /// TAFSD-641: '' is the campus run. A name (e.g. "Pre Primary") is a
+  /// separate run for employees picked and generated on their own, with its
+  /// own card, status, release and export. One name per campus and cycle.
+  group_name             String                   @default("") @db.VarChar(80)
   payroll_flags          payroll_flags[]
   payroll_run_exclusions payroll_run_exclusions[]
   payroll_run_lines      payroll_run_lines[]
   campuses               campuses                 @relation(fields: [campus_id], references: [id], onDelete: Cascade)
 
-  @@unique([campus_id, period_start, period_end, is_test, kind])
+  @@unique([campus_id, period_start, period_end, is_test, kind, group_name], name: "run_slot", map: "payroll_runs_run_slot_key")
 }
 
 /// *
