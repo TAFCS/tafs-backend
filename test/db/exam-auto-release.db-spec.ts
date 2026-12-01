@@ -161,6 +161,8 @@ describe('a counter deposit once the gate is open', () => {
 
     it('issues and releases when it clears the student', async () => {
         const res = await deposit(MTF);
+        // No tick, no hold recorded (TAFSD-633).
+        expect(await prisma.exam_auto_holds.count()).toBe(0);
         expect(res.status).toBe(200);
         expect(res.body.exam_documents).toEqual([
             expect.objectContaining({ schedule_id: scheduleId, outcome: 'RELEASED', serial: '0002' }),
@@ -262,6 +264,24 @@ describe('a counter deposit once the gate is open', () => {
         expect((await docOf(STUDENT.A1))!.released_at).toBeTruthy();
         // Again: nothing new.
         expect(await app.get(ExamDocumentsService).autoReleaseSweep()).toBe(0);
+    });
+
+    it("keeps Don't release yet when the counter's attempt was missed (TAFSD-633)", async () => {
+        // Paid at the counter with the tick, but the issue never ran (as if the server restarted).
+        await prisma.student_fees.updateMany({ where: { student_id: STUDENT.A1 }, data: { amount_paid: new Prisma.Decimal(MTF), status: 'PAID' } });
+        const dep = await prisma.deposits.create({ data: { student_id: STUDENT.A1, total_amount: new Prisma.Decimal(MTF), deposit_date: new Date(), payment_method: 'cash' } });
+        await prisma.exam_auto_holds.create({ data: { deposit_id: dep.id } });
+
+        expect(await app.get(ExamDocumentsService).autoReleaseSweep()).toBe(1);
+        const doc = (await docOf(STUDENT.A1))!;
+        expect(doc.auto_deposit_id).toBe(dep.id);
+        expect(doc.released_at).toBeNull();
+        expect(await prisma.exam_document_notifications.count({ where: { student_cc: STUDENT.A1 } })).toBe(0);
+    });
+
+    it("records the hold when the counter ticks Don't release yet", async () => {
+        const res = await deposit(MTF, { hold_exam_documents: true });
+        expect(await prisma.exam_auto_holds.count({ where: { deposit_id: res.body.deposit_id } })).toBe(1);
     });
 
     it('previews what the payment will do', async () => {

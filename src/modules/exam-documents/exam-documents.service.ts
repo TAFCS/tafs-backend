@@ -1855,7 +1855,12 @@ export class ExamDocumentsService {
             });
             // Cash, bank and family credit all count: whatever clears the dues issues the document.
             if (!dep) return [];
-            return await this.autoReleaseStudent(dep.student_id, dep.id, opts.hold === true);
+            const hold = opts.hold === true;
+            // TAFSD-633: write the hold down first, so the sweep keeps it even if this attempt fails.
+            if (hold) {
+                await this.prisma.exam_auto_holds.upsert({ where: { deposit_id: dep.id }, create: { deposit_id: dep.id }, update: {} });
+            }
+            return await this.autoReleaseStudent(dep.student_id, dep.id, hold);
         } catch (e) {
             this.logger.error(`Auto-release after deposit #${depositId} failed: ${(e as Error).stack ?? e}`);
             return [];
@@ -2130,10 +2135,19 @@ export class ExamDocumentsService {
             orderBy: { id: 'asc' },
         });
         const latest = new Map(deposits.map((d) => [d.student_id, d.id]));
+        // TAFSD-633: a deposit taken with "Don't release yet" is issued, never released.
+        const held = new Set(
+            (
+                await this.prisma.exam_auto_holds.findMany({
+                    where: { deposit_id: { in: [...latest.values()] } },
+                    select: { deposit_id: true },
+                })
+            ).map((h) => h.deposit_id),
+        );
         let issued = 0;
         for (const [cc, depositId] of latest) {
             try {
-                const out = await this.autoReleaseStudent(cc, depositId, false);
+                const out = await this.autoReleaseStudent(cc, depositId, held.has(depositId));
                 issued += out.filter((r) => r.serial).length;
             } catch (e) {
                 this.logger.error(`Auto-release sweep failed for C.C. ${cc}: ${(e as Error).message}`);

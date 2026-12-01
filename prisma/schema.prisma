@@ -273,6 +273,7 @@ model deposits {
   from_credit         Boolean               @default(false)
   deposit_allocations deposit_allocations[]
   students            students              @relation(fields: [student_id], references: [cc], onDelete: NoAction, onUpdate: NoAction)
+  exam_auto_holds     exam_auto_holds?
 
   @@index([deposit_date], map: "idx_deposits_deposit_date")
   @@index([student_id], map: "idx_deposits_student_id")
@@ -3670,6 +3671,15 @@ model exam_documents {
   @@unique([schedule_id, student_id])
   @@unique([schedule_id, serial_no])
   @@index([student_id])
+}
+
+/// TAFSD-633: a counter deposit taken with "Don't release yet". Written before the
+/// automatic issue is tried, so the 15-minute sweep issues the document for this
+/// deposit without releasing it, even when the counter's own attempt failed.
+model exam_auto_holds {
+  deposit_id Int      @id
+  created_at DateTime @default(now()) @db.Timestamp(6)
+  deposits   deposits @relation(fields: [deposit_id], references: [id], onDelete: Cascade)
 }
 
 /// TAFSD-543: one press of Issue on a schedule (a class, a selection, or every
