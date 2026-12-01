@@ -1,6 +1,8 @@
 /**
  * TAFSD-547: hold back students with arrears in a bulk voucher job, and issue
- * them later from a follow-up job. Unit level, mocked Prisma: the job loop and
+ * them later from a follow-up job. TAFSD-639: only arrears dated two or more
+ * months before the voucher month hold a student back (September voucher:
+ * August rides on it, July and earlier hold it), and the hold is recorded. Unit level, mocked Prisma: the job loop and
  * the follow-up's checks. The DB suite (test/db/bulk-voucher-hold-back-arrears)
  * runs the same flows end to end through the real create().
  */
@@ -12,6 +14,7 @@ import {
     heldBackReportRow,
 } from './bulk-voucher-jobs.service';
 import type { StartBulkJobDto } from './dto/start-bulk-job.dto';
+import { oldArrears } from '../vouchers/old-arrears';
 
 const SEP = '2026-09-01';
 
@@ -21,14 +24,22 @@ beforeAll(() => {
     }
 });
 
+/** computeArrears() output: each row owes its share of `total`, its month read from fee_date. */
 function arrears(total: number, rows: Array<{ fee_date: string; isSurcharge?: boolean }> = [], groups = 0) {
+    const fees = rows.filter((r) => !r.isSurcharge).length || 1;
     return {
         total_arrears: total,
         total_surcharge: groups * 1000,
         arrear_fee_ids: [],
         surcharge_fee_ids: [],
         surcharge_groups: Array.from({ length: groups }, () => ({})),
-        rows: rows.map((r) => ({ isSurcharge: false, ...r })),
+        rows: rows.map((r) => ({
+            isSurcharge: false,
+            outstanding: r.isSurcharge ? '1000.00' : (total / fees).toFixed(2),
+            academic_year: '2026-2027',
+            target_month: Number(r.fee_date.slice(5, 7)),
+            ...r,
+        })),
     };
 }
 
@@ -91,6 +102,7 @@ function build(opts: {
         isExempt: jest.fn(() => true),
         whereForStudents: jest.fn(() => ({})),
     };
+    const voucherHolds: any = { recordHold: jest.fn(async () => undefined) };
     const service = new BulkVoucherJobsService(
         prisma,
         vouchersService,
@@ -100,8 +112,9 @@ function build(opts: {
         bulkLogic,
         auditLogs,
         scope,
+        voucherHolds,
     );
-    return { service, prisma, vouchersService, updates, auditLogs };
+    return { service, prisma, vouchersService, updates, auditLogs, voucherHolds };
 }
 
 const baseDto = (extra: Partial<StartBulkJobDto> = {}): StartBulkJobDto => ({
@@ -122,11 +135,14 @@ async function runProcessJob(service: BulkVoucherJobsService, dto: StartBulkJobD
 const finalReport = (updates: any[]) => [...updates].reverse().find((u) => Array.isArray(u.report))!.report;
 
 describe('held-back report helpers (TAFSD-547)', () => {
-    it('builds the held-back row from computeArrears output', () => {
+    it('builds the held-back row from the old part of computeArrears output only', () => {
         const row = heldBackReportRow(
             student(1),
             'Campus A',
-            arrears(37990, [{ fee_date: '2026-07-01' }, { fee_date: '2026-08-01' }, { fee_date: '2026-07-01', isSurcharge: true }], 2),
+            oldArrears(
+                arrears(37990, [{ fee_date: '2026-06-01' }, { fee_date: '2026-07-01' }, { fee_date: '2026-08-01' }, { fee_date: '2026-07-01', isSurcharge: true }], 2),
+                SEP,
+            ),
             SEP,
             1,
         );
@@ -134,10 +150,10 @@ describe('held-back report helpers (TAFSD-547)', () => {
             cc: 1,
             student_name: 'Student 1',
             status: HELD_BACK_ARREARS,
-            reason: 'Held back: arrears of Rs 37,990 over 2 month(s), oldest unpaid fee date 2026-07-01. No voucher issued.',
-            arrears_amount: 37990,
+            reason: 'Held back: Rs 25,326.66 unpaid from July 2026 and earlier over 2 month(s), oldest unpaid fee date 2026-06-01. No voucher issued.',
+            arrears_amount: 25326.66,
             arrears_months: 2,
-            oldest_unpaid_fee_date: '2026-07-01',
+            oldest_unpaid_fee_date: '2026-06-01',
             arrears_as_of: SEP,
             class_name: 'Class VI',
             section_name: 'A',
@@ -163,11 +179,12 @@ describe('held-back report helpers (TAFSD-547)', () => {
 
 describe('bulk job loop with hold_back_arrears (TAFSD-547)', () => {
     it('off: never asks for arrears, issues everyone, writes no held-back counter', async () => {
-        const { service, vouchersService, updates, prisma } = build({
+        const { service, vouchersService, updates, prisma, voucherHolds } = build({
             workItems: [workItem(1), workItem(2)],
-            arrearsByCc: { 1: arrears(5000, [{ fee_date: '2026-08-01' }], 1) },
+            arrearsByCc: { 1: arrears(5000, [{ fee_date: '2026-07-01' }], 1) },
         });
-        await runProcessJob(service, baseDto());
+        await runProcessJob(service, baseDto({ hold_back_arrears: false }));
+        expect(voucherHolds.recordHold).not.toHaveBeenCalled();
 
         expect(vouchersService.computeArrears).not.toHaveBeenCalled();
         expect(vouchersService.create).toHaveBeenCalledTimes(2);
@@ -176,10 +193,43 @@ describe('bulk job loop with hold_back_arrears (TAFSD-547)', () => {
         expect(finalReport(updates).map((r: any) => [r.cc, r.status])).toEqual([[1, 'SUCCESS'], [2, 'SUCCESS']]);
     });
 
-    it('on: holds back the student with arrears (as of their first fee date), issues the rest', async () => {
+    it('on: a student owing only last month is issued, with it carried as arrears (TAFSD-639)', async () => {
+        const { service, vouchersService, updates, voucherHolds } = build({
+            workItems: [workItem(1)],
+            arrearsByCc: { 1: arrears(18995, [{ fee_date: '2026-08-01' }, { fee_date: '2026-08-01', isSurcharge: true }], 1) },
+        });
+        await runProcessJob(service, baseDto({ hold_back_arrears: true }));
+
+        expect(vouchersService.create).toHaveBeenCalledTimes(1);
+        expect(voucherHolds.recordHold).not.toHaveBeenCalled();
+        expect(finalReport(updates)).toEqual([expect.objectContaining({ cc: 1, status: 'SUCCESS' })]);
+    });
+
+    it('on: records the hold and notifies only when the job notifies parents (TAFSD-639)', async () => {
+        const owes = { 1: arrears(700, [{ fee_date: '2026-06-01' }], 1) };
+        const a = build({ workItems: [workItem(1)], arrearsByCc: owes });
+        await runProcessJob(a.service, baseDto({ hold_back_arrears: true, send_notification: true }));
+        expect(a.voucherHolds.recordHold).toHaveBeenCalledWith({
+            studentCc: 1,
+            feeDate: SEP,
+            jobId: 7,
+            old: { cutoff: '2026-08-01', amount: 700, oldest_unpaid_fee_date: '2026-06-01', months: 1 },
+            notify: true,
+        });
+
+        const b = build({ workItems: [workItem(1)], arrearsByCc: owes });
+        await runProcessJob(b.service, baseDto({ hold_back_arrears: true, send_notification: true, hold_for_release: true }));
+        expect(b.voucherHolds.recordHold).toHaveBeenCalledWith(expect.objectContaining({ notify: false }));
+
+        const c = build({ workItems: [workItem(1)], arrearsByCc: owes });
+        await runProcessJob(c.service, baseDto({ hold_back_arrears: true, send_notification: false }));
+        expect(c.voucherHolds.recordHold).toHaveBeenCalledWith(expect.objectContaining({ notify: false }));
+    });
+
+    it('on: holds back the student with old arrears (as of their first fee date), issues the rest', async () => {
         const { service, vouchersService, updates } = build({
             workItems: [workItem(1), workItem(2)],
-            arrearsByCc: { 1: arrears(18995, [{ fee_date: '2026-08-01' }], 1) },
+            arrearsByCc: { 1: arrears(18995, [{ fee_date: '2026-07-01' }], 1) },
         });
         await runProcessJob(service, baseDto({ hold_back_arrears: true }));
 
@@ -194,7 +244,7 @@ describe('bulk job loop with hold_back_arrears (TAFSD-547)', () => {
             status: HELD_BACK_ARREARS,
             arrears_amount: 18995,
             arrears_months: 1,
-            oldest_unpaid_fee_date: '2026-08-01',
+            oldest_unpaid_fee_date: '2026-07-01',
             campus_name: 'Campus A',
         });
         expect(report.find((r: any) => r.cc === 2)).toMatchObject({ status: 'SUCCESS' });
@@ -203,7 +253,7 @@ describe('bulk job loop with hold_back_arrears (TAFSD-547)', () => {
     it('on: a multi-month student is checked once, as of the earliest month, and held back whole', async () => {
         const { service, vouchersService, updates } = build({
             workItems: [workItem(1, SEP), workItem(1, '2026-10-01')],
-            arrearsByCc: { 1: arrears(100, [{ fee_date: '2026-08-01' }], 1) },
+            arrearsByCc: { 1: arrears(100, [{ fee_date: '2026-07-01' }], 1) },
         });
         await runProcessJob(service, baseDto({ hold_back_arrears: true, fee_date_to: '2026-10-28' }));
 
@@ -225,7 +275,7 @@ describe('bulk job loop with hold_back_arrears (TAFSD-547)', () => {
         const { service, updates } = build({
             workItems: [workItem(1, SEP, { splitFromPartiallyPaid: true }), workItem(2, SEP, { splitFromPartiallyPaid: true })],
             skips: [splitSkip(1), splitSkip(2)],
-            arrearsByCc: { 1: arrears(500, [{ fee_date: '2026-08-01' }], 1) },
+            arrearsByCc: { 1: arrears(500, [{ fee_date: '2026-07-01' }], 1) },
         });
         await runProcessJob(service, baseDto({ hold_back_arrears: true }));
 
@@ -271,7 +321,7 @@ describe('startHeldBackJob (TAFSD-547)', () => {
         return { ...built, startJob };
     }
 
-    it('starts a job for exactly the held-back students, linked to the source, never regenerating', async () => {
+    it('starts a job for exactly the held-back students, linked to the source, checking them again', async () => {
         const { service, startJob } = withStartSpy({ 5: sourceJob() });
         const res = await service.startHeldBackJob(5, { ...baseDto(), student_ccs: undefined, skip_already_issued: false, due_date: '2026-09-20' } as any, user);
 
@@ -280,7 +330,7 @@ describe('startHeldBackJob (TAFSD-547)', () => {
         expect(dto).toMatchObject({
             student_ccs: [1, 3],
             skip_already_issued: true,
-            hold_back_arrears: false,
+            hold_back_arrears: true,
             due_date: '2026-09-20',
             campus_ids: [1],
             class_ids: [10],
@@ -289,10 +339,10 @@ describe('startHeldBackJob (TAFSD-547)', () => {
         expect(opts).toEqual({ sourceJobId: 5 });
     });
 
-    it('can narrow the list and keep holding back, but never add a student', async () => {
+    it('can narrow the list and stop checking, but never add a student', async () => {
         const { service, startJob } = withStartSpy({ 5: sourceJob() });
-        await service.startHeldBackJob(5, { ...baseDto(), student_ccs: [3], hold_back_arrears: true } as any, user);
-        expect(startJob.mock.calls[0][0]).toMatchObject({ student_ccs: [3], hold_back_arrears: true });
+        await service.startHeldBackJob(5, { ...baseDto(), student_ccs: [3], hold_back_arrears: false } as any, user);
+        expect(startJob.mock.calls[0][0]).toMatchObject({ student_ccs: [3], hold_back_arrears: false });
 
         await expect(
             service.startHeldBackJob(5, { ...baseDto(), student_ccs: [1, 2] } as any, user),

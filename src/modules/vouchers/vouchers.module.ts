@@ -3,6 +3,7 @@ import { VouchersService } from './vouchers.service';
 import { VouchersController } from './vouchers.controller';
 import { DepositsController } from './deposits.controller';
 import { VouchersSchedulerService } from './vouchers-scheduler.service';
+import { VoucherHoldsService } from './voucher-holds.service';
 import { VoucherNotificationService } from './voucher-notification.service';
 import { VoucherNotificationSchedulerService } from './voucher-notification-scheduler.service';
 import { VoucherNotificationsController } from './voucher-notifications.controller';
@@ -24,8 +25,9 @@ import { ExamDocumentsModule } from '../exam-documents/exam-documents.module';
         VouchersSchedulerService,
         VoucherNotificationService,
         VoucherNotificationSchedulerService,
+        VoucherHoldsService,
     ],
     controllers: [VouchersController, DepositsController, VoucherNotificationsController],
-    exports: [VouchersService, BulkVoucherLogicService, VouchersSchedulerService, VoucherNotificationService],
+    exports: [VouchersService, BulkVoucherLogicService, VouchersSchedulerService, VoucherNotificationService, VoucherHoldsService],
 })
 export class VouchersModule {}

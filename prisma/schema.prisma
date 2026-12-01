@@ -912,6 +912,7 @@ model students {
   student_documents             student_documents[]
   support_tickets               support_tickets[]
   voucher_notifications         voucher_notifications[]
+  voucher_holds                 voucher_holds[]
   exam_document_notifications   exam_document_notifications[]
   vouchers                      vouchers[]
   zk_attendance_scans           zk_attendance_scans[]
@@ -2595,6 +2596,28 @@ model calendar_notification_reports {
 
   @@index([campus_id, created_at(sort: Desc)])
   @@index([campus_id, date])
+}
+
+/// TAFSD-639: a student held back from a voucher month because they still
+/// owed fees dated two or more months earlier (src/modules/vouchers/old-arrears.ts).
+/// One row per student per held month. The hold is over once any non-VOID
+/// voucher dated on or after fee_date exists for the student; nothing is
+/// written to release it, readers check (VoucherHoldsService.activeHold).
+model voucher_holds {
+  id                     Int       @id @default(autoincrement())
+  student_cc             Int
+  /// The fee date of the voucher that was not issued.
+  fee_date               DateTime  @db.Date
+  /// The bulk job that held the student back last.
+  bulk_voucher_job_id    Int?
+  /// Old arrears when the student was last held back. Readers show the live amount.
+  old_arrears_amount     Decimal   @db.Decimal(12, 2)
+  oldest_unpaid_fee_date DateTime? @db.Date
+  created_at             DateTime  @default(now()) @db.Timestamp(6)
+  updated_at             DateTime  @default(now()) @updatedAt @db.Timestamp(6)
+  students               students  @relation(fields: [student_cc], references: [cc], onDelete: Cascade)
+
+  @@unique([student_cc, fee_date])
 }
 
 model voucher_notifications {

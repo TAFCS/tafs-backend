@@ -273,3 +273,20 @@ only legally reach source (3) if the voucher family is already corrupt.
 **PDF side (shared by all three):** `prepareVoucherPdfData` emits waived heads with
 `isWaived` / `waivedAmount`, keeps them out of month-range consolidation and out of the arrears
 history, and no longer lists a waived installment as a "missed arrear".
+
+## Holding back for old arrears (TAFSD-639)
+
+A voucher for month M may carry last month's (M-1) unpaid fees. A student who still owes anything
+dated M-2 or earlier is **held back**. `old-arrears.ts` is the only definition. It filters
+`computeArrears()` by `fee_date` and never recomputes what is owed.
+
+- **Bulk:** `hold_back_arrears` defaults to **true** (`startJob`). Only an explicit `false` issues everyone.
+  A held-back student gets a `HELD_BACK_ARREARS` report row and a `voucher_holds` row. The parent gets an
+  `ARREARS_HOLD_<YYYY>_<MM>` alert when the job notifies (`send_notification` and not `hold_for_release`).
+  The alert links the latest payable released voucher, because old app versions require a `voucher_id`.
+  The "held-back" follow-up job checks again by default.
+- **Single (`POST /vouchers`):** 409 `{ code: 'OLD_ARREARS', data }` unless `allow_old_arrears` is set.
+  The controller checks this, not `create()`, so bulk, regenerate and split are untouched.
+- **Release:** nothing writes it. A hold is over once a non-VOID voucher dated on or after its `fee_date`
+  exists (`VoucherHoldsService.activeHold`). Parent app: `GET /vouchers/parent/student/:cc/hold`.
+- `test/db/bulk-voucher-hold-back-arrears.db-spec.ts`, `old-arrears.spec.ts`, `bulk-voucher-hold-back.spec.ts`.

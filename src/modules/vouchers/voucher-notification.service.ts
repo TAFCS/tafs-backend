@@ -20,6 +20,9 @@ export const VOUCHER_ALERT_TYPES = {
 
 export type VoucherAlertType = (typeof VOUCHER_ALERT_TYPES)[keyof typeof VOUCHER_ALERT_TYPES];
 
+/** TAFSD-639: `ARREARS_HOLD_<YYYY>_<MM>`, a voucher month held back for old arrears (voucher-holds.service.ts). */
+export type ArrearsHoldAlertType = `ARREARS_HOLD_${number}_${string}`;
+
 const DUE_REMINDER_OFFSETS: { days: number; alertType: VoucherAlertType }[] = [
   { days: 3, alertType: VOUCHER_ALERT_TYPES.DUE_REMINDER_3D },
   { days: 2, alertType: VOUCHER_ALERT_TYPES.DUE_REMINDER_2D },
@@ -103,7 +106,7 @@ export class VoucherNotificationService {
     familyId: number,
     studentCc: number,
     voucherId: number,
-    alertType: VoucherAlertType,
+    alertType: VoucherAlertType | ArrearsHoldAlertType,
     title: string,
     body: string,
     options?: { skipPush?: boolean },

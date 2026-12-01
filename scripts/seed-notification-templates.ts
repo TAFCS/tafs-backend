@@ -33,6 +33,10 @@ const templates: TemplateEntry[] = [
   { key: 'notif_fee_expiry_1d_title', value: 'Payment Deadline Approaching', description: 'Fee expiry 1-day reminder title.' },
   { key: 'notif_fee_expiry_1d_body', value: "{student_name}'s outstanding school fees must be paid by {expiry_date}. Please settle the balance soon.", description: 'Fee expiry 1-day reminder body. Vars: {student_name}, {expiry_date}' },
 
+  // Fee — voucher held back for old arrears (TAFSD-639)
+  { key: 'notif_fee_hold_title', value: 'Fee voucher on hold: {month}', description: 'Voucher held back for old arrears, push title. Vars: {month}' },
+  { key: 'notif_fee_hold_body', value: "{student_name}'s {month} fee voucher has not been issued because Rs {amount} is still unpaid from {old_month} and earlier. Please clear it first. The {month} voucher will be issued after that.", description: 'Voucher held back for old arrears, push body. Vars: {student_name}, {month}, {amount}, {old_month}' },
+
   // Attendance
   { key: 'notif_attend_arrived_title', value: 'Arrived at School', description: 'Student arrived push title.' },
   { key: 'notif_attend_arrived_body', value: '{student_name} has arrived at TAFS at {time}', description: 'Student arrived push body. Vars: {student_name}, {time}' },

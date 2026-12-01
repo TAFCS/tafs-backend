@@ -48,6 +48,11 @@ export class HttpExceptionFilter implements ExceptionFilter {
       if ('storeUrl' in exceptionResponse) {
         payload.storeUrl = (exceptionResponse as any).storeUrl;
       }
+      // TAFSD-639: an exception may say what the client needs to act on it
+      // (e.g. 409 OLD_ARREARS carries the amount owed).
+      if ('data' in exceptionResponse) {
+        payload.data = (exceptionResponse as any).data;
+      }
     }
 
     const isMaintenance503 =

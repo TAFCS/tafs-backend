@@ -12,6 +12,8 @@ import { PDFDocument } from 'pdf-lib';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { VouchersService } from '../vouchers/vouchers.service';
 import { VoucherNotificationService } from '../vouchers/voucher-notification.service';
+import { VoucherHoldsService } from '../vouchers/voucher-holds.service';
+import { OldArrears, lastOldMonthLabel, oldArrears } from '../vouchers/old-arrears';
 import { PreviewBulkRequestDto } from './dto/preview-bulk-request.dto';
 import { StartBulkJobDto } from './dto/start-bulk-job.dto';
 import { StartHeldBackJobDto } from './dto/start-held-back-job.dto';
@@ -53,8 +55,10 @@ const FINISHED_JOB_STATUSES: BulkJobStatus[] = ['DONE', 'PARTIAL_FAILURE', 'FAIL
 
 /**
  * TAFSD-547: the report row for a student held back because they owe arrears.
- * `arrears` is VouchersService.computeArrears() as of `asOfFeeDate`, the fee
- * date of the first voucher the job would have issued them.
+ * TAFSD-639: only arrears too old to carry are counted (old-arrears.ts): for a
+ * voucher dated `asOfFeeDate` (month M), fees dated M-2 or earlier. `old` is
+ * oldArrears(VouchersService.computeArrears(), asOfFeeDate), as of the fee date
+ * of the first voucher the job would have issued them.
  */
 export function heldBackReportRow(
     student: {
@@ -65,26 +69,24 @@ export function heldBackReportRow(
         sections?: { description: string | null } | null;
     },
     campusName: string | null,
-    arrears: { total_arrears: number; surcharge_groups: unknown[]; rows: Array<{ isSurcharge: boolean; fee_date: string }> },
+    old: OldArrears,
     asOfFeeDate: string,
     itemsHeld: number,
 ) {
-    const unpaid = arrears.rows.filter((r) => !r.isSurcharge);
-    const oldest = unpaid.length > 0 ? unpaid[0].fee_date : null;
-    const months = arrears.surcharge_groups.length;
-    const amount = arrears.total_arrears;
+    const months = old.months;
+    const amount = old.amount;
     return {
         cc: student.cc,
         student_name: student.full_name,
         status: HELD_BACK_ARREARS,
         reason:
-            `Held back: arrears of Rs ${amount.toLocaleString('en-US')}` +
+            `Held back: Rs ${amount.toLocaleString('en-US')} unpaid from ${lastOldMonthLabel(asOfFeeDate)} and earlier` +
             (months > 0 ? ` over ${months} month(s)` : '') +
-            (oldest ? `, oldest unpaid fee date ${oldest}` : '') +
+            (old.oldest_unpaid_fee_date ? `, oldest unpaid fee date ${old.oldest_unpaid_fee_date}` : '') +
             `. No voucher issued.`,
         arrears_amount: amount,
         arrears_months: months,
-        oldest_unpaid_fee_date: oldest,
+        oldest_unpaid_fee_date: old.oldest_unpaid_fee_date,
         arrears_as_of: asOfFeeDate,
         class_name: student.classes?.description ?? null,
         section_name: student.sections?.description ?? null,
@@ -153,6 +155,7 @@ export class BulkVoucherJobsService implements OnModuleInit, BeforeApplicationSh
         private readonly bulkLogic: BulkVoucherLogicService,
         private readonly auditLogs: AuditLogsService,
         private readonly scope: ScopeService,
+        private readonly voucherHolds: VoucherHoldsService,
     ) {}
 
     async onModuleInit() {
@@ -471,6 +474,9 @@ export class BulkVoucherJobsService implements OnModuleInit, BeforeApplicationSh
         user: IJwtStaffPayload,
         opts: { sourceJobId?: number } = {},
     ): Promise<{ job_id: number }> {
+        // TAFSD-639: holding back students with old arrears is the default.
+        // Only an explicit false issues everyone.
+        dto = { ...dto, hold_back_arrears: dto.hold_back_arrears ?? true };
         if (!dto.student_ccs || dto.student_ccs.length === 0) {
             throw new BadRequestException('student_ccs cannot be empty.');
         }
@@ -538,8 +544,8 @@ export class BulkVoucherJobsService implements OnModuleInit, BeforeApplicationSh
                 hold_for_release: dto.hold_for_release ?? false,
                 job_type: dto.job_type || 'BULK',
                 updated_at: new Date(),
-                // TAFSD-547 columns are written only by jobs that use the
-                // feature, so an ordinary job never depends on the migration.
+                // TAFSD-547 columns. Since TAFSD-639 holding back is the default,
+                // so nearly every job writes them (the migration is on production).
                 ...(dto.hold_back_arrears || opts.sourceJobId
                     ? {
                         hold_back_arrears: dto.hold_back_arrears ?? false,
@@ -962,7 +968,9 @@ export class BulkVoucherJobsService implements OnModuleInit, BeforeApplicationSh
             class_ids: dto.class_ids ?? (dto.class_id ? undefined : source.class_ids),
             section_ids: dto.section_ids ?? (dto.section_id ? undefined : source.section_ids),
             skip_already_issued: true,
-            hold_back_arrears: dto.hold_back_arrears ?? false,
+            // TAFSD-639: checked again, so only the students who have since
+            // cleared their old arrears are issued; the rest are held back again.
+            hold_back_arrears: dto.hold_back_arrears ?? true,
             student_ccs: studentCcs,
         };
 
@@ -1180,6 +1188,8 @@ export class BulkVoucherJobsService implements OnModuleInit, BeforeApplicationSh
                         // come only from computeArrears, as of the fee date of the
                         // first voucher this job would issue them (their work items
                         // run in fee-date order), and are read just before issuing.
+                        // TAFSD-639: last month's arrears ride on the voucher; only
+                        // fees dated two or more months back hold the student.
                         if (holdBackArrears) {
                             const first = studentItems[0];
                             try {
@@ -1188,13 +1198,21 @@ export class BulkVoucherJobsService implements OnModuleInit, BeforeApplicationSh
                                     new Date(first.dateStr),
                                     false,
                                 );
-                                if (arrears.total_arrears > 0) {
+                                const old = oldArrears(arrears, first.dateStr);
+                                if (old.amount > 0) {
+                                    await this.voucherHolds.recordHold({
+                                        studentCc: first.cc,
+                                        feeDate: first.dateStr,
+                                        jobId,
+                                        old,
+                                        notify: dto.send_notification !== false && !dto.hold_for_release,
+                                    });
                                     return {
                                         perItem,
                                         heldBack: heldBackReportRow(
                                             first.student,
                                             campusNameById.get(first.student.campus_id) ?? null,
-                                            arrears,
+                                            old,
                                             first.dateStr,
                                             studentItems.length,
                                         ),
