@@ -122,14 +122,11 @@ export class StartBulkJobDto {
     late_fee_amount?: number;
 
     /**
-     * TAFSD-547 / TAFSD-639: hold back a student who still owes fees dated two or
-     * more months before the voucher month (old-arrears.ts over
-     * VouchersService.computeArrears, as of the fee date of the first voucher
-     * this job would issue them). Last month's arrears do not count: they are
-     * carried on the voucher. A held-back student gets nothing; the report lists
-     * them as HELD_BACK_ARREARS so they can be issued later with
-     * POST /bulk-voucher-jobs/:id/held-back, and their parent is told (voucher_holds).
-     * Default true (startJob): only an explicit false issues everyone.
+     * TAFSD-547: when true, a student whose arrears (VouchersService.computeArrears,
+     * as of the fee date of the first voucher this job would issue them) are above
+     * zero gets nothing; the report lists them as HELD_BACK_ARREARS so they can be
+     * issued later with POST /bulk-voucher-jobs/:id/held-back. Default false: the
+     * job behaves exactly as before.
      */
     @IsBoolean()
     @IsOptional()

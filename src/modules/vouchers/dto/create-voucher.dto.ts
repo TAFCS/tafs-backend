@@ -152,17 +152,6 @@ export class CreateVoucherDto {
     @IsOptional()
     waive_surcharge?: boolean;
 
-    /**
-     * TAFSD-639: issue even though the student still owes fees dated two or more
-     * months before this voucher's month (old-arrears.ts). Without it,
-     * POST /vouchers answers 409 { code: 'OLD_ARREARS', data } so the page can
-     * show the amount and ask. Only the single-issuance endpoint reads it.
-     */
-    @Transform(({ value }) => (value === 'true' || value === true))
-    @IsBoolean()
-    @IsOptional()
-    allow_old_arrears?: boolean;
-
     @IsString()
     @IsOptional()
     waived_by?: string;

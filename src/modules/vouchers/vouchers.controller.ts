@@ -24,7 +24,6 @@ import {
 import type { Response } from 'express';
 import { FileFieldsInterceptor, FileInterceptor } from '@nestjs/platform-express';
 import { VouchersService } from './vouchers.service';
-import { VoucherHoldsService } from './voucher-holds.service';
 import { CreateVoucherDto } from './dto/create-voucher.dto';
 import { UpdateVoucherDto } from './dto/update-voucher.dto';
 import { FilterVouchersDto } from './dto/filter-vouchers.dto';
@@ -78,7 +77,6 @@ export class VouchersController {
         @Inject(forwardRef(() => BulkVoucherJobsService))
         private readonly bulkJobsService: BulkVoucherJobsService,
         private readonly examDocs: ExamDocumentsService,
-        private readonly voucherHolds: VoucherHoldsService,
     ) {}
 
     @Post()
@@ -98,11 +96,6 @@ export class VouchersController {
         @UploadedFile() pdf?: Express.Multer.File,
     ) {
         await this.vouchersService.assertCanIssueFor(user, dto.student_id);
-        // TAFSD-639: warn before issuing to a student with old arrears; the
-        // admin confirms with allow_old_arrears (the override).
-        if (dto.fee_date && !dto.allow_old_arrears) {
-            await this.voucherHolds.assertNoOldArrears(dto.student_id, dto.fee_date);
-        }
         if (dto.waive_surcharge && !dto.waived_by) {
             dto.waived_by = req.user?.username || req.user?.id || 'Unknown';
         }
@@ -779,22 +772,6 @@ export class VouchersController {
             success: true,
             message: 'Voucher resolution completed',
             data: result,
-        };
-    }
-
-    /**
-     * TAFSD-639: the student's voucher month held back for old arrears, if it
-     * still is: { hold: null } or the amount still owed, live, and the message.
-     */
-    @Get('parent/student/:cc/hold')
-    @UseGuards(JwtParentGuard)
-    @HttpCode(HttpStatus.OK)
-    async getHoldForParent(@Param('cc', ParseIntPipe) cc: number, @Req() req: any) {
-        const hold = await this.voucherHolds.activeHoldForParent(cc, req.user.familyId);
-        return {
-            success: true,
-            message: hold ? 'Voucher on hold' : 'No voucher on hold',
-            data: { hold },
         };
     }
 

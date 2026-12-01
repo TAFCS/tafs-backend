@@ -2602,11 +2602,9 @@ model calendar_notification_reports {
   @@index([campus_id, date])
 }
 
-/// TAFSD-639: a student held back from a voucher month because they still
-/// owed fees dated two or more months earlier (src/modules/vouchers/old-arrears.ts).
-/// One row per student per held month. The hold is over once any non-VOID
-/// voucher dated on or after fee_date exists for the student; nothing is
-/// written to release it, readers check (VoucherHoldsService.activeHold).
+/// TAFSD-639, reverted by TAFSD-643: nothing reads or writes this table any
+/// more. It is kept only because its migration is applied on production.
+/// Dropping it needs its own migration.
 model voucher_holds {
   id                     Int       @id @default(autoincrement())
   student_cc             Int
