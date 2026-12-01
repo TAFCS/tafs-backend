@@ -83,3 +83,16 @@ describe('getMyAttendance on an approved leave day', () => {
     expect(res.payroll_snapshot.daily_breakdown.map((d: any) => d.classification)).toEqual(['EXCUSED', 'ABSENT']);
   });
 });
+
+// TAFSD-642: the staff attendance view's payroll snapshot follows the payroll
+// screens: only this employee's finalized line on a released, non-test run.
+describe('getMyAttendance payroll snapshot', () => {
+  it('asks only for a finalized line on a released, non-test run', async () => {
+    const svc = build(AttendanceSource.BIOMETRIC);
+    await svc.getMyAttendance('u7', { period });
+    const where = svc.prisma.payroll_run_lines.findFirst.mock.calls[0][0].where;
+    expect(where.employee_id).toBe(7);
+    expect(where.finalized_at).toEqual({ not: null });
+    expect(where.payroll_runs).toEqual(expect.objectContaining({ is_test: false, released_to_staff_at: { not: null } }));
+  });
+});

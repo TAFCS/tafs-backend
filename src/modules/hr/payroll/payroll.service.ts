@@ -31,7 +31,7 @@ import {
   isDeductionWaived,
   normalizeDeductionWaivers,
 } from './deduction-waivers.util';
-import { isStaffVisibleRun, STAFF_VISIBLE_RUN } from './staff-visibility.util';
+import { isStaffVisibleLine, STAFF_VISIBLE_LINE } from './staff-visibility.util';
 import { computeTenureWindows, describeCycleTenure, isDateInAnyWindow, progressionOverlapWhere, totalWindowDays, TenureWindow } from './tenure-window.util';
 import { EmployeeNoticeBoardService } from '../../employee-notice-board/employee-notice-board.service';
 import { PayrollRulesService } from '../payroll-rules/payroll-rules.service';
@@ -3370,7 +3370,7 @@ export class PayrollService {
     }
 
     const lines = await this.prisma.payroll_run_lines.findMany({
-      where: { employee_id: profile.id, payroll_runs: STAFF_VISIBLE_RUN },
+      where: { employee_id: profile.id, ...STAFF_VISIBLE_LINE },
       include: {
         payroll_runs: {
           select: {
@@ -3465,7 +3465,7 @@ export class PayrollService {
         },
       },
     });
-    if (!line || !isStaffVisibleRun(line.payroll_runs)) throw new NotFoundException('Payroll line not found for this period');
+    if (!line || !isStaffVisibleLine(line)) throw new NotFoundException('Payroll line not found for this period');
 
     // eobi_employer_cost/sessi_employer_cost are deliberately excluded from
     // the spread below — internal-only, must never reach an employee. See

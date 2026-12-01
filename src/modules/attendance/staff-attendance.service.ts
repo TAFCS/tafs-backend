@@ -552,6 +552,8 @@ export class StaffAttendanceService {
         where: {
           employee_id: employee.id,
           // TAFSD-478: only a run released to staff, never a draft or test run.
+          // TAFSD-642: and only once this employee's own line is finalized.
+          finalized_at: { not: null },
           payroll_runs: { period_start: periodStart, period_end: periodEnd, ...STAFF_VISIBLE_RUN },
         },
         include: { payroll_runs: { select: { status: true } } },
