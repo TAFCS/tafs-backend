@@ -78,7 +78,7 @@ export interface ExamDocPage {
     group: string;
     /** TAFSD-632: a statement of entry's DISCIPLINE box, from the student's latest admission. */
     discipline: string;
-    /** TAFSD-632: a statement of entry's REPORT BY box, the schedule's reporting time. */
+    /** TAFSD-632: the REPORT BY box, the schedule's reporting time (statement of entry; admit card since TAFSD-636). */
     reportingTime: string;
     photo: string | null;
     initials: string;
@@ -245,7 +245,8 @@ function EntryFields({ d }: { d: ExamDocPage }) {
                 <View style={s.row}>
                     <Field label="DATE OF BIRTH" value={d.dob} boxW={120} />
                     <View style={{ flex: 1 }} />
-                    <Field label="GENDER" value={d.gender ?? ''} labelW={50} boxW={40} />
+                    {/* TAFSD-636: as big as REPORT BY under it, so the boxes line up; MALE / FEMALE in full. */}
+                    <Field label="GENDER" value={d.gender ?? ''} labelW={66} boxW={88} fitW={88} />
                 </View>
                 <View style={s.row}>
                     <Field label="DISCIPLINE" value={d.discipline} boxW={120} fitW={120} />
@@ -275,10 +276,15 @@ function AdmitFields({ d }: { d: ExamDocPage }) {
                 <View style={s.row}>
                     <Field label="DATE OF BIRTH" value={d.dob} boxW={120} />
                     <View style={{ flex: 1 }} />
-                    <Field label="GENDER" value={d.gender ?? ''} labelW={50} boxW={40} />
+                    {/* TAFSD-636: as big as REPORT BY under it, so the boxes line up; MALE / FEMALE in full. */}
+                    <Field label="GENDER" value={d.gender ?? ''} labelW={66} boxW={88} fitW={88} />
                 </View>
-                {/* TAFSD-635: as wide as DATE OF BIRTH above it, so the edges line up. */}
-                <Field label="GROUP" value={d.group} boxW={120} fitW={120} />
+                {/* TAFSD-635: as wide as DATE OF BIRTH above it, so the edges line up. TAFSD-636: REPORT BY beside it. */}
+                <View style={s.row}>
+                    <Field label="GROUP" value={d.group} boxW={120} fitW={120} />
+                    <View style={{ flex: 1 }} />
+                    <Field label="REPORT BY" value={d.reportingTime} labelW={66} boxW={88} fitW={88} />
+                </View>
             </View>
             <Photo d={d} />
         </View>

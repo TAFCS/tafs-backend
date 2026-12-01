@@ -229,10 +229,15 @@ describe('TAFSD-555 the front note', () => {
         expect(buildExamDocPage(base({ student, classId: 18, className: 'IX' })).discipline).toBe('');
     });
 
-    it('TAFSD-632: prints the schedule reporting time as REPORT BY on a statement of entry only', () => {
+    it('TAFSD-632 / TAFSD-636: prints the schedule reporting time as REPORT BY on both documents', () => {
         const schedule = { ...base().schedule, reportingTime: ' 7:45 am ' };
         expect(buildExamDocPage(base({ schedule })).reportingTime).toBe('7:45 AM');
         expect(buildExamDocPage(base()).reportingTime).toBe('');
-        expect(buildExamDocPage(base({ schedule, classId: 18, className: 'IX' })).reportingTime).toBe('');
+        expect(buildExamDocPage(base({ schedule, classId: 18, className: 'IX' })).reportingTime).toBe('7:45 AM');
+    });
+
+    it('TAFSD-636: prints gender in full', () => {
+        const g = (gender: string | null) => buildExamDocPage(base({ student: { ...base().student, gender } })).gender;
+        expect([g('Male'), g('female'), g(' M '), g('F'), g(null), g('Other')]).toEqual(['MALE', 'FEMALE', 'MALE', 'FEMALE', null, 'OTHER']);
     });
 });
