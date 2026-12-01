@@ -277,7 +277,8 @@ function AdmitFields({ d }: { d: ExamDocPage }) {
                     <View style={{ flex: 1 }} />
                     <Field label="GENDER" value={d.gender ?? ''} labelW={50} boxW={40} />
                 </View>
-                <Field label="GROUP" value={d.group} boxW={150} fitW={150} />
+                {/* TAFSD-635: as wide as DATE OF BIRTH above it, so the edges line up. */}
+                <Field label="GROUP" value={d.group} boxW={120} fitW={120} />
             </View>
             <Photo d={d} />
         </View>
