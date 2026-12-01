@@ -32,6 +32,16 @@ export function examFooterLines(c: { footer?: readonly string[] | null; address?
     return [...(first ? [first] : []), WEB_LINE];
 }
 
+/**
+ * TAFSD-632: the footer's "day, date & time of issuance": when this PDF was made, in Karachi.
+ * "TUESDAY, DECEMBER 1, 2026 · 3:42 PM"
+ */
+export function karachiStamp(d: Date): string {
+    const date = karachiLong(d);
+    const time = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Karachi', hour: 'numeric', minute: '2-digit', hour12: true }).format(d);
+    return `${date}  ·  ${time}`.toUpperCase();
+}
+
 export function karachiLong(d: Date): string {
     return new Intl.DateTimeFormat('en-US', {
         timeZone: 'Asia/Karachi',
@@ -81,6 +91,8 @@ export interface ExamDocPageInput {
          * standard notice for the class, ending with the schedule's results / PTM line.
          */
         backNotice?: { subtitle: string | null; items: string[] } | null;
+        /** TAFSD-632: REPORT BY on a statement of entry ("7:45 AM"). Empty: a dash. */
+        reportingTime?: string | null;
         campusName: string;
         campusAddress: string | null;
         /** TAFSD-549: the campus's UAN number, from its record. */
@@ -93,7 +105,10 @@ export interface ExamDocPageInput {
     className: string;
     sectionName: string | null;
     serialNo: number;
+    /** TAFSD-632: when this PDF is generated (not when the document was first issued). */
     issuedAt: Date;
+    /** TAFSD-632: the staff member's name the footer prints under ISSUED BY. */
+    issuedBy?: string | null;
     student: {
         cc: number;
         gr: string | null;
@@ -155,6 +170,9 @@ export function buildExamDocPage(p: ExamDocPageInput): ExamDocPage {
         dob: s.dob ? dmy(iso(s.dob)) : '',
         gender: s.gender ? s.gender.trim().charAt(0).toUpperCase() : null,
         group: secondary ? examGroup(p.classId, s.discipline) : '',
+        // TAFSD-632: a statement of entry prints the student's discipline as it is on file.
+        discipline: secondary ? '' : (s.discipline?.trim() ?? '').toUpperCase(),
+        reportingTime: secondary ? '' : (schedule.reportingTime?.trim() ?? '').toUpperCase(),
         photo: p.photo,
         initials: initialsOf(s.fullName),
         papers,
@@ -172,6 +190,7 @@ export function buildExamDocPage(p: ExamDocPageInput): ExamDocPage {
             address: schedule.campusAddress,
             uan: schedule.campusUan,
         }),
-        issuedLong: karachiLong(p.issuedAt),
+        issuedLong: karachiStamp(p.issuedAt),
+        issuedBy: (p.issuedBy?.trim() ?? '').toUpperCase(),
     };
 }

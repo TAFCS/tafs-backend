@@ -142,3 +142,12 @@ export function notOfferedClasses(classIds: number[], offeredAtCampus: number[])
     const offered = new Set(offeredAtCampus);
     return classIds.filter((id) => !offered.has(id));
 }
+
+/** TAFSD-632: a schedule's reporting time ("7:45 AM"), printed as REPORT BY on its statements of entry. */
+export const REPORTING_TIME_MAX_CHARS = 20;
+
+/** The reporting time as stored: trimmed, spaces collapsed, empty as null. */
+export function cleanReportingTime(v: string | null | undefined): string | null {
+    const t = (v ?? '').replace(/\s+/g, ' ').trim();
+    return t ? t.slice(0, REPORTING_TIME_MAX_CHARS) : null;
+}

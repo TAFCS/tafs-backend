@@ -54,7 +54,8 @@ export const FOOTER_AREAS: Record<FooterAreaId, FooterArea> = {
         id: 'EXAM_DOCUMENT',
         label: 'Statement of entry and admit card',
         width: EXAM_FOOTER_WIDTH,
-        weight: 'r',
+        // TAFSD-632: the whole footer of an exam document is bold.
+        weight: 'b',
         size: 7.5,
         minSize: 6,
     },

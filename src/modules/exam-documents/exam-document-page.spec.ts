@@ -214,5 +214,25 @@ describe('TAFSD-555 the front note', () => {
         const short = fitEntry(Array<number>(8).fill(1), ['BRING THIS STATEMENT OF ENTRY EVERY DAY.', 'NO PHONES.', 'REACH EARLY.']);
         expect(short).toMatchObject({ size: 10, noteSize: 9.5 });
     });
-});
 
+    it('TAFSD-632: stamps the footer with the generation day, date and time in Karachi, and who generated it', () => {
+        const d = buildExamDocPage(base({ issuedAt: new Date('2026-12-01T10:42:00Z'), issuedBy: 'Shuja ur Rahman' }));
+        expect(d.issuedLong).toBe('TUESDAY, DECEMBER 1, 2026  ·  3:42 PM');
+        expect(d.issuedBy).toBe('SHUJA UR RAHMAN');
+        expect(buildExamDocPage(base()).issuedBy).toBe('');
+    });
+
+    it("TAFSD-632: a statement of entry carries the student's discipline; an admit card keeps it in GROUP", () => {
+        const student = { ...base().student, discipline: ' Pre-Engineering ' };
+        expect(buildExamDocPage(base({ student })).discipline).toBe('PRE-ENGINEERING');
+        expect(buildExamDocPage(base({ student: { ...student, discipline: null } })).discipline).toBe('');
+        expect(buildExamDocPage(base({ student, classId: 18, className: 'IX' })).discipline).toBe('');
+    });
+
+    it('TAFSD-632: prints the schedule reporting time as REPORT BY on a statement of entry only', () => {
+        const schedule = { ...base().schedule, reportingTime: ' 7:45 am ' };
+        expect(buildExamDocPage(base({ schedule })).reportingTime).toBe('7:45 AM');
+        expect(buildExamDocPage(base()).reportingTime).toBe('');
+        expect(buildExamDocPage(base({ schedule, classId: 18, className: 'IX' })).reportingTime).toBe('');
+    });
+});

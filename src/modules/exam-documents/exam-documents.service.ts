@@ -38,6 +38,7 @@ import {
     ROSTER_STATES,
     RosterState,
     billedOwed,
+    cleanReportingTime,
     docTypeForClass,
     effectiveFeeDate,
     feeDateLabel,
@@ -128,7 +129,7 @@ interface FrontPaper {
 export type SampleCampus = { campus_name: string; address: string | null; uan_number: string | null; document_footer?: string[] | null };
 
 export function sampleFrontPage(
-    s: { title: string; segmentLine: string | null; academicYear: string; documentNotes: string[]; papers: FrontPaper[] },
+    s: { title: string; segmentLine: string | null; academicYear: string; documentNotes: string[]; reportingTime?: string | null; papers: FrontPaper[] },
     campus: SampleCampus,
     classId: number,
     className: string,
@@ -140,6 +141,7 @@ export function sampleFrontPage(
             academicYear: s.academicYear,
             notes: [],
             documentNotes: s.documentNotes,
+            reportingTime: s.reportingTime ?? null,
             campusName: campus.campus_name,
             campusAddress: campus.address,
             campusUan: campus.uan_number,
@@ -285,6 +287,8 @@ export class ExamDocumentsService {
             /** TAFSD-631: the schedule's own back page; empty prints the standard notice. */
             back_notice_items: row.back_notice_items ?? [],
             back_notice_subtitle: row.back_notice_subtitle,
+            /** TAFSD-632: REPORT BY on its statements of entry; null prints a dash. */
+            reporting_time: row.reporting_time,
             /** TAFSD-630: auto-release when a payment clears the student, and its message. */
             auto_release: row.auto_release,
             auto_release_message: row.auto_release_message,
@@ -411,6 +415,7 @@ export class ExamDocumentsService {
             document_notes: r.document_notes ?? [],
             back_notice_items: r.back_notice_items ?? [],
             back_notice_subtitle: r.back_notice_subtitle,
+            reporting_time: r.reporting_time,
             created_by: r.created_by,
             updated_at: r.updated_at,
         }));
@@ -438,6 +443,7 @@ export class ExamDocumentsService {
                 document_notes: cleanNotes(dto.document_notes),
                 back_notice_items: cleanBackNoticeItems(dto.back_notice_items),
                 back_notice_subtitle: dto.back_notice_subtitle?.trim() || null,
+                reporting_time: cleanReportingTime(dto.reporting_time),
                 sort_order: (last._max.sort_order ?? 0) + 10,
                 created_by: this.by(user),
             },
@@ -595,7 +601,7 @@ export class ExamDocumentsService {
 
     /** TAFSD-555: lay out and render the front page of every class's documents, as they would print. */
     private async settleFronts(
-        draft: { title?: string; segment_line?: string | null; academic_year?: string; papers: FrontPaper[] },
+        draft: { title?: string; segment_line?: string | null; academic_year?: string; reporting_time?: string | null; papers: FrontPaper[] },
         documentNotes: string[],
         campus: SampleCampus,
         classes: { id: number; description: string }[],
@@ -608,6 +614,7 @@ export class ExamDocumentsService {
                     segmentLine: draft.segment_line?.trim() || null,
                     academicYear: draft.academic_year ?? '',
                     documentNotes,
+                    reportingTime: cleanReportingTime(draft.reporting_time),
                     papers: draft.papers,
                 },
                 campus,
@@ -701,6 +708,7 @@ export class ExamDocumentsService {
                 document_notes: documentNotes,
                 back_notice_items: backNoticeItems,
                 back_notice_subtitle: backNoticeSubtitle,
+                reporting_time: cleanReportingTime(dto.reporting_time),
                 status: 'DRAFT',
                 created_by: this.by(user),
                 updated_by: this.by(user),
@@ -756,6 +764,7 @@ export class ExamDocumentsService {
                     document_notes: documentNotes,
                     back_notice_items: backNoticeItems,
                     back_notice_subtitle: backNoticeSubtitle,
+                    reporting_time: cleanReportingTime(dto.reporting_time),
                     updated_by: this.by(user),
                     exam_schedule_classes: { create: classIds.map((class_id) => ({ class_id })) },
                     exam_schedule_papers: { create: this.paperRows(dto) },
@@ -1459,7 +1468,7 @@ export class ExamDocumentsService {
         let error: string | null = null;
         if (all.length) {
             try {
-                const out = await this.render(schedule, all, students);
+                const out = await this.render(schedule, all, students, await this.issuerName(this.by(user)));
                 buffer = out.buffer;
                 for (const d of all) {
                     const s = students.get(d.student_id)!;
@@ -1653,7 +1662,7 @@ export class ExamDocumentsService {
             note: reason,
         });
 
-        const { buffer } = await this.render(schedule, [doc], students);
+        const { buffer } = await this.render(schedule, [doc], students, await this.issuerName(this.by(user)));
         return { buffer, filename: this.filename(schedule, s), issued: 1, reprinted: 0 };
     }
 
@@ -2218,7 +2227,8 @@ export class ExamDocumentsService {
         const schedule = await this.prisma.exam_schedules.findUnique({ where: { id: doc.schedule_id }, include: SCHEDULE_INCLUDE });
         const students = new Map((await this.loadStudentsForSystem({ cc: doc.student_id })).map((s) => [s.cc, s]));
         if (!schedule || !students.size) throw new NotFoundException('Student or schedule not found');
-        const { buffer } = await this.render(schedule, [doc], students);
+        // TAFSD-632: names the staff member who recorded the deposit that issued it.
+        const { buffer } = await this.render(schedule, [doc], students, await this.issuerName(doc.issued_by));
         await this.prisma.exam_documents.update({
             where: { id: doc.id },
             data: { print_count: { increment: 1 }, last_printed_at: new Date() },
@@ -2333,7 +2343,8 @@ export class ExamDocumentsService {
         const student = await this.prisma.students.findUnique({ where: { cc: doc.student_id }, select: STUDENT_SELECT });
         if (!schedule || !student) throw new NotFoundException('Document not found');
 
-        const { buffer } = await this.render(schedule, [doc], new Map([[student.cc, student]]));
+        // TAFSD-632: the parent's copy is made when it is opened; it names the staff member who issued it.
+        const { buffer } = await this.render(schedule, [doc], new Map([[student.cc, student]]), await this.issuerName(doc.issued_by));
         const at = new Date();
         await this.prisma.exam_document_notifications.update({
             where: { id },
@@ -2372,11 +2383,25 @@ export class ExamDocumentsService {
         return out;
     }
 
+    /** TAFSD-632: the name the footer prints under ISSUED BY: the user's full name, else the username as stored. */
+    private async issuerName(username: string | null | undefined): Promise<string> {
+        const u = username?.trim();
+        if (!u || u === 'system') return '';
+        const row = await this.prisma.users.findUnique({ where: { username: u }, select: { full_name: true } });
+        return row?.full_name?.trim() || u;
+    }
+
+    /**
+     * TAFSD-632: every PDF carries the moment it is generated and who generated it (`issuedBy`),
+     * not the date the document was first issued.
+     */
     private async render(
         schedule: ScheduleRow,
         docs: { student_id: number; class_id: number; section_id: number | null; serial_no: number; issued_at: Date; doc_type: string }[],
         students: Map<number, StudentRow>,
+        issuedBy: string,
     ): Promise<{ buffer: Buffer; photos: Map<number, string | null> }> {
+        const generatedAt = new Date();
         const sectionIds = [...new Set(docs.map((d) => d.section_id).filter((x): x is number => x != null))];
         const sections = new Map(
             (await this.prisma.sections.findMany({ where: { id: { in: sectionIds } }, select: { id: true, description: true } })).map(
@@ -2391,7 +2416,9 @@ export class ExamDocumentsService {
                 (students.get(a.student_id)?.full_name ?? '').localeCompare(students.get(b.student_id)?.full_name ?? ''),
         );
         const photos = await this.photos(ordered.map((d) => students.get(d.student_id)!).filter(Boolean));
-        const pages = ordered.map((d) => this.page(schedule, d, students.get(d.student_id)!, classNames, sections, photos));
+        const pages = ordered.map((d) =>
+            this.page(schedule, d, students.get(d.student_id)!, classNames, sections, photos, { at: generatedAt, by: issuedBy }),
+        );
         // TAFSD-555: render one front page per class and give its documents the room that held on one sheet.
         const slack = new Map<number, number>();
         for (const [i, d] of ordered.entries()) {
@@ -2410,6 +2437,7 @@ export class ExamDocumentsService {
         classNames: Map<number, string>,
         sections: Map<number, string>,
         photos: Map<number, string | null>,
+        generated: { at: Date; by: string },
     ): ExamDocPage {
         const father = fatherOf(s);
         return buildExamDocPage({
@@ -2420,6 +2448,7 @@ export class ExamDocumentsService {
                 notes: schedule.notes,
                 documentNotes: schedule.document_notes ?? [],
                 backNotice: { subtitle: schedule.back_notice_subtitle, items: schedule.back_notice_items ?? [] },
+                reportingTime: schedule.reporting_time,
                 campusName: schedule.campuses.campus_name,
                 campusAddress: schedule.campuses.address,
                 campusUan: schedule.campuses.uan_number,
@@ -2430,7 +2459,8 @@ export class ExamDocumentsService {
             className: classNames.get(doc.class_id) ?? s.classes?.description ?? '',
             sectionName: doc.section_id != null ? sections.get(doc.section_id) ?? null : null,
             serialNo: doc.serial_no,
-            issuedAt: doc.issued_at,
+            issuedAt: generated.at,
+            issuedBy: generated.by,
             student: {
                 cc: s.cc,
                 gr: s.gr_number,
