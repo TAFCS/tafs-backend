@@ -78,7 +78,7 @@ export interface ExamDocPage {
     group: string;
     /** TAFSD-632: a statement of entry's DISCIPLINE box, from the student's latest admission. */
     discipline: string;
-    /** TAFSD-632: a statement of entry's REPORT BY box, the schedule's reporting time. */
+    /** TAFSD-632: the REPORT BY box, the schedule's reporting time (statement of entry; admit card since TAFSD-636). */
     reportingTime: string;
     photo: string | null;
     initials: string;
@@ -245,7 +245,8 @@ function EntryFields({ d }: { d: ExamDocPage }) {
                 <View style={s.row}>
                     <Field label="DATE OF BIRTH" value={d.dob} boxW={120} />
                     <View style={{ flex: 1 }} />
-                    <Field label="GENDER" value={d.gender ?? ''} labelW={50} boxW={40} />
+                    {/* TAFSD-636: as big as REPORT BY under it, so the boxes line up; MALE / FEMALE in full. */}
+                    <Field label="GENDER" value={d.gender ?? ''} labelW={66} boxW={88} fitW={88} />
                 </View>
                 <View style={s.row}>
                     <Field label="DISCIPLINE" value={d.discipline} boxW={120} fitW={120} />
@@ -275,9 +276,15 @@ function AdmitFields({ d }: { d: ExamDocPage }) {
                 <View style={s.row}>
                     <Field label="DATE OF BIRTH" value={d.dob} boxW={120} />
                     <View style={{ flex: 1 }} />
-                    <Field label="GENDER" value={d.gender ?? ''} labelW={50} boxW={40} />
+                    {/* TAFSD-636: as big as REPORT BY under it, so the boxes line up; MALE / FEMALE in full. */}
+                    <Field label="GENDER" value={d.gender ?? ''} labelW={66} boxW={88} fitW={88} />
                 </View>
-                <Field label="GROUP" value={d.group} boxW={150} fitW={150} />
+                {/* TAFSD-635: as wide as DATE OF BIRTH above it, so the edges line up. TAFSD-636: REPORT BY beside it. */}
+                <View style={s.row}>
+                    <Field label="GROUP" value={d.group} boxW={120} fitW={120} />
+                    <View style={{ flex: 1 }} />
+                    <Field label="REPORT BY" value={d.reportingTime} labelW={66} boxW={88} fitW={88} />
+                </View>
             </View>
             <Photo d={d} />
         </View>
@@ -629,7 +636,10 @@ function FrontPage({ d, of }: { d: ExamDocPage; of: number }) {
 
 /** Usable height and widths of the back page, in points (A4 frame less its header and page number). */
 // TAFSD-528: the school's notice sheets have wide side margins and roomy, near double-spaced bullets.
-const BACK = { height: 680, bulletW: 439, boxW: 433, subW: 393 };
+// TAFSD-634: boxBulletW is a bullet's text inside the rules box (bulletW less the box's border and padding).
+const BACK = { height: 680, bulletW: 439, boxW: 433, subW: 393, boxBulletW: 417 };
+/** TAFSD-634: the box every back page's rules sit in, Junior and Senior as well as O / A Level. */
+const RULES_BOX = { borderWidth: 0.9, borderColor: RULE, paddingVertical: 14, paddingHorizontal: 14 } as const;
 const BULLET_LH = 1.9;
 const NOTICE_SIZES = [11, 10.5, 10, 9.5, 9, 8.5, 8, 7.5];
 const SIGN_SIZES = [92, 74, 58, 46, 0];
@@ -645,17 +655,17 @@ export function noticeLayout(notice: Notice, notes: string[]): { size: number; s
     const itemsH = (size: number) => {
         const lh = size * (cambridge ? 1.3 : BULLET_LH);
         const gap = size * 0.5;
-        const w = cambridge ? BACK.boxW : BACK.bulletW;
+        const w = cambridge ? BACK.boxW : BACK.boxBulletW;
         let h = 0;
         for (const it of notice.items) {
             h += linesFor(noticeItemText(it), w, size) * lh + gap;
-            for (const sub of it.sub ?? []) h += linesFor(sub, BACK.subW, size) * lh + gap;
+            for (const sub of it.sub ?? []) h += linesFor(cambridge ? sub : `– ${sub}`, cambridge ? BACK.subW : BACK.boxBulletW, size) * lh + gap;
         }
         if (notes.length) {
-            if (cambridge) h += size * 1.2; // the gap under the box
+            h += size * 1.2; // the gap under the box
             for (const n of notes) h += linesFor(n, BACK.bulletW, size) * size * BULLET_LH + gap;
         }
-        return h + (cambridge ? 28 : 0); // the box's padding
+        return h + 28; // the box's padding (TAFSD-634: every sheet has the box)
     };
     // The sign is part of the Cambridge notice: keep it while the text can stay 9pt or more.
     const fits = (size: number, sign: number) => itemsH(size) + (sign ? sign + 12 : 0) <= BACK.height;
@@ -703,7 +713,7 @@ function CambridgeRules({ items, size, sign }: { items: NoticeItem[]; size: numb
     // or under the last rule when an edited page has no list.
     const signAt = items.findIndex((it) => it.sub?.length) >= 0 ? items.findIndex((it) => it.sub?.length) : items.length - 1;
     return (
-        <View style={{ borderWidth: 0.9, borderColor: RULE, paddingVertical: 14, paddingHorizontal: 14 }}>
+        <View style={RULES_BOX}>
             {items.map((it, i) => (
                 <View key={i} style={{ marginTop: i ? size * 0.5 : 0 }} wrap={false}>
                     <View style={[s.row, { alignItems: 'flex-start' }]}>
@@ -741,20 +751,20 @@ function NoticePage({ d, notice, of }: { d: ExamDocPage; notice: Notice; of: num
             <View style={s.backFrame}>
                 <Text style={{ fontFamily: F.b, fontSize: 22, textAlign: 'center', marginTop: 40 }}>{notice.title}</Text>
                 <Text style={{ fontFamily: F.b, fontSize: 12.5, textAlign: 'center', marginTop: 8, marginBottom: 16 }}>{notice.subtitle}</Text>
-                <View style={{ paddingHorizontal: notice.style === 'cambridge' ? 30 : 36 }}>
-                    {/* The schedule's notes (the PTM line…) are the last bullets of the list, as on the school's sheets. */}
+                <View style={{ paddingHorizontal: 30 }}>
+                    {/* TAFSD-634: every sheet's rules sit in a box, as on the O / A Level sheet; the schedule's notes (the PTM line…) print under it. */}
                     {notice.style === 'cambridge' ? (
-                        <>
-                            <CambridgeRules items={notice.items} size={size} sign={sign} />
-                            {d.notes.length ? (
-                                <View style={{ marginTop: size * 1.2 }}>
-                                    <BulletList items={d.notes} size={size} />
-                                </View>
-                            ) : null}
-                        </>
+                        <CambridgeRules items={notice.items} size={size} sign={sign} />
                     ) : (
-                        <BulletList items={[...notice.items.flatMap((it) => [noticeItemText(it), ...(it.sub ?? []).map((t) => `– ${t}`)]), ...d.notes]} size={size} />
+                        <View style={RULES_BOX}>
+                            <BulletList items={notice.items.flatMap((it) => [noticeItemText(it), ...(it.sub ?? []).map((t) => `– ${t}`)])} size={size} />
+                        </View>
                     )}
+                    {d.notes.length ? (
+                        <View style={{ marginTop: size * 1.2 }}>
+                            <BulletList items={d.notes} size={size} />
+                        </View>
+                    ) : null}
                 </View>
                 <View style={{ flex: 1 }} />
                 <Text style={s.pageNo}>{pageCountLabel(2, of)}</Text>

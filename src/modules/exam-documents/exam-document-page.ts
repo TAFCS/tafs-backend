@@ -67,6 +67,15 @@ export function longDate(isoDate: string): string {
     return `${MONTHS[m - 1]} ${d}, ${y}`;
 }
 
+/** TAFSD-636: gender as the documents print it, in full: MALE / FEMALE (M / F on file read the same). */
+export function genderLabel(g: string | null | undefined): string | null {
+    const t = g?.trim().toUpperCase();
+    if (!t) return null;
+    if (t === 'M' || t === 'MALE') return 'MALE';
+    if (t === 'F' || t === 'FEMALE') return 'FEMALE';
+    return t;
+}
+
 export function initialsOf(name: string): string {
     return name
         .split(/\s+/)
@@ -91,7 +100,7 @@ export interface ExamDocPageInput {
          * standard notice for the class, ending with the schedule's results / PTM line.
          */
         backNotice?: { subtitle: string | null; items: string[] } | null;
-        /** TAFSD-632: REPORT BY on a statement of entry ("7:45 AM"). Empty: a dash. */
+        /** TAFSD-632: REPORT BY on a statement of entry, and an admit card (TAFSD-636) ("7:45 AM"). Empty: a dash. */
         reportingTime?: string | null;
         campusName: string;
         campusAddress: string | null;
@@ -168,11 +177,12 @@ export function buildExamDocPage(p: ExamDocPageInput): ExamDocPage {
         name: s.fullName.toUpperCase(),
         father: s.father.toUpperCase(),
         dob: s.dob ? dmy(iso(s.dob)) : '',
-        gender: s.gender ? s.gender.trim().charAt(0).toUpperCase() : null,
+        gender: genderLabel(s.gender),
         group: secondary ? examGroup(p.classId, s.discipline) : '',
         // TAFSD-632: a statement of entry prints the student's discipline as it is on file.
         discipline: secondary ? '' : (s.discipline?.trim() ?? '').toUpperCase(),
-        reportingTime: secondary ? '' : (schedule.reportingTime?.trim() ?? '').toUpperCase(),
+        // TAFSD-636: on the admit card too, beside GROUP.
+        reportingTime: (schedule.reportingTime?.trim() ?? '').toUpperCase(),
         photo: p.photo,
         initials: initialsOf(s.fullName),
         papers,
