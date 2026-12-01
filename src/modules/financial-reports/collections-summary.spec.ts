@@ -1,6 +1,7 @@
 import {
   addSplit,
   classifyAllocation,
+  collectionParts,
   depositMatchesBuckets,
   emptySplit,
   feeMonthsLabel,
@@ -247,5 +248,56 @@ describe('Collections Summary', () => {
     ).toBe('Jul 2026 – Aug 2026, Dec 2026 – Jan 2027');
     expect(feeMonthsLabel([m(2026, 12)])).toBe('Dec 2026');
     expect(feeMonthsLabel([])).toBe('');
+  });
+
+  describe('money parts (group by money)', () => {
+    const mixed = () =>
+      summarizeDeposit(
+        deposit(
+          [
+            head(7_500, m(2026, 8), '2026-08-01', '2026-09-01'),
+            head(10_000, SEP_2026, '2026-09-01'),
+            head(10_000, m(2026, 10), '2026-09-01'),
+            head(10_000, m(2026, 11), '2026-09-01'),
+            {
+              type: 'LATE_FEE',
+              amount: 500,
+              feeMonth: null,
+              headFeeDate: null,
+              voucherFeeDate: '2026-09-01',
+            },
+          ],
+          { totalAmount: 40_000, excessAmount: 2_000 },
+        ),
+      );
+
+    it('puts each rupee in one part, with the months that part paid', () => {
+      const parts = collectionParts(mixed());
+      expect(parts).toEqual([
+        { part: 'CURRENT', amount: 10_000, feeMonths: [SEP_2026] },
+        { part: 'DEFAULTERS', amount: 7_500, feeMonths: [m(2026, 8)] },
+        {
+          part: 'ADVANCE',
+          amount: 20_000,
+          feeMonths: [m(2026, 10), m(2026, 11)],
+        },
+        { part: 'LATE_FEE', amount: 500, feeMonths: [] },
+        { part: 'TO_CREDIT', amount: 2_000, feeMonths: [] },
+      ]);
+      expect(parts.reduce((t, p) => t + p.amount, 0)).toBe(40_000);
+    });
+
+    it('a bucket filter keeps only those buckets', () => {
+      expect(
+        collectionParts(mixed(), ['ADVANCE', 'DEFAULTERS']).map((p) => p.part),
+      ).toEqual(['DEFAULTERS', 'ADVANCE']);
+    });
+
+    it('money with no allocation is its own part', () => {
+      const s = summarizeDeposit(deposit([], { totalAmount: 5_000 }));
+      expect(collectionParts(s)).toEqual([
+        { part: 'UNALLOCATED', amount: 5_000, feeMonths: [] },
+      ]);
+    });
   });
 });

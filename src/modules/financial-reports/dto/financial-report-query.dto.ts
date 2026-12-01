@@ -23,8 +23,10 @@ import { FEE_POSITION_LAYOUTS, type FeePositionLayout } from '../fee-position';
 import {
   COLLECTION_BUCKETS,
   COLLECTION_GROUP_BY,
+  COLLECTION_SUMMARY_BY,
   type CollectionBucket,
   type CollectionGroupBy,
+  type CollectionSummaryBy,
 } from '../collections-summary';
 
 function toOptionalBoolean({ value }: { value: unknown }): boolean | undefined {
@@ -633,6 +635,15 @@ export class ListCollectionsQueryDto extends ListDepositsQueryDto {
 
   /** Rows of the summary table. Default: day. */
   @IsOptional()
+  @IsIn(COLLECTION_SUMMARY_BY)
+  summary_by?: CollectionSummaryBy;
+
+  /**
+   * The payments list in groups, each a heading, its payments and a
+   * subtotal, as on the other reports. Default: money (current month,
+   * defaulters, advance, late fee).
+   */
+  @IsOptional()
   @IsIn(COLLECTION_GROUP_BY)
   group_by?: CollectionGroupBy;
 }
@@ -647,7 +658,7 @@ export class ExportCollectionsQueryDto extends ListCollectionsQueryDto {
   @IsIn(['A4', 'A3'])
   paper?: 'A4' | 'A3';
 
-  /** payments (default): a row per payment; summary: a row per group_by group. */
+  /** payments (default): the payments list, in its group_by groups; summary: a row per summary_by group. */
   @IsOptional()
   @IsIn(['payments', 'summary'])
   view?: 'payments' | 'summary';

@@ -83,14 +83,20 @@ import {
 } from './consolidated-recoveries';
 import {
   COLLECTION_BUCKET_LABELS,
+  COLLECTION_PARTS,
+  COLLECTION_PART_LABELS,
   addSplit,
+  collectionParts,
   depositMatchesBuckets,
   emptySplit,
   feeMonthsLabel,
   summarizeDeposit,
   type CollectionBucket,
   type CollectionGroupBy,
+  type CollectionPart,
+  type CollectionPartLine,
   type CollectionSplit,
+  type CollectionSummaryBy,
 } from './collections-summary';
 import {
   buildFeePositionSheets,
@@ -139,12 +145,20 @@ const SCHOOL_SHEET_TOTAL_KEYS = new Set([
 ]);
 /** Of those, the counts (no thousands format). */
 const SCHOOL_SHEET_COUNT_KEYS = new Set(['head_count', 'student_count', 'discount_count', 'payment_count']);
-/** TAFSD-640: the first column of the Collections Summary by group. */
-const COLLECTION_GROUP_HEADERS: Record<CollectionGroupBy, string> = {
+/** TAFSD-640: the first column of the Collections Summary table. */
+const COLLECTION_SUMMARY_HEADERS: Record<CollectionSummaryBy, string> = {
   day: 'Day',
   campus: 'Campus',
   class: 'Class',
   payment_method: 'Payment method',
+};
+/** TAFSD-640: the payments list's groups, in words. */
+const COLLECTION_GROUP_LABELS: Record<CollectionGroupBy, string> = {
+  none: 'None',
+  money: 'Money for',
+  class: 'Class',
+  section: 'Section',
+  family: 'Family',
 };
 /** What a student owes in one calendar month, and which fee heads it is made of. */
 type DefaulterOwedMonth = {
@@ -343,6 +357,7 @@ const COLLECTION_DEPOSIT_SELECT = {
       campuses: { select: { campus_name: true } },
       classes: { select: { description: true } },
       sections: { select: { description: true } },
+      families: { select: { id: true, household_name: true } },
     },
   },
 } satisfies Prisma.depositsSelect;
@@ -355,7 +370,15 @@ type CollectionRow = {
   split: CollectionSplit;
   feeMonths: number[];
   buckets: CollectionBucket[];
+  bucketMonths: Record<CollectionBucket, number[]>;
 };
+
+/**
+ * A line of the Collections payments list: a whole payment, or with
+ * group_by=money one money part of it.
+ */
+type CollectionLine = { row: CollectionRow; part: CollectionPartLine | null };
+type CollectionListGroup = { key: string; label: string; lines: CollectionLine[] };
 
 const MATRIX_STUDENT_SELECT = {
   cc: true,
@@ -1272,13 +1295,29 @@ export class FinancialReportsService {
     const page = query.page ?? 1;
     const limit = Math.min(query.limit ?? 50, 200);
     const totals = rows.reduce((t, r) => addSplit(t, r.split), emptySplit());
+    const groupBy = query.group_by ?? 'money';
+    // The list runs group after group; a page shows the headings of the groups
+    // it touches, each with the whole group's count and subtotal.
+    const groups = this.collectionListGroups(rows, groupBy, query.bucket);
+    const lines = groups.flatMap((g) => g.lines.map((line) => ({ line, group: g.key })));
     return {
-      items: rows.slice((page - 1) * limit, page * limit).map((r) => this.mapCollection(r)),
-      pagination: createPaginationMeta(page, limit, rows.length),
+      items: lines
+        .slice((page - 1) * limit, page * limit)
+        .map(({ line, group }) => ({ ...this.mapCollectionLine(line), group_key: group })),
+      pagination: createPaginationMeta(page, limit, lines.length),
       totals: { count: rows.length, ...this.splitOut(totals) },
-      groups: this.groupCollections(rows, query.group_by ?? 'day'),
+      group_by: groupBy,
+      list_groups: groups.map((g) => ({
+        key: g.key,
+        label: g.label,
+        count: g.lines.length,
+        amount: this.collectionLinesAmount(g.lines),
+        ...this.splitOut(g.lines.reduce((t, l) => addSplit(t, l.row.split), emptySplit())),
+      })),
+      summary: this.groupCollections(rows, query.summary_by ?? 'day'),
     };
   }
+
 
   async exportFeeHeads(
     query: ExportFeeHeadsQueryDto,
@@ -2200,13 +2239,15 @@ export class FinancialReportsService {
   }
 
   /**
-   * TAFSD-640: Collections Summary as a sheet. `payments` (default) is a row
-   * per payment, one tab per campus; `summary` is a row per group_by group.
+   * TAFSD-640: Collections Summary as a sheet. `payments` (default) is the
+   * payments list, one tab per campus, in its group_by groups (a heading, the
+   * payments, a SUBTOTAL, as on the Fee Heads and Defaulters sheets);
+   * `summary` is a row per summary_by group. The CSV stays one flat list.
    */
   async exportCollections(query: ExportCollectionsQueryDto, user: IJwtStaffPayload): Promise<ExportFile> {
     this.assertDateRange(query);
     const rows = await this.loadCollections(query, user);
-    const groupBy = query.group_by ?? 'day';
+    const groupBy = query.group_by ?? 'money';
     const anyUnallocated = rows.some((r) => r.split.unallocated !== 0);
     const money: ExportColumn[] = [
       { header: 'Cash received', key: 'total_amount', width: 14 },
@@ -2232,9 +2273,10 @@ export class FinancialReportsService {
     const stamp = `${query.from_date}-to-${query.to_date}`;
 
     if (query.view === 'summary') {
-      const groups = this.groupCollections(rows, groupBy);
+      const summaryBy = query.summary_by ?? 'day';
+      const groups = this.groupCollections(rows, summaryBy);
       const columns: ExportColumn[] = [
-        { header: COLLECTION_GROUP_HEADERS[groupBy], key: 'group_label', width: 24 },
+        { header: COLLECTION_SUMMARY_HEADERS[summaryBy], key: 'group_label', width: 24 },
         { header: 'Payments', key: 'payment_count', width: 10 },
         ...money,
       ];
@@ -2246,16 +2288,19 @@ export class FinancialReportsService {
       return this.buildSchoolExportFile(
         'Collections',
         'COLLECTIONS SUMMARY',
-        `collections-summary-${groupBy}-${stamp}`,
+        `collections-summary-${summaryBy}-${stamp}`,
         columns,
         data,
         query,
-        [...filterWords, `GROUPED BY: ${COLLECTION_GROUP_HEADERS[groupBy].toUpperCase()}`],
+        [...filterWords, `SUMMARY BY: ${COLLECTION_SUMMARY_HEADERS[summaryBy].toUpperCase()}`],
         user,
       );
     }
 
-    const columns: ExportColumn[] = [
+    // With group_by=money a line is one part of a payment: its amount, and
+    // the whole payment beside it for reference (not totalled).
+    const byMoney = groupBy === 'money';
+    const lead: ExportColumn[] = [
       { header: 'Deposit date', key: 'deposit_date', width: 20 },
       { header: 'CC', key: 'cc', width: 10 },
       { header: 'GR', key: 'gr_number', width: 12 },
@@ -2265,32 +2310,86 @@ export class FinancialReportsService {
       { header: 'Section', key: 'section', width: 12 },
       { header: 'Payment method', key: 'payment_method', width: 16 },
       { header: 'Fee months paid', key: 'fee_months', width: 26 },
-      ...money,
     ];
-    const data = rows.map((r) => {
-      const item = this.mapCollection(r);
+    const tail: ExportColumn[] = byMoney
+      ? [
+          { header: 'Amount', key: 'amount', width: 14 },
+          { header: 'Whole payment', key: 'payment_total', width: 14 },
+        ]
+      : money;
+    // The CSV is one flat list, so it names each line's group in a column.
+    const groupColumn: ExportColumn[] =
+      groupBy === 'none' ? [] : [{ header: COLLECTION_GROUP_LABELS[groupBy], key: 'group_label', width: 24 }];
+    const dataOf = (line: CollectionLine, groupLabel: string, forSheet: boolean) => {
+      const item = this.mapCollectionLine(line);
       return {
-        deposit_date: item.deposit_date,
+        ...(forSheet ? {} : groupBy === 'none' ? {} : { group_label: groupLabel }),
+        deposit_date: forSheet ? this.formatPktDateTime(line.row.deposit.deposit_date) : item.deposit_date,
         cc: item.cc,
         gr_number: item.gr_number ?? '',
         student_name: item.student_name,
         campus: item.campus,
         class_name: item.class_name,
         section: item.section,
-        payment_method: item.payment_method ?? '',
+        payment_method: forSheet
+          ? (item.payment_method ?? '').replace(/_/g, ' ').toUpperCase()
+          : (item.payment_method ?? ''),
         fee_months: item.fee_months,
-        ...moneyOf(r.split),
-      };
-    });
+        ...(byMoney
+          ? { amount: item.amount, payment_total: this.roundMoney(item.cash + item.from_credit) }
+          : moneyOf(line.row.split)),
+      } as Record<string, string | number>;
+    };
+
+    const groups = this.collectionListGroups(rows, groupBy, query.bucket);
+    const csvRows = groups.flatMap((g) => g.lines.map((line) => dataOf(line, g.label, false)));
+
+    // Excel / PDF: a tab per campus, the groups inside it.
+    let sheets: SchoolSheet[] | undefined;
+    if (groupBy !== 'none' && query.format !== 'csv') {
+      // The campus is each tab's own line. Whole payment is money but not
+      // totalled: a payment split across groups would count more than once.
+      const sheetColumns: SchoolSheetColumn[] = [...lead.filter((c) => c.key !== 'campus'), ...tail].map((c) => ({
+        ...c,
+        total: SCHOOL_SHEET_TOTAL_KEYS.has(c.key),
+        money:
+          c.key === 'payment_total' || (SCHOOL_SHEET_TOTAL_KEYS.has(c.key) && !SCHOOL_SHEET_COUNT_KEYS.has(c.key)),
+      }));
+      const tabs = await this.campusTabs();
+      const byCampus = new Map<string, CollectionRow[]>();
+      for (const r of rows) {
+        const campus = r.deposit.students.campuses?.campus_name?.trim() || 'Unassigned';
+        if (!byCampus.has(campus)) byCampus.set(campus, []);
+        byCampus.get(campus)!.push(r);
+      }
+      sheets = [...byCampus.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([campus, campusRows]) => {
+          const groupList = this.collectionListGroups(campusRows, groupBy, query.bucket).map((g) => ({
+            label: g.label.toUpperCase(),
+            rows: g.lines.map((line) => dataOf(line, g.label, true)),
+          }));
+          return {
+            tab: tabs.get(campus) ?? campus,
+            campus: campusLine(campus),
+            columns: sheetColumns,
+            groups: groupList,
+            rows: groupList.flatMap((g) => g.rows),
+            rowNoun: ['PAYMENT', 'PAYMENTS'] as [string, string],
+          };
+        });
+    }
+
     return this.buildSchoolExportFile(
       'Collections',
       'COLLECTIONS SUMMARY',
-      `collections-summary-${stamp}`,
-      columns,
-      data,
+      `collections-summary-${groupBy === 'none' ? '' : `by-${groupBy}-`}${stamp}`,
+      [...(query.format === 'csv' ? groupColumn : []), ...lead, ...tail],
+      csvRows,
       query,
-      filterWords,
+      [...filterWords, ...(groupBy === 'none' ? [] : [`GROUPED BY: ${COLLECTION_GROUP_LABELS[groupBy].toUpperCase()}`])],
       user,
+      sheets,
     );
   }
 
@@ -2339,16 +2438,21 @@ export class FinancialReportsService {
         })),
       });
       if (!depositMatchesBuckets(summary, query.bucket)) continue;
-      const { id: _id, feeMonths, buckets, ...split } = summary;
-      rows.push({ deposit: d, day, split, feeMonths, buckets });
+      const { id: _id, feeMonths, buckets, bucketMonths, ...split } = summary;
+      rows.push({ deposit: d, day, split, feeMonths, buckets, bucketMonths });
     }
     return rows;
   }
 
-  private mapCollection(r: CollectionRow) {
+  /**
+   * A line as the page shows it. `amount` is the line's money: the part's,
+   * or for a whole payment what it brought in (cash + family credit spent).
+   */
+  private mapCollectionLine({ row: r, part }: CollectionLine) {
     const d = r.deposit;
     return {
-      id: d.id,
+      id: part ? `${d.id}:${part.part}` : String(d.id),
+      deposit_id: d.id,
       deposit_date: this.formatDateTime(d.deposit_date),
       cc: d.students.cc,
       gr_number: d.students.gr_number,
@@ -2359,14 +2463,95 @@ export class FinancialReportsService {
       payment_method: d.payment_method,
       bank_name: d.bank_name,
       reference_number: d.reference_number,
-      fee_months: feeMonthsLabel(r.feeMonths),
+      part: part?.part ?? null,
+      amount: part ? part.amount : this.roundMoney(r.split.cash + r.split.fromCredit),
+      fee_months: feeMonthsLabel(part ? part.feeMonths : r.feeMonths),
       buckets: r.buckets,
       ...this.splitOut(r.split),
     };
   }
 
+  private collectionLinesAmount(lines: CollectionLine[]): number {
+    return this.roundMoney(
+      lines.reduce((t, l) => t + (l.part ? l.part.amount : l.row.split.cash + l.row.split.fromCredit), 0),
+    );
+  }
+
+  /**
+   * The payments list in groups, as on the Fee Heads / Defaulters sheets:
+   * money in COLLECTION_PARTS order, one line per part of a payment; class in
+   * level order (classes.id), then section; family by household name. Payments
+   * keep their date order inside a group. `none` is one unnamed group.
+   */
+  private collectionListGroups(
+    rows: CollectionRow[],
+    groupBy: CollectionGroupBy,
+    wanted?: readonly CollectionBucket[],
+  ): CollectionListGroup[] {
+    if (groupBy === 'none') {
+      return rows.length ? [{ key: 'all', label: '', lines: rows.map((row) => ({ row, part: null })) }] : [];
+    }
+    if (groupBy === 'money') {
+      const byPart = new Map<CollectionPart, CollectionLine[]>(COLLECTION_PARTS.map((p) => [p, []]));
+      for (const row of rows) {
+        for (const part of collectionParts({ ...row.split, bucketMonths: row.bucketMonths }, wanted)) {
+          byPart.get(part.part)!.push({ row, part });
+        }
+      }
+      return COLLECTION_PARTS.filter((p) => byPart.get(p)!.length > 0).map((p) => ({
+        key: p,
+        label: COLLECTION_PART_LABELS[p],
+        lines: byPart.get(p)!,
+      }));
+    }
+
+    const byKey = new Map<string, CollectionListGroup & { sort: Array<number | string> }>();
+    for (const row of rows) {
+      const st = row.deposit.students;
+      const classId = st.class_id ?? Number.MAX_SAFE_INTEGER;
+      const className = st.classes?.description?.trim() || 'No class';
+      const section = st.sections?.description?.trim() ?? '';
+      let key: string;
+      let label: string;
+      let sort: Array<number | string>;
+      if (groupBy === 'class') {
+        key = String(classId);
+        label = `Class ${className}`;
+        sort = [classId];
+      } else if (groupBy === 'section') {
+        key = `${classId}:${section}`;
+        label = `${className} ${section || '(no section)'}`;
+        sort = [classId, section];
+      } else {
+        const fam = st.families;
+        const name = fam?.household_name?.trim() ?? '';
+        key = fam ? `f${fam.id}` : 'none';
+        label = fam ? `${name} · #${fam.id}` : 'No family on file';
+        sort = [fam ? name.toUpperCase() : '\uffff', fam?.id ?? 0];
+      }
+      let g = byKey.get(key);
+      if (!g) {
+        g = { key, label, sort, lines: [] };
+        byKey.set(key, g);
+      }
+      g.lines.push({ row, part: null });
+    }
+    const cmp = (a: Array<number | string>, b: Array<number | string>) => {
+      for (let i = 0; i < a.length; i++) {
+        if (a[i] === b[i]) continue;
+        return typeof a[i] === 'number' && typeof b[i] === 'number'
+          ? (a[i] as number) - (b[i] as number)
+          : String(a[i]).localeCompare(String(b[i]));
+      }
+      return 0;
+    };
+    return [...byKey.values()]
+      .sort((a, b) => cmp(a.sort, b.sort))
+      .map(({ key, label, lines }) => ({ key, label, lines }));
+  }
+
   /** One row per day / campus / class / payment method, in that group's order. */
-  private groupCollections(rows: CollectionRow[], groupBy: CollectionGroupBy) {
+  private groupCollections(rows: CollectionRow[], groupBy: CollectionSummaryBy) {
     const groups = new Map<string, { key: string; label: string; count: number; split: CollectionSplit }>();
     for (const r of rows) {
       const d = r.deposit;
