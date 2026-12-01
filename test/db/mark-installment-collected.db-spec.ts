@@ -53,7 +53,7 @@ async function payrollLine(employeeId: number, periodStart: Date, extra: Partial
     const end = new Date(Date.UTC(periodStart.getUTCFullYear(), periodStart.getUTCMonth() + 1, 25));
     const run = await prisma.payroll_runs.upsert({
         where: {
-            campus_id_period_start_period_end_is_test_kind: { campus_id: CAMPUS_A, period_start: periodStart, period_end: end, is_test: false, kind: 'REGULAR' },
+            run_slot: { campus_id: CAMPUS_A, period_start: periodStart, period_end: end, is_test: false, kind: 'REGULAR', group_name: '' },
         },
         update: {},
         create: { campus_id: CAMPUS_A, period_start: periodStart, period_end: end },
