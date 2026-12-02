@@ -384,6 +384,72 @@ describe('VouchersService — supersession by fee date', () => {
       );
       expect(auditEvents.some((e) => e.entity_id === '42' && e.new_value === 'OVERDUE')).toBe(true);
     });
+
+    // TAFSD-646: deleting bulk job #167's vouchers left 47 heads due on the deleted
+    // vouchers' 8 Dec instead of their restored November vouchers' 9 Nov.
+    it("gives the reactivated voucher's heads back that voucher's dates", async () => {
+      const v42 = {
+        id: 42,
+        issue_date: new Date('2026-11-06'),
+        due_date: new Date('2026-11-09'),
+        validity_date: new Date('2026-11-12'),
+      };
+      const studentFeesUpdateMany = jest.fn().mockResolvedValue({ count: 1 });
+      const tx: any = {
+        vouchers: {
+          findMany: jest.fn().mockResolvedValue([v42]),
+          update: jest.fn().mockResolvedValue({ id: 42, voucher_number: 'V42' }),
+          delete: jest.fn().mockResolvedValue({ id: 500, voucher_number: 'V500' }),
+        },
+        voucher_heads: {
+          findMany: jest.fn().mockImplementation((args: any) => {
+            if (args?.where?.voucher_id?.not != null) return Promise.resolve([]);
+            if (args?.where?.voucher_id?.in) return Promise.resolve([{ student_fee_id: 4241 }]);
+            if (args?.where?.voucher_id === 42) {
+              return Promise.resolve([{ id: 20, student_fee_id: 4241, net_amount: 1000 }]);
+            }
+            return Promise.resolve([]);
+          }),
+          deleteMany: jest.fn().mockResolvedValue({ count: 2 }),
+          updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+          update: jest.fn().mockResolvedValue({}),
+        },
+        deposit_allocations: {
+          deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+          groupBy: jest.fn().mockResolvedValue([]),
+          aggregate: jest.fn().mockResolvedValue({ _sum: { amount: null } }),
+        },
+        voucher_arrear_surcharges: { findMany: jest.fn().mockResolvedValue([]) },
+        student_fees: {
+          findMany: jest.fn().mockResolvedValue([{ id: 4241, amount: 1000, amount_paid: 0, status: 'ISSUED' }]),
+          update: jest.fn().mockResolvedValue({}),
+          updateMany: studentFeesUpdateMany,
+          deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+          findFirst: jest.fn(),
+          findUnique: jest.fn(),
+        },
+      };
+
+      // V500 (the deleted December voucher) carried its own head plus V42's
+      // November head 4241 as an arrear.
+      const deleted = {
+        id: 500,
+        student_id: 7000,
+        voucher_number: 'V500',
+        fee_date: new Date('2026-12-01'),
+        voucher_heads: [
+          { student_fee_id: 4300, student_fees: { fee_date: new Date('2026-12-01'), description_prefix: null } },
+          { student_fee_id: 4241, student_fees: { fee_date: new Date('2026-11-01'), description_prefix: null } },
+        ],
+      };
+
+      await (svc() as any)._destroyVoucherInTx(500, deleted, tx, true, []);
+
+      expect(studentFeesUpdateMany).toHaveBeenCalledWith({
+        where: { id: { in: [4241] }, is_discount: false, status: { in: ['ISSUED', 'PARTIALLY_PAID'] } },
+        data: { issue_date: v42.issue_date, due_date: v42.due_date, validity_date: v42.validity_date },
+      });
+    });
   });
 
 

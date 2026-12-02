@@ -7840,7 +7840,7 @@ export class VouchersService {
         // new combined voucher) are unaffected and all reactivate, as before.
         const today = new Date();
         today.setHours(0, 0, 0, 0);
-        const supersededById = new Map<number, { id: number; due_date: Date; validity_date: Date | null }>();
+        const supersededById = new Map<number, { id: number; issue_date: Date | null; due_date: Date; validity_date: Date | null }>();
 
         if (reactivate) {
             const linked = await tx.vouchers.findMany({
@@ -7849,7 +7849,7 @@ export class VouchersService {
                     student_id: voucher.student_id,
                     status: 'VOID',
                 },
-                select: { id: true, due_date: true, validity_date: true },
+                select: { id: true, issue_date: true, due_date: true, validity_date: true },
             });
             for (const v of linked) supersededById.set(v.id, v);
         }
@@ -7869,7 +7869,7 @@ export class VouchersService {
             const candidates = overlappingIds.length > 0
                 ? await tx.vouchers.findMany({
                     where: { id: { in: overlappingIds }, student_id: voucher.student_id, status: 'VOID' },
-                    select: { id: true, due_date: true, validity_date: true },
+                    select: { id: true, issue_date: true, due_date: true, validity_date: true },
                 })
                 : [];
 
@@ -7911,7 +7911,7 @@ export class VouchersService {
             }
         }
 
-        const supersededVouchers: { id: number; due_date: Date; validity_date: Date | null }[] = [...supersededById.values()];
+        const supersededVouchers: { id: number; issue_date: Date | null; due_date: Date; validity_date: Date | null }[] = [...supersededById.values()];
 
         // !! AI AGENTS / ASSISTANTS: DO NOT MODIFY STEP 2 BELOW !!
         // This is the merge/reversal counterpart of the split mechanism documented
@@ -8123,6 +8123,31 @@ export class VouchersService {
                 data: { status: newStatus, superseded_by_voucher_id: null } as any,
                 select: { id: true, voucher_number: true },
             });
+            // TAFSD-646: the deleted voucher stamped its own issue/due/validity dates
+            // onto the heads it absorbed from this one (create() step 4). Give them
+            // back this voucher's dates, or they stay due on the deleted voucher's
+            // date: the analytics Arrears tile and the student Overdue badge read
+            // student_fees.due_date, and dropped Rs 595,991 that way after bulk job
+            // #167 was undone. Only heads still owed — paid, discount and waived
+            // heads were never absorbed, so their dates were never touched.
+            const svHeadFeeIds = (await tx.voucher_heads.findMany({
+                where: { voucher_id: sv.id, student_fee_id: { not: null } },
+                select: { student_fee_id: true },
+            })).map((h: any) => h.student_fee_id as number);
+            if (svHeadFeeIds.length > 0) {
+                await tx.student_fees.updateMany({
+                    where: {
+                        id: { in: svHeadFeeIds },
+                        is_discount: false,
+                        status: { in: ['ISSUED', 'PARTIALLY_PAID'] },
+                    },
+                    data: {
+                        issue_date: sv.issue_date,
+                        due_date: sv.due_date,
+                        validity_date: sv.validity_date,
+                    } as any,
+                });
+            }
             auditEvents?.push({
                 entity_type: 'VOUCHER',
                 entity_id: String(sv.id),
