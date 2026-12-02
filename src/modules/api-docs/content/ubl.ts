@@ -48,8 +48,8 @@ const slabRows = UBL_1BILL_CHARGE_SLABS.map((s, i) => {
 
 const PAYMENT_METHOD_MEANING: Record<string, string> = {
   CASH: 'Cash at a branch counter',
-  CHEQUE: 'Cheque (send `instrument_number`)',
-  PAY_ORDER: 'Pay order or demand draft (send `instrument_number`)',
+  CHEQUE: 'Cheque (`instrument_number` if available)',
+  PAY_ORDER: 'Pay order or demand draft (`instrument_number` if available)',
   ACCOUNT_TRANSFER: 'Debit from the payer\'s account (net banking, the UBL app, or a teller debit at the counter)',
   DEBIT_CARD: 'Debit card (UBL does not process these today)',
   CREDIT_CARD: 'Credit card (UBL does not process these today)',
@@ -293,10 +293,10 @@ export const UBL_DOC: ApiDoc = {
             ['`voucher_number`', 'Advised', 'From the inquiry. If sent and a newer voucher exists, code `07`'],
             ['`branch_code`', 'OTC', 'UBL branch'],
             ['`payer_bank_code`, `payer_bank_name`', '1Bill', 'Bank or wallet the payer paid from'],
-            ['`instrument_number`', 'Cheque / PO', 'Required for `CHEQUE` and `PAY_ORDER`'],
+            ['`instrument_number`', 'No', 'Cheque or pay-order number, if available. Optional for every method'],
           ],
         },
-        { type: 'p', text: 'Optional fields sent as `"{}"`, `""` or `null` are treated as not sent.' },
+        { type: 'p', text: 'Optional fields sent as `"{}"`, `{}`, `""` or `null` are treated as not sent.' },
         { type: 'table', head: ['payment_method', 'Meaning'], rows: methodRows },
         {
           type: 'table',
@@ -322,7 +322,7 @@ export const UBL_DOC: ApiDoc = {
         {
           type: 'code',
           title: 'Failures',
-          code: '{ "response_code": "06", "response_desc": "Amount does not match the payable amount", "amount_payable": 90053 }\n{ "response_code": "08", "response_desc": "Duplicate transaction; already posted",\n  "transaction_id": "UBL20261005110000123", "tafs_receipt_id": "48215" }\n{ "response_code": "09", "response_desc": "instrument_number is required for CHEQUE and PAY_ORDER" }',
+          code: '{ "response_code": "06", "response_desc": "Amount does not match the payable amount", "amount_payable": 90053 }\n{ "response_code": "08", "response_desc": "Duplicate transaction; already posted",\n  "transaction_id": "UBL20261005110000123", "tafs_receipt_id": "48215" }\n{ "response_code": "09", "response_desc": "channel is required for a CC: OTC, APP or INTERNET_BANKING" }',
         },
       ],
       subsections: [

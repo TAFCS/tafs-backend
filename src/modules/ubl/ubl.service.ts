@@ -290,9 +290,7 @@ export class UblService {
                     response_desc: `payment_method is required for a CC payment: ${UBL_PAYMENT_METHODS.join(', ')}`,
                 });
             }
-            if ((method === 'CHEQUE' || method === 'PAY_ORDER') && !dto.instrument_number) {
-                return reply('INVALID_REQUEST', { response_desc: 'instrument_number is required for CHEQUE and PAY_ORDER' });
-            }
+            // instrument_number is optional for every method, cheques included (agreed with UBL; TAFSD-645).
             if (oneBill && dto.channel && dto.channel !== 'ONEBILL') {
                 return reply('INVALID_REQUEST', { response_desc: 'A 1Bill consumer number is always channel ONEBILL' });
             }

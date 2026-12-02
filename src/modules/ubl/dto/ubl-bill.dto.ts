@@ -31,9 +31,14 @@ export const UBL_ONEBILL_METHOD = 'ONEBILL' as const;
 export const UBL_ALL_PAYMENT_METHODS = [...UBL_PAYMENT_METHODS, UBL_ONEBILL_METHOD] as const;
 export type UblAnyPaymentMethod = (typeof UBL_ALL_PAYMENT_METHODS)[number];
 
-/** UBL's middleware sends "{}" (and sometimes "" or "null") for a field it has no value for. */
+/**
+ * UBL's middleware sends "{}" (and sometimes "" or "null") for a field it has
+ * no value for, and may send an actual empty JSON object or array.
+ */
 export function ublBlankToUndefined(value: unknown): unknown {
     if (value === null || value === undefined) return undefined;
+    if (Array.isArray(value)) return value.length === 0 ? undefined : value;
+    if (typeof value === 'object') return Object.keys(value as object).length === 0 ? undefined : value;
     if (typeof value !== 'string') return value;
     const v = value.trim();
     if (v === '' || v === '{}' || v.toLowerCase() === 'null') return undefined;
@@ -136,7 +141,7 @@ export class UblBillPaymentDto {
     @MaxLength(100)
     payer_bank_name?: string;
 
-    /** Required when payment_method is CHEQUE or PAY_ORDER. */
+    /** Cheque / pay-order number. Optional for every payment method (TAFSD-645). */
     @Blank()
     @IsOptional()
     @IsString()

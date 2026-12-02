@@ -59,6 +59,14 @@ describe('UblBillPaymentDto (TAFSD-538)', () => {
         );
     });
 
+    // TAFSD-645: a blank instrument_number is "not sent", however UBL encodes it.
+    it.each([undefined, null, '', '  ', '{}', 'null', {}, []])('accepts a CHEQUE with instrument_number %j', async (blank) => {
+        const body: Record<string, unknown> = { ...ublLog('CHEQUE'), consumer_number: '8088', channel: 'OTC', instrument_number: blank };
+        const { dto, errors } = await check(body);
+        expect(errors).toEqual([]);
+        expect(dto.instrument_number).toBeUndefined();
+    });
+
     it('keeps real values in the optional text fields', async () => {
         const { dto } = await check({ ...ublLog('ONEBILL'), payer_bank_code: ' MCB ', instrument_number: '000123' });
         expect(dto.payer_bank_code).toBe('MCB');
@@ -68,7 +76,7 @@ describe('UblBillPaymentDto (TAFSD-538)', () => {
 
 describe('UBL field helpers', () => {
     it('blank markers become undefined', () => {
-        for (const v of ['', '  ', '{}', 'null', 'NULL', null, undefined]) expect(ublBlankToUndefined(v)).toBeUndefined();
+        for (const v of ['', '  ', '{}', 'null', 'NULL', null, undefined, {}, []]) expect(ublBlankToUndefined(v)).toBeUndefined();
         expect(ublBlankToUndefined('0')).toBe('0');
     });
     it('compact dates are Pakistan time', () => {

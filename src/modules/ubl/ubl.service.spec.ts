@@ -366,10 +366,25 @@ describe('UblService', () => {
         expect(prisma.deposits.update.mock.calls[0][0].data.remarks).toContain('UBL ONEBILL');
     });
 
-    it('requires an instrument number for cheques', async () => {
-        const { svc } = build();
-        const res: any = await svc.billPayment(pay({ payment_method: 'CHEQUE' }));
-        expect(res.response_code).toBe('09');
+    // TAFSD-645: instrument_number is optional for every method, cheques and pay orders included.
+    it.each(['CHEQUE', 'PAY_ORDER'])('books a CC %s payment with no instrument number', async (method) => {
+        const { svc, prisma, vouchers } = build();
+        const res: any = await svc.billPayment(
+            pay({ consumer_number: '8088', channel: 'OTC', payment_method: method, amount: 90000, instrument_number: undefined }),
+        );
+        expect(res.response_code).toBe('00');
+        expect(vouchers.recordDeposit).toHaveBeenCalled();
+        expect(prisma.ubl_transactions.create.mock.calls[0][0].data.instrument_number).toBeNull();
+    });
+
+    it('keeps the instrument number on the log and the deposit note when sent', async () => {
+        const { svc, prisma } = build();
+        const res: any = await svc.billPayment(
+            pay({ consumer_number: '8088', channel: 'OTC', payment_method: 'CHEQUE', amount: 90000, instrument_number: '000123' }),
+        );
+        expect(res.response_code).toBe('00');
+        expect(prisma.ubl_transactions.create.mock.calls[0][0].data.instrument_number).toBe('000123');
+        expect(prisma.deposits.update.mock.calls[0][0].data.remarks).toContain('instrument 000123');
     });
 
     // TAFSD-538: UBL sends payment_method ONEBILL (or nothing) on 1Bill payments.
