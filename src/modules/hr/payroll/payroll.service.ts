@@ -14,7 +14,9 @@ import {
   GenerateCustomPayrollRunDto,
   GeneratePayrollRunDto,
   ListPayrollRunsQueryDto,
+  PayrollRunStaffFilters,
   PayrollRunType,
+  PayrollSubtypeFilter,
   SearchPayrollRunsQueryDto,
 } from './dto/payroll.dto';
 import { DisbursePayrollLineDto, ExcludePayrollLineDto, SettlePayrollLineDto } from './dto/payroll-self.dto';
@@ -2923,12 +2925,27 @@ export class PayrollService {
   }
 
   /**
-   * TAFSD-641: runs with at least one employee from these segments. A run has
-   * no segment of its own (a campus run spans all of them), so this goes by
-   * the segment each employee on the run is in now.
+   * TAFSD-641: runs with at least one employee who fits every staff filter
+   * picked (segment, department, category, subtype). A run has none of these
+   * of its own (a campus run spans them all), so this goes by where each
+   * employee on the run is now. Null when no staff filter is set.
    */
-  private runSegmentWhere(segmentIds: number[]): Prisma.payroll_runsWhereInput {
-    return { payroll_run_lines: { some: { employee_profiles: { segment_id: { in: segmentIds } } } } };
+  private runStaffWhere(f: PayrollRunStaffFilters): Prisma.payroll_runsWhereInput | null {
+    const employee: Prisma.employee_profilesWhereInput[] = [];
+    if (f.segment_id?.length) employee.push({ segment_id: { in: f.segment_id } });
+    if (f.department_id?.length) employee.push({ department_id: { in: f.department_id } });
+    if (f.staff_category_id?.length) employee.push({ staff_category_id: { in: f.staff_category_id } });
+    if (f.subtype?.length) {
+      const named = f.subtype.filter((t): t is Exclude<PayrollSubtypeFilter, 'UNCLASSIFIED'> => t !== 'UNCLASSIFIED');
+      const or: Prisma.employee_profilesWhereInput[] = [];
+      if (named.length) or.push({ employment_subtype: { in: named } });
+      // As on the Employee Directory: unclassified is an ACTIVE employee with
+      // no subtype yet (anyone who has left has none either).
+      if (f.subtype.includes('UNCLASSIFIED')) or.push({ employment_subtype: null, employment_status: 'ACTIVE' });
+      employee.push({ OR: or });
+    }
+    if (employee.length === 0) return null;
+    return { payroll_run_lines: { some: { employee_profiles: { AND: employee } } } };
   }
 
   /** TAFSD-641: every filter is multi-select, and an empty one means all. */
@@ -2953,7 +2970,8 @@ export class PayrollService {
       });
     }
 
-    if (query.segment_id?.length) and.push(this.runSegmentWhere(query.segment_id));
+    const staff = this.runStaffWhere(query);
+    if (staff) and.push(staff);
 
     const runs = await this.prisma.payroll_runs.findMany({
       where: { AND: and },
@@ -3005,7 +3023,7 @@ export class PayrollService {
       where: {
         AND: [
           this.runCampusWhere(user, query.campus_id),
-          ...(query.segment_id?.length ? [this.runSegmentWhere(query.segment_id)] : []),
+          ...[this.runStaffWhere(query)].filter((w): w is Prisma.payroll_runsWhereInput => w !== null),
           { OR: match },
         ],
       },

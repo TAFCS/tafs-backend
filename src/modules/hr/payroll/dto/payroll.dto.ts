@@ -100,6 +100,22 @@ export class GenerateCustomPayrollRunDto {
 export const PAYROLL_RUN_TYPES = ['CAMPUS', 'SEPARATE', 'CUSTOM', 'TEST'] as const;
 export type PayrollRunType = (typeof PAYROLL_RUN_TYPES)[number];
 
+/** TAFSD-641: employment subtype filter values, as on the Employee Directory. */
+export const PAYROLL_SUBTYPE_FILTERS = ['PERMANENT', 'NON_PERMANENT', 'CONTRACTUAL', 'UNCLASSIFIED'] as const;
+export type PayrollSubtypeFilter = (typeof PAYROLL_SUBTYPE_FILTERS)[number];
+
+/**
+ * TAFSD-641: filters on the staff a run pays. A run has no segment,
+ * department, category or subtype of its own, so these match a run with at
+ * least one employee who fits every one picked.
+ */
+export interface PayrollRunStaffFilters {
+  segment_id?: number[];
+  department_id?: number[];
+  staff_category_id?: number[];
+  subtype?: PayrollSubtypeFilter[];
+}
+
 /** Every filter is multi-select; an empty one means all (TAFSD-641). */
 export class ListPayrollRunsQueryDto {
   @IsOptional()
@@ -133,6 +149,25 @@ export class ListPayrollRunsQueryDto {
   @IsArray()
   @IsInt({ each: true })
   segment_id?: number[];
+
+  @IsOptional()
+  @Transform(toNumberArray)
+  @IsArray()
+  @IsInt({ each: true })
+  department_id?: number[];
+
+  @IsOptional()
+  @Transform(toNumberArray)
+  @IsArray()
+  @IsInt({ each: true })
+  staff_category_id?: number[];
+
+  /** Employment subtype; UNCLASSIFIED is an ACTIVE employee with none set. */
+  @IsOptional()
+  @Transform(toStringArray)
+  @IsArray()
+  @IsIn(PAYROLL_SUBTYPE_FILTERS, { each: true })
+  subtype?: PayrollSubtypeFilter[];
 }
 
 /** TAFSD-641: GET hr/payroll/runs/search-simple. */
@@ -153,6 +188,25 @@ export class SearchPayrollRunsQueryDto {
   @IsArray()
   @IsInt({ each: true })
   segment_id?: number[];
+
+  @IsOptional()
+  @Transform(toNumberArray)
+  @IsArray()
+  @IsInt({ each: true })
+  department_id?: number[];
+
+  @IsOptional()
+  @Transform(toNumberArray)
+  @IsArray()
+  @IsInt({ each: true })
+  staff_category_id?: number[];
+
+  /** Employment subtype; UNCLASSIFIED is an ACTIVE employee with none set. */
+  @IsOptional()
+  @Transform(toStringArray)
+  @IsArray()
+  @IsIn(PAYROLL_SUBTYPE_FILTERS, { each: true })
+  subtype?: PayrollSubtypeFilter[];
 }
 
 export class AttendanceMatrixQueryDto {

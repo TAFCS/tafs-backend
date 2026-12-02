@@ -158,21 +158,56 @@ describe('searchSimple', () => {
   });
 });
 
-describe('segment filter', () => {
+describe('staff filters (segment, department, category, subtype)', () => {
+  const staffWhere = (svc: any) => svc.prisma.payroll_runs.findMany.mock.calls[0][0].where.AND[1];
+
   it('lists runs with at least one employee from the picked segments', async () => {
     const svc = buildList();
     await svc.listRuns({ segment_id: [4, 5] }, user);
-    const [, segment] = svc.prisma.payroll_runs.findMany.mock.calls[0][0].where.AND;
-    expect(segment).toEqual({
-      payroll_run_lines: { some: { employee_profiles: { segment_id: { in: [4, 5] } } } },
+    expect(staffWhere(svc)).toEqual({
+      payroll_run_lines: { some: { employee_profiles: { AND: [{ segment_id: { in: [4, 5] } }] } } },
     });
+  });
+
+  it('one employee must fit every staff filter picked, not one employee per filter', async () => {
+    const svc = buildList();
+    await svc.listRuns({ segment_id: [2], department_id: [3], staff_category_id: [9], subtype: ['PERMANENT'] }, user);
+    expect(staffWhere(svc)).toEqual({
+      payroll_run_lines: {
+        some: {
+          employee_profiles: {
+            AND: [
+              { segment_id: { in: [2] } },
+              { department_id: { in: [3] } },
+              { staff_category_id: { in: [9] } },
+              { OR: [{ employment_subtype: { in: ['PERMANENT'] } }] },
+            ],
+          },
+        },
+      },
+    });
+  });
+
+  it('unclassified subtype means an ACTIVE employee with none set, as on the Employee Directory', async () => {
+    const svc = buildList();
+    await svc.listRuns({ subtype: ['CONTRACTUAL', 'UNCLASSIFIED'] }, user);
+    expect(staffWhere(svc).payroll_run_lines.some.employee_profiles.AND).toEqual([
+      { OR: [{ employment_subtype: { in: ['CONTRACTUAL'] } }, { employment_subtype: null, employment_status: 'ACTIVE' }] },
+    ]);
+  });
+
+  it('with no staff filter, runs are not narrowed by staff at all', async () => {
+    const svc = buildList();
+    await svc.listRuns({ status: ['DRAFT'] }, user);
+    const and = svc.prisma.payroll_runs.findMany.mock.calls[0][0].where.AND;
+    expect(and.some((w: any) => 'payroll_run_lines' in w)).toBe(false);
   });
 
   it('narrows search the same way, after the campus scope', async () => {
     const svc = buildList([7]);
-    await svc.searchSimple({ q: 'pre', segment_id: [4] }, user);
+    await svc.searchSimple({ q: 'pre', department_id: [3] }, user);
     const and = svc.prisma.payroll_runs.findMany.mock.calls[0][0].where.AND;
     expect(and[0]).toEqual({ campus_id: { in: [7] } });
-    expect(and[1]).toEqual({ payroll_run_lines: { some: { employee_profiles: { segment_id: { in: [4] } } } } });
+    expect(and[1]).toEqual({ payroll_run_lines: { some: { employee_profiles: { AND: [{ department_id: { in: [3] } }] } } } });
   });
 });
