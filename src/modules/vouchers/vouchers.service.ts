@@ -8131,9 +8131,9 @@ export class VouchersService {
             // #167 was undone. Only heads still owed — paid, discount and waived
             // heads were never absorbed, so their dates were never touched.
             const svHeadFeeIds = (await tx.voucher_heads.findMany({
-                where: { voucher_id: sv.id, student_fee_id: { not: null } },
+                where: { voucher_id: sv.id },
                 select: { student_fee_id: true },
-            })).map((h: any) => h.student_fee_id as number);
+            })).map((h: any) => h.student_fee_id).filter((fid: any): fid is number => fid != null);
             if (svHeadFeeIds.length > 0) {
                 await tx.student_fees.updateMany({
                     where: {
