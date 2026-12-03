@@ -3756,6 +3756,38 @@ model exam_document_runs {
   @@index([schedule_id, created_at])
 }
 
+/// TAFSD-661: one print job from the Issued documents page. Admit cards and statements of
+/// entry are drawn and merged into one PDF, as Bulk Voucher Issuance does for vouchers.
+model exam_print_jobs {
+  id           Int       @id @default(autoincrement())
+  /// RUNNING | DONE | PARTIAL | FAILED | INTERRUPTED
+  status       String    @default("RUNNING") @db.VarChar(20)
+  /// What was asked, e.g. "12 selected" or "All matching the filters".
+  label        String    @db.VarChar(300)
+  /// SELECTED (ticked by hand) | FILTERS (everything matching)
+  mode         String    @db.VarChar(20)
+  /// The filters as sent, kept with the report.
+  filters      Json      @default("{}")
+  skip_printed Boolean   @default(true)
+  requested    Int       @default(0)
+  printed      Int       @default(0)
+  skipped      Int       @default(0)
+  failed       Int       @default(0)
+  /// Documents drawn so far, for the progress bar.
+  processed    Int       @default(0)
+  /// [{ document_id, cc, name, schedule, class, section, doc_type, serial, outcome, reason }]
+  report       Json      @default("[]")
+  /// Private storage key of the merged PDF. Served only through the API.
+  pdf_key      String?   @db.VarChar(300)
+  error        String?
+  created_by   String    @db.VarChar(100)
+  created_at   DateTime  @default(now()) @db.Timestamp(6)
+  finished_at  DateTime? @db.Timestamp(6)
+
+  @@index([created_by, created_at(sort: Desc)])
+  @@index([created_at(sort: Desc)])
+}
+
 /// TAFSD-544: a released exam document as it appears in the family's app: the
 /// Notice Board card and the push that announced it. One per document; the card
 /// always opens the document's current PDF, so a reprint needs no new row.

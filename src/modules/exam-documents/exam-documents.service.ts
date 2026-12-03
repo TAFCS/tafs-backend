@@ -2365,6 +2365,44 @@ export class ExamDocumentsService {
         return { buffer, filename: this.filename(schedule, students.get(doc.student_id)) };
     }
 
+    /**
+     * TAFSD-661: draw documents by id for a print job: one buffer per schedule (each renders
+     * with its own papers), schedules in the order the ids first appear. The caller resolved
+     * the ids within the person's scope, and counts them printed once its merged PDF is saved.
+     * A document whose student record or schedule is gone is left out of `rendered`.
+     */
+    async renderForPrint(documentIds: number[], generatedBy: string): Promise<{ buffers: Buffer[]; rendered: number[] }> {
+        const docs = await this.prisma.exam_documents.findMany({ where: { id: { in: documentIds } } });
+        if (!docs.length) return { buffers: [], rendered: [] };
+        const schedules = new Map(
+            (
+                await this.prisma.exam_schedules.findMany({
+                    where: { id: { in: [...new Set(docs.map((d) => d.schedule_id))] } },
+                    include: SCHEDULE_INCLUDE,
+                })
+            ).map((sc) => [sc.id, sc]),
+        );
+        const students = new Map(
+            (await this.loadStudentsForSystem({ cc: { in: [...new Set(docs.map((d) => d.student_id))] } })).map((st) => [st.cc, st]),
+        );
+        const order = new Map(documentIds.map((id, i) => [id, i]));
+        const groups = new Map<number, typeof docs>();
+        for (const d of [...docs].sort((x, y) => order.get(x.id)! - order.get(y.id)!)) {
+            if (!schedules.has(d.schedule_id) || !students.has(d.student_id)) continue;
+            groups.set(d.schedule_id, [...(groups.get(d.schedule_id) ?? []), d]);
+        }
+        // TAFSD-632: the PDF names who generated it: the person printing.
+        const issuedBy = await this.issuerName(generatedBy);
+        const buffers: Buffer[] = [];
+        const rendered: number[] = [];
+        for (const [scheduleId, group] of groups) {
+            const { buffer } = await this.render(schedules.get(scheduleId)!, group, students, issuedBy);
+            buffers.push(buffer);
+            rendered.push(...group.map((d) => d.id));
+        }
+        return { buffers, rendered };
+    }
+
     /** TAFSD-630: documents a deposit issued automatically, for the reversal's message. */
     async autoIssuedByDeposit(depositId: number) {
         const docs = await this.prisma.exam_documents.findMany({
