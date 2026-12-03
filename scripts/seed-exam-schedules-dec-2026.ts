@@ -28,7 +28,7 @@ async function main() {
     for (const seed of DEC_2026_SCHEDULES) {
         const body = toUpsertBody(seed);
         const exists = await prisma.exam_schedules.findFirst({
-            where: { campus_id: body.campus_id, academic_year: body.academic_year, title: body.title, segment_line: body.segment_line },
+            where: { exam_schedule_campuses: { some: { campus_id: seed.campus_id } }, academic_year: body.academic_year, title: body.title, segment_line: body.segment_line },
             select: { id: true },
         });
         const summary = `${body.title} / ${body.segment_line}: ${body.class_ids.length} classes, ${body.papers.length} papers, ${body.notes.length} notes`;

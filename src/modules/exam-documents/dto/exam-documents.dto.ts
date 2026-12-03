@@ -91,11 +91,17 @@ export class ExamPaperDto {
     code?: string;
 }
 
+/** TAFSD-657: the campuses a schedule serves, at least one. */
+const CAMPUS_IDS_MAX = 20;
+
 export class ExamScheduleUpsertDto {
-    @ApiProperty()
-    @Type(() => Number)
-    @IsInt()
-    campus_id!: number;
+    @ApiProperty({ type: [Number], description: 'TAFSD-657: every campus the schedule serves. Students of any of them can be issued a document.' })
+    @Transform(toIntArray)
+    @IsArray()
+    @ArrayMinSize(1, { message: 'Choose at least one campus' })
+    @ArrayMaxSize(CAMPUS_IDS_MAX)
+    @IsInt({ each: true })
+    campus_ids!: number[];
 
     /** TAFSD-522: a session, "YYYY-YYYY" with consecutive years (checked in the service). */
     @ApiProperty({ example: '2026-2027' })
@@ -555,10 +561,13 @@ export class ExamFrontPreviewPaperDto {
  * may run over the limits, so the preview can show how far over they are.
  */
 export class ExamFrontNotePreviewDto {
-    @ApiProperty()
-    @Type(() => Number)
-    @IsInt()
-    campus_id!: number;
+    @ApiProperty({ type: [Number], description: "TAFSD-657: the draft's campuses. The preview lays out the one with the longest footer." })
+    @Transform(toIntArray)
+    @IsArray()
+    @ArrayMinSize(1, { message: 'Choose at least one campus' })
+    @ArrayMaxSize(CAMPUS_IDS_MAX)
+    @IsInt({ each: true })
+    campus_ids!: number[];
 
     @ApiPropertyOptional({ example: '2026-2027' })
     @IsOptional()

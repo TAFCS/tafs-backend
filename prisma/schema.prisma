@@ -167,7 +167,8 @@ model campuses {
   unconfirmed_admissions        unconfirmed_admissions[]
   users                         users[]
   vouchers                      vouchers[]
-  exam_schedules                exam_schedules[]
+  exam_schedule_campuses        exam_schedule_campuses[]
+  exam_documents                exam_documents[]
   attendance_non_enrolled_scans attendance_non_enrolled_scans[]
   ec_class_fee_schedule         ec_class_fee_schedule[]
   ec_vouchers                   ec_vouchers[]
@@ -3544,7 +3545,7 @@ model student_document_versions {
 /// are cleared through `dues_cleared_through`.
 model exam_schedules {
   id                      Int                       @id @default(autoincrement())
-  campus_id               Int
+  /// TAFSD-657: the campuses are in exam_schedule_campuses; one schedule can serve several.
   academic_year           String                    @db.VarChar(10)
   /// The assessment name, "FIRST SEMESTER ASSESSMENTS": printed on the statement of
   /// entry and admit card, in their notice line and in the release push.
@@ -3591,14 +3592,26 @@ model exam_schedules {
   updated_by              String?                   @db.VarChar(100)
   created_at              DateTime                  @default(now()) @db.Timestamp(6)
   updated_at              DateTime                  @updatedAt @db.Timestamp(6)
-  campuses                campuses                  @relation(fields: [campus_id], references: [id])
+  exam_schedule_campuses  exam_schedule_campuses[]
   exam_schedule_classes   exam_schedule_classes[]
   exam_schedule_papers    exam_schedule_papers[]
   exam_documents          exam_documents[]
   exam_schedule_fee_dates exam_schedule_fee_dates[]
   exam_document_runs      exam_document_runs[]
 
-  @@index([campus_id, academic_year])
+  @@index([academic_year])
+}
+
+/// TAFSD-657: the campuses a schedule serves. Students enrolled at any of them can be issued
+/// a document, and each document prints its own campus (exam_documents.campus_id).
+model exam_schedule_campuses {
+  schedule_id    Int
+  campus_id      Int
+  exam_schedules exam_schedules @relation(fields: [schedule_id], references: [id], onDelete: Cascade)
+  campuses       campuses       @relation(fields: [campus_id], references: [id])
+
+  @@id([schedule_id, campus_id])
+  @@index([campus_id])
 }
 
 /// TAFSD-510: the classes a schedule covers.
@@ -3669,6 +3682,9 @@ model exam_documents {
   serial_no                   Int
   class_id                    Int
   section_id                  Int?
+  /// TAFSD-657: the student's campus when it was issued, one of the schedule's. The document
+  /// prints this campus's name, address, UAN and footer, on every reprint too.
+  campus_id                   Int
   issued_at                   DateTime                      @default(now()) @db.Timestamp(6)
   issued_by                   String                        @db.VarChar(100)
   print_count                 Int                           @default(1)
@@ -3691,6 +3707,7 @@ model exam_documents {
   exam_schedules              exam_schedules                @relation(fields: [schedule_id], references: [id], onDelete: Restrict)
   students                    students                      @relation(fields: [student_id], references: [cc], onDelete: Cascade)
   classes                     classes                       @relation(fields: [class_id], references: [id])
+  campuses                    campuses                      @relation(fields: [campus_id], references: [id])
   exam_document_notifications exam_document_notifications[]
 
   @@unique([schedule_id, student_id])

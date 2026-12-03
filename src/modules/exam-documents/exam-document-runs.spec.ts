@@ -11,7 +11,7 @@ import {
     sortRunStudents,
 } from './exam-document-runs';
 
-const schedule = { campus_id: 2, class_ids: [9, 10] };
+const schedule = { campus_ids: [2], class_ids: [9, 10] };
 const enrolled = { status: 'ENROLLED', campus_id: 2, class_id: 9 };
 
 const row = (over: Partial<RunStudent>): RunStudent => ({
@@ -38,6 +38,13 @@ describe('TAFSD-543 issue run report', () => {
         expect(eligibilitySkip({ ...enrolled, class_id: 12 }, schedule)?.code).toBe('CLASS_NOT_ON_SCHEDULE');
         expect(eligibilitySkip({ ...enrolled, class_id: null }, schedule)?.code).toBe('CLASS_NOT_ON_SCHEDULE');
         expect(eligibilitySkip(enrolled, schedule)).toBeNull();
+    });
+
+    it('TAFSD-657: a schedule shared by several campuses takes students of any of them', () => {
+        const shared = { campus_ids: [2, 3], class_ids: [9, 10] };
+        expect(eligibilitySkip({ ...enrolled, campus_id: 3 }, shared)).toBeNull();
+        expect(eligibilitySkip({ ...enrolled, campus_id: 4 }, shared)?.code).toBe('OTHER_CAMPUS');
+        expect(eligibilitySkip({ ...enrolled, campus_id: null }, shared)?.code).toBe('OTHER_CAMPUS');
     });
 
     it('says how much is owed, through which fee date and for which months', () => {

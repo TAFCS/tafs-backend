@@ -65,11 +65,11 @@ async function scheduleRow(seed: SeedSchedule) {
         })),
     );
     return {
-        id: 0, campus_id: seed.campus_id, academic_year: seed.academic_year, title: seed.title, segment_line: seed.segment_line,
+        id: 0, academic_year: seed.academic_year, title: seed.title, segment_line: seed.segment_line,
         reference_no: seed.reference_no, fee_date: new Date(`${seed.fee_date}T00:00:00Z`),
         issue_from: new Date(`${seed.issue_from}T00:00:00Z`), notes: seed.notes, status: 'PUBLISHED',
         created_by: null, updated_by: null, created_at: new Date(), updated_at: new Date(),
-        campuses: campus!,
+        exam_schedule_campuses: [{ schedule_id: 0, campus_id: seed.campus_id, campuses: campus! }],
         exam_schedule_classes: classes.map((c) => ({ schedule_id: 0, class_id: c.id, classes: c })),
         exam_schedule_papers: papers,
         _count: { exam_documents: 0, exam_schedule_fee_dates: 0 },
@@ -144,7 +144,7 @@ async function main() {
         const students: Map<number, any> = await svc.loadStudents(pick.map((p) => p.cc), {});
         const docs = pick.map((p, i) => {
             const s = students.get(p.cc);
-            return { student_id: p.cc, class_id: s.class_id, section_id: s.section_id, serial_no: i + 1, issued_at: new Date('2026-12-09T04:00:00Z'), doc_type: docTypeForClass(s.class_id) };
+            return { student_id: p.cc, class_id: s.class_id, section_id: s.section_id, campus_id: seed.campus_id, serial_no: i + 1, issued_at: new Date('2026-12-09T04:00:00Z'), doc_type: docTypeForClass(s.class_id) };
         });
         const buffer: Buffer = await svc.render(row, docs, students);
         const file = path.join(OUT, `${docTypeForClass(classId) === 'ADMIT_CARD' ? 'Admit card' : 'Statement of entry'} - ${row.exam_schedule_classes.find((c: any) => c.class_id === classId)!.classes.description}.pdf`);

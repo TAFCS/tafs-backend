@@ -52,11 +52,12 @@ export interface RunStudent {
 /** Why a student with no document can't get one, from their record. Null when eligible. */
 export function eligibilitySkip(
     s: { status: string | null; campus_id: number | null; class_id: number | null } | undefined,
-    schedule: { campus_id: number; class_ids: number[] },
+    /** TAFSD-657: a schedule can serve several campuses; a student of any of them qualifies. */
+    schedule: { campus_ids: number[]; class_ids: number[] },
 ): { code: SkipCode; reason: string } | null {
     if (!s) return { code: 'NOT_FOUND', reason: SKIP_REASONS.NOT_FOUND };
     if (s.status !== 'ENROLLED') return { code: 'NOT_ENROLLED', reason: `Not enrolled (${s.status ?? 'no status'})` };
-    if (s.campus_id !== schedule.campus_id) return { code: 'OTHER_CAMPUS', reason: SKIP_REASONS.OTHER_CAMPUS };
+    if (s.campus_id == null || !schedule.campus_ids.includes(s.campus_id)) return { code: 'OTHER_CAMPUS', reason: SKIP_REASONS.OTHER_CAMPUS };
     if (s.class_id == null || !schedule.class_ids.includes(s.class_id)) {
         return { code: 'CLASS_NOT_ON_SCHEDULE', reason: SKIP_REASONS.CLASS_NOT_ON_SCHEDULE };
     }

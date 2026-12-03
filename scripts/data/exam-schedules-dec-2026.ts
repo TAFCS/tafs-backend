@@ -261,7 +261,7 @@ export const DEC_2026_SCHEDULES: SeedSchedule[] = [
 export function toUpsertBody(s: SeedSchedule) {
     const classIds = Object.keys(s.grid).map(Number);
     return {
-        campus_id: s.campus_id,
+        campus_ids: [s.campus_id],
         academic_year: s.academic_year,
         title: s.title,
         segment_line: s.segment_line,

@@ -31,6 +31,12 @@ export interface ScheduleSheetPaper {
     subject: string;
 }
 
+export interface ScheduleSheetCampus {
+    /** "CAMPUS - II" */
+    label: string;
+    address: string;
+}
+
 export interface ScheduleSheetInput {
     layout: ScheduleLayout;
     title: string;
@@ -39,9 +45,11 @@ export interface ScheduleSheetInput {
     segmentLine: string | null;
     /** "2026-2027" */
     academicYear: string;
-    /** "CAMPUS - II" */
-    campusLabel: string;
-    campusAddress: string;
+    /**
+     * TAFSD-657: the schedule's campuses, one sheet each ("CAMPUS - II" and its address). A schedule
+     * shared by several campuses prints each campus's heading and footer on its own sheet.
+     */
+    campuses: ScheduleSheetCampus[];
     referenceNo: string | null;
     /** The letter's date, 'YYYY-MM-DD' (the day it is exported, in Karachi). */
     letterDate: string;
@@ -180,17 +188,41 @@ function columnsFor(spec: LayoutSpec, classes: { id: number; description: string
     return cols;
 }
 
+/**
+ * TAFSD-657: worksheet names for the campuses: "Schedule" for one campus (as before), else each
+ * campus's label, cut to Excel's 31 characters without the characters it refuses, kept distinct.
+ */
+export function sheetNames(labels: string[]): string[] {
+    if (labels.length <= 1) return ['Schedule'];
+    const used = new Set<string>();
+    return labels.map((l, i) => {
+        const base = l.replace(/[\[\]:*?\/\\]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 28) || `Campus ${i + 1}`;
+        let name = base;
+        for (let n = 2; used.has(name.toLowerCase()); n++) name = `${base} ${n}`;
+        used.add(name.toLowerCase());
+        return name;
+    });
+}
+
 export async function buildScheduleWorkbook(input: ScheduleSheetInput): Promise<Buffer> {
+    if (!input.campuses.length) throw new Error('A schedule sheet needs a campus');
+    const wb = new ExcelJS.Workbook();
+    wb.creator = 'TAFS';
+    wb.created = new Date();
+    const names = sheetNames(input.campuses.map((c) => c.label));
+    input.campuses.forEach((campus, i) => addScheduleSheet(wb, input, campus, names[i]));
+    return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
+/** One campus's copy of the schedule, as the school's own sheet. */
+function addScheduleSheet(wb: ExcelJS.Workbook, input: ScheduleSheetInput, campus: ScheduleSheetCampus, sheetName: string) {
     const spec = LAYOUTS[input.layout];
     const classes = [...input.classes].sort((a, b) => a.id - b.id);
     const cols = columnsFor(spec, classes);
     const nCols = cols.length;
     const firstClassCol = cols.findIndex((c) => c.kind === 'class' || (spec.levelsBand && c.kind === 'time')) + 1;
 
-    const wb = new ExcelJS.Workbook();
-    wb.creator = 'TAFS';
-    wb.created = new Date();
-    const ws = wb.addWorksheet('Schedule', {
+    const ws = wb.addWorksheet(sheetName, {
         pageSetup: {
             paperSize: 9, // A4
             orientation: spec.landscape(classes.length) ? 'landscape' : 'portrait',
@@ -266,7 +298,7 @@ export async function buildScheduleWorkbook(input: ScheduleSheetInput): Promise<
         : (input.segmentLine?.trim().toUpperCase() ?? '');
     if (segment) fullRow(segment, spec.lineFont, spec.lineFont.size + 4);
     fullRow(sessionHeading(input.academicYear, spec.key), spec.sessionFont, spec.sessionFont.size + 4);
-    if (spec.campusHeading) fullRow(input.campusLabel, spec.lineFont, spec.lineFont.size + 4);
+    if (spec.campusHeading) fullRow(campus.label, spec.lineFont, spec.lineFont.size + 4);
     if (!spec.campusHeading || spec.levelsBand) ws.getRow(r++).height = 6;
 
     // ── The grid ──────────────────────────────────────────────────────────
@@ -409,9 +441,8 @@ export async function buildScheduleWorkbook(input: ScheduleSheetInput): Promise<
     ws.getRow(r++).height = 6;
 
     // ── Footer ────────────────────────────────────────────────────────────
-    const footer = spec.footer({ campusLabel: input.campusLabel, segmentLine: input.segmentLine, address: input.campusAddress });
+    const footer = spec.footer({ campusLabel: campus.label, segmentLine: input.segmentLine, address: campus.address });
     for (const line of footer) fullRow(line, spec.footerFont, spec.footerFont.size + 5);
 
     ws.pageSetup.printArea = `A1:${ws.getColumn(nCols).letter}${r - 1}`;
-    return Buffer.from(await wb.xlsx.writeBuffer());
 }

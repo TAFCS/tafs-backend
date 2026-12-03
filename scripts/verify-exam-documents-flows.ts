@@ -2,7 +2,8 @@
  * TAFSD-510: exam schedules and documents end to end, through the real
  * ExamDocumentsService and real transactions: the dues gate, overrides, serials
  * (including two staff issuing at once), reprints, scope, and the guards on
- * editing / deleting a schedule documents were issued from.
+ * editing / deleting a schedule documents were issued from. TAFSD-657: one schedule
+ * shared by two campuses.
  *
  * LOCAL THROWAWAY DATABASE ONLY. It wipes and seeds tables. It refuses to run
  * unless VERIFY_DB_URL is on 127.0.0.1 and the server says the database is
@@ -16,6 +17,8 @@ const LOCAL = process.env.VERIFY_DB_URL ?? '';
 if (!/^postgres(ql)?:\/\/[^/]*@?127\.0\.0\.1[:/]/.test(LOCAL)) throw new Error('ABORT: VERIFY_DB_URL must be a database on 127.0.0.1');
 if (process.env.DATABASE_URL !== LOCAL) throw new Error('ABORT: DATABASE_URL must equal VERIFY_DB_URL');
 
+import { execFileSync } from 'child_process';
+import * as ExcelJS from 'exceljs';
 import { PrismaClient } from '@prisma/client';
 import { ExamDocumentsService } from '../src/modules/exam-documents/exam-documents.service';
 import { ScopeService } from '../src/common/scope/scope.service';
@@ -48,7 +51,7 @@ async function rejects(name: string, fn: () => Promise<unknown>, match: RegExp |
 const D = (s: string) => new Date(`${s}T00:00:00Z`);
 
 async function seed() {
-    await prisma.$executeRawUnsafe(`TRUNCATE exam_documents, exam_schedule_fee_dates, exam_schedule_papers, exam_schedule_classes, exam_schedules,
+    await prisma.$executeRawUnsafe(`TRUNCATE exam_documents, exam_schedule_fee_dates, exam_schedule_papers, exam_schedule_classes, exam_schedule_campuses, exam_schedules, campus_classes,
         voucher_arrear_surcharges, vouchers, student_fees, student_admissions, student_guardians, guardians, students, sections, classes, campuses, bank_accounts RESTART IDENTITY CASCADE`);
     await prisma.campuses.createMany({ data: [
         { id: 1, campus_code: 'GEJ', campus_name: 'Gulistan-e-Johar Campus', address: 'C 61-65 block 13 Gulistan e Jauhar' },
@@ -58,6 +61,10 @@ async function seed() {
         { id: 9, description: 'SR-I', class_code: 'SRI', academic_system: 'Cambridge' },
         { id: 10, description: 'SR-II', class_code: 'SRII', academic_system: 'Cambridge' },
         { id: 18, description: 'IX', class_code: 'IX', academic_system: 'Secondary' },
+    ] });
+    // TAFSD-523: classes each campus offers. Kaneez Fatima offers SR-I only.
+    await prisma.campus_classes.createMany({ data: [
+        { campus_id: 1, class_id: 9 }, { campus_id: 1, class_id: 10 }, { campus_id: 1, class_id: 18 }, { campus_id: 2, class_id: 9 },
     ] });
     await prisma.sections.createMany({ data: [{ id: 1, description: 'A' }, { id: 2, description: 'B' }] });
     await prisma.bank_accounts.create({ data: { id: 1, account_title: 'TAFS', account_number: '1', bank_name: 'Test' } });
@@ -116,7 +123,7 @@ async function seed() {
 }
 
 const body = (over: any = {}) => ({
-    campus_id: 1, academic_year: '2026-2027', title: 'FIRST SEMESTER ASSESSMENTS', segment_line: 'SENIOR CAMBRIDGE',
+    campus_ids: [1], academic_year: '2026-2027', title: 'FIRST SEMESTER ASSESSMENTS', segment_line: 'SENIOR CAMBRIDGE',
     reference_no: 'TAFSAL-0001', fee_date: '2026-12-01', issue_from: '2099-01-01',
     notes: ['  Bring this every day.  ', '', 'No bags.'], class_ids: [9, 18],
     papers: [
@@ -256,7 +263,7 @@ async function main() {
     const reMoved = await svc.issue(s.id, { student_ids: [104] }, ADMIN);
     check('and can still be reprinted', reMoved.reprinted === 1);
     await rejects('removing a class documents were issued for is refused', () => svc.updateSchedule(s.id, body({ class_ids: [9], papers: body().papers.filter((p: any) => p.class_id === 9), issue_from: '2026-01-01' }) as any, ADMIN), 409);
-    await rejects('changing the campus after issuing is refused', () => svc.updateSchedule(s.id, body({ campus_id: 2, issue_from: '2026-01-01' }) as any, ADMIN), 409);
+    await rejects('taking the campus off after issuing is refused', () => svc.updateSchedule(s.id, body({ campus_ids: [2], class_ids: [9], papers: body().papers.filter((p: any) => p.class_id === 9), issue_from: '2026-01-01' }) as any, ADMIN), /Gulistan-e-Johar Campus.*Keep that campus/);
     await rejects('deleting a schedule documents were issued from is refused', () => svc.deleteSchedule(s.id, ADMIN), 409);
     const edited = await svc.updateSchedule(s.id, body({ issue_from: '2026-01-01', papers: [...body().papers, { class_id: 9, paper_date: '2026-12-14', time_text: '8:00 – 11:30', subject: 'MATHEMATICS' }] }) as any, ADMIN);
     check('papers can still be corrected after issuing', edited.papers.length === 4 && edited.documents_issued === 5);
@@ -265,6 +272,49 @@ async function main() {
     await rejects('a class with no papers cannot be published', () => svc.setStatus(empty.id, 'PUBLISHED', ADMIN), /No papers yet for IX/);
     await svc.deleteSchedule(empty.id, ADMIN);
     check('an unused schedule can be deleted', !(await prisma.exam_schedules.findUnique({ where: { id: empty.id } })));
+
+    console.log('One schedule for several campuses (TAFSD-657)');
+    await rejects('a class one of the campuses does not offer is refused, naming that campus', () => svc.createSchedule(body({ campus_ids: [1, 2] }) as any, ADMIN), /Kaneez Fatima Campus does not offer IX/);
+    const sharedBody = body({ campus_ids: [2, 1], class_ids: [9], papers: body().papers.filter((p: any) => p.class_id === 9), issue_from: '2026-01-01', title: 'SHARED ASSESSMENTS' });
+    const sh = await svc.createSchedule(sharedBody as any, ADMIN);
+    check('saved with both campuses, in id order', JSON.stringify(sh.campus_ids) === '[1,2]' && sh.campus_name === 'Gulistan-e-Johar Campus, Kaneez Fatima Campus', sh);
+    await svc.setStatus(sh.id, 'PUBLISHED', ADMIN);
+    const rs = await svc.roster(sh.id, {}, ADMIN);
+    check('the roster takes SR-I students of both campuses', rs.rows.some((r: any) => r.cc === 108) && rs.rows.some((r: any) => r.cc === 101), rs.rows.map((r: any) => r.cc));
+    check("Kaneez Fatima's principal can open it", (await svc.getSchedule(sh.id, OTHER_CAMPUS)).id === sh.id);
+    check('and sees it listed, but not the Gulistan-only one', (await svc.listSchedules({}, OTHER_CAMPUS)).map((x: any) => x.id).join() === String(sh.id));
+    check('the campus filter matches any of a schedule\'s campuses', (await svc.listSchedules({ campus_ids: [2] } as any, ADMIN)).map((x: any) => x.id).join() === String(sh.id));
+    const rsKnf = await svc.roster(sh.id, {}, OTHER_CAMPUS);
+    check('their roster shows only their own campus', rsKnf.rows.length === 1 && rsKnf.rows[0].cc === 108, rsKnf.rows.map((r: any) => r.cc));
+    await rejects('they cannot edit a schedule that reaches another campus', () => svc.updateSchedule(sh.id, sharedBody as any, OTHER_CAMPUS), 403);
+    await rejects('nor unpublish it', () => svc.setStatus(sh.id, 'DRAFT', OTHER_CAMPUS), 403);
+    await rejects('nor move its fee date', () => svc.setScheduleFeeDate(sh.id, '2026-11-01', OTHER_CAMPUS), 403);
+    const knfIssue = await svc.issue(sh.id, { student_ids: [101] }, OTHER_CAMPUS);
+    check("and an issue run of theirs skips the other campus's students", knfIssue.issued === 0 && knfIssue.skipped === 1 && !(await prisma.exam_documents.findFirst({ where: { schedule_id: sh.id } })), knfIssue);
+    const shOut = await svc.issue(sh.id, { student_ids: [101, 108] }, ADMIN);
+    const shDocs = await prisma.exam_documents.findMany({ where: { schedule_id: sh.id } });
+    check("one run issues to both campuses; each document keeps its student's campus", shOut.issued === 2 && shDocs.find((d) => d.student_id === 101)?.campus_id === 1 && shDocs.find((d) => d.student_id === 108)?.campus_id === 2, shDocs);
+    let pdfText: string | null = null;
+    try { pdfText = execFileSync('pdftotext', ['-layout', '-', '-'], { input: shOut.buffer! }).toString(); } catch { console.log('  skip PDF text check (no pdftotext)'); }
+    if (pdfText !== null) {
+        const pages = pdfText.split('\f');
+        const pageOf = (name: string) => pages.find((p) => p.includes(name)) ?? '';
+        check("each student's page prints their own campus", /GULISTAN-E-JOHAR CAMPUS/.test(pageOf('AYESHA CLEARED')) && !/KANEEZ/.test(pageOf('AYESHA CLEARED')) && /KANEEZ FATIMA CAMPUS/.test(pageOf('HIRA KNF')) && !/GULISTAN/.test(pageOf('HIRA KNF')));
+    }
+    await prisma.students.update({ where: { cc: 108 }, data: { campus_id: 1 } });
+    const reKnf = await svc.issue(sh.id, { student_ids: [108] }, ADMIN);
+    const reText = (() => { try { return execFileSync('pdftotext', ['-', '-'], { input: reKnf.buffer! }).toString(); } catch { return null; } })();
+    if (reText !== null) check('a reprint after the student moved campus still prints the campus it was issued for', /KANEEZ FATIMA CAMPUS/.test(reText) && !/GULISTAN/.test(reText));
+    await prisma.students.update({ where: { cc: 108 }, data: { campus_id: 2 } });
+    await rejects('a campus whose students hold documents cannot be taken off', () => svc.updateSchedule(sh.id, { ...sharedBody, campus_ids: [1] } as any, ADMIN), /Kaneez Fatima Campus.*Keep that campus/);
+    check('the schedule says which campuses hold documents', JSON.stringify((await svc.getSchedule(sh.id, ADMIN)).campus_ids_with_documents) === '[1,2]');
+    const sheets = async (buf: Buffer) => { const wb = new ExcelJS.Workbook(); await wb.xlsx.load(buf as any); return wb.worksheets.map((w) => w.name); };
+    const ex = await svc.exportSchedule(sh.id, ADMIN);
+    check('the Excel export has a sheet per campus', JSON.stringify(await sheets(ex.buffer)) === JSON.stringify(['CAMPUS - II', 'KANEEZ FATIMA CAMPUS']) && /2 campuses/.test(ex.filename), [await sheets(ex.buffer), ex.filename]);
+    const exKnf = await svc.exportSchedule(sh.id, OTHER_CAMPUS);
+    check("a one-campus principal's export has only their campus", JSON.stringify(await sheets(exKnf.buffer)) === '["Schedule"]' && /Kaneez Fatima Campus/.test(exKnf.filename), exKnf.filename);
+    const fp = await svc.previewFrontNote({ campus_ids: [1, 2], class_ids: [9], title: 'X', papers: [], document_notes: ['One line.'] } as any, ADMIN);
+    check('the front note preview lays out a shared draft', fp.classes.length === 1 && fp.classes[0].fits);
 
     console.log(`\n${pass} passed, ${fails.length} failed`);
     if (fails.length) process.exitCode = 1;

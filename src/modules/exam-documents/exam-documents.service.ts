@@ -61,7 +61,7 @@ import {
     releaseTitle,
 } from './exam-document-release';
 import { BackPageDocument, ExamDocPage, ExamDocumentsPDF, pdfPageCount } from './ExamDocumentPDF';
-import { CAMBRIDGE_CENTRE, ExamDocPageInput, buildExamDocPage, dmy } from './exam-document-page';
+import { CAMBRIDGE_CENTRE, ExamDocPageInput, buildExamDocPage, dmy, examFooterLines } from './exam-document-page';
 import { cleanBackNoticeItems, noticeKind, standardBackNoticeText } from './exam-notices';
 import { SettledFront, settleFrontFit } from './exam-front-fit';
 import {
@@ -128,6 +128,17 @@ interface FrontPaper {
  */
 /** What a sample front page needs of its campus. TAFSD-603: the footer prints on it too. */
 export type SampleCampus = { campus_name: string; address: string | null; uan_number: string | null; document_footer?: string[] | null };
+
+/**
+ * TAFSD-657: of a schedule's campuses, the one whose document footer takes the most room. A front
+ * note or back page that fits on its documents fits on every campus's, so drafts are checked on it.
+ */
+export function tightestCampus<T extends SampleCampus>(campuses: T[]): T {
+    const lines = (c: SampleCampus) => examFooterLines({ footer: c.document_footer, address: c.address, uan: c.uan_number });
+    return [...campuses].sort(
+        (a, b) => lines(b).length - lines(a).length || lines(b).join('').length - lines(a).join('').length || b.campus_name.length - a.campus_name.length,
+    )[0];
+}
 
 export function sampleFrontPage(
     s: { title: string; segmentLine: string | null; academicYear: string; documentNotes: string[]; reportingTime?: string | null; papers: FrontPaper[] },
@@ -196,14 +207,22 @@ function karachiToday(): string {
 }
 
 
+const CAMPUS_SELECT = { id: true, campus_name: true, campus_code: true, address: true, uan_number: true, document_footer: true } satisfies Prisma.campusesSelect;
+
 const SCHEDULE_INCLUDE = {
-    campuses: { select: { id: true, campus_name: true, campus_code: true, address: true, uan_number: true, document_footer: true } },
+    // TAFSD-657: every campus the schedule serves, in id order.
+    exam_schedule_campuses: { include: { campuses: { select: CAMPUS_SELECT } }, orderBy: { campus_id: 'asc' } },
     exam_schedule_classes: { include: { classes: { select: { id: true, description: true } } } },
     exam_schedule_papers: { orderBy: [{ paper_date: 'asc' }, { sort_order: 'asc' }, { id: 'asc' }] },
     _count: { select: { exam_documents: true, exam_schedule_fee_dates: true } },
 } satisfies Prisma.exam_schedulesInclude;
 
 type ScheduleRow = Prisma.exam_schedulesGetPayload<{ include: typeof SCHEDULE_INCLUDE }>;
+type ScheduleCampus = Prisma.campusesGetPayload<{ select: typeof CAMPUS_SELECT }>;
+
+/** TAFSD-657: the schedule's campuses, and their ids, in id order. */
+const campusesOf = (row: ScheduleRow): ScheduleCampus[] => row.exam_schedule_campuses.map((c) => c.campuses);
+const campusIdsOf = (row: ScheduleRow): number[] => row.exam_schedule_campuses.map((c) => c.campus_id);
 
 const STUDENT_SELECT = {
     cc: true,
@@ -270,8 +289,12 @@ export class ExamDocumentsService {
             .sort((a, b) => a.id - b.id);
         return {
             id: row.id,
-            campus_id: row.campus_id,
-            campus_name: row.campuses.campus_name,
+            /** TAFSD-657: every campus the schedule serves; `campus_name` lists them. */
+            campus_ids: campusIdsOf(row),
+            campuses: campusesOf(row).map((c) => ({ id: c.id, campus_name: c.campus_name })),
+            campus_name: campusesOf(row)
+                .map((c) => c.campus_name)
+                .join(', '),
             academic_year: row.academic_year,
             title: row.title,
             /** TAFSD-591: null means the heading is built from the title. */
@@ -315,10 +338,29 @@ export class ExamDocumentsService {
         };
     }
 
-    private async loadSchedule(id: number, user: Staff): Promise<ScheduleRow> {
+    private inScope(user: Staff, campusId: number): boolean {
+        try {
+            this.scope.assertCampus(user, campusId);
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    /**
+     * TAFSD-657: a schedule can serve several campuses. Reading it (and issuing from it: students
+     * are filtered by the caller's own scope) needs one of them in scope; changing the schedule
+     * itself (`write`) needs every one, since the change reaches all its campuses.
+     */
+    private async loadSchedule(id: number, user: Staff, mode: 'read' | 'write' = 'read'): Promise<ScheduleRow> {
         const row = await this.prisma.exam_schedules.findUnique({ where: { id }, include: SCHEDULE_INCLUDE });
         if (!row) throw new NotFoundException('Exam schedule not found');
-        this.scope.assertCampus(user, row.campus_id);
+        const ids = campusIdsOf(row);
+        if (mode === 'write') {
+            for (const c of ids) this.scope.assertCampus(user, c);
+        } else if (!ids.some((c) => this.inScope(user, c))) {
+            this.scope.assertCampus(user, ids[0] ?? null);
+        }
         return row;
     }
 
@@ -326,7 +368,7 @@ export class ExamDocumentsService {
         const q = query.q?.trim();
         const rows = await this.prisma.exam_schedules.findMany({
             where: {
-                ...(query.campus_ids?.length && { campus_id: { in: query.campus_ids } }),
+                ...(query.campus_ids?.length && { exam_schedule_campuses: { some: { campus_id: { in: query.campus_ids } } } }),
                 ...(query.academic_year && { academic_year: query.academic_year }),
                 ...(q && {
                     OR: [
@@ -341,14 +383,7 @@ export class ExamDocumentsService {
             take: 500,
         });
         return rows
-            .filter((r) => {
-                try {
-                    this.scope.assertCampus(user, r.campus_id);
-                    return true;
-                } catch {
-                    return false;
-                }
-            })
+            .filter((r) => campusIdsOf(r).some((c) => this.inScope(user, c)))
             .map((r) => {
                 const s = this.serializeSchedule(r);
                 return { ...s, papers: undefined, paper_count: s.papers.length };
@@ -356,7 +391,12 @@ export class ExamDocumentsService {
     }
 
     async getSchedule(id: number, user: Staff) {
-        return this.serializeSchedule(await this.loadSchedule(id, user));
+        const row = await this.loadSchedule(id, user);
+        // TAFSD-657: a campus with documents issued can't be taken off the schedule; the editor locks it.
+        const held = row._count.exam_documents
+            ? await this.prisma.exam_documents.groupBy({ by: ['campus_id'], where: { schedule_id: id } })
+            : [];
+        return { ...this.serializeSchedule(row), campus_ids_with_documents: held.map((h) => h.campus_id).sort((a, b) => a - b) };
     }
 
     /** TAFSD-524: the schedule as an Excel sheet copying the school's own (layout per TAFSD-525). */
@@ -364,15 +404,15 @@ export class ExamDocumentsService {
         const schedule = await this.loadSchedule(id, user);
         const classes = schedule.exam_schedule_classes.map((c) => ({ id: c.class_id, description: c.classes.description }));
         const layout = isScheduleLayout(schedule.layout) ? schedule.layout : inferScheduleLayout(classes.map((c) => c.id));
-        const campus = campusOnSheet(schedule.campuses);
+        // TAFSD-657: a sheet per campus, of the campuses the caller can see.
+        const campuses = campusesOf(schedule).filter((c) => this.inScope(user, c.id));
         const buffer = await buildScheduleWorkbook({
             layout,
             title: schedule.title,
             heading: schedule.schedule_heading,
             segmentLine: schedule.segment_line,
             academicYear: schedule.academic_year,
-            campusLabel: campus.label,
-            campusAddress: campus.address,
+            campuses: campuses.map((c) => campusOnSheet(c)),
             referenceNo: schedule.reference_no,
             letterDate: karachiToday(),
             classes,
@@ -387,7 +427,7 @@ export class ExamDocumentsService {
         const safe = (s: string) => s.replace(/[^A-Za-z0-9 &()-]+/g, ' ').replace(/\s+/g, ' ').trim();
         return {
             buffer,
-            filename: `Exam schedule - ${safe(schedule.title)} - ${safe(schedule.campuses.campus_name)} ${schedule.academic_year}.xlsx`,
+            filename: `Exam schedule - ${safe(schedule.title)} - ${safe(campuses.length === 1 ? campuses[0].campus_name : `${campuses.length} campuses`)} ${schedule.academic_year}.xlsx`,
         };
     }
 
@@ -478,13 +518,24 @@ export class ExamDocumentsService {
         return { id };
     }
 
-    private async validateUpsert(dto: ExamScheduleUpsertDto, user: Staff) {
-        this.scope.assertCampus(user, dto.campus_id);
-        const campus = await this.prisma.campuses.findUnique({
-            where: { id: dto.campus_id },
+    /** TAFSD-657: the campuses a draft names, each in the caller's scope. */
+    private async draftCampuses(ids: number[], user: Staff) {
+        const campusIds = [...new Set(ids)].sort((a, b) => a - b);
+        if (!campusIds.length) throw new BadRequestException('Choose at least one campus');
+        for (const c of campusIds) this.scope.assertCampus(user, c);
+        const campuses = await this.prisma.campuses.findMany({
+            where: { id: { in: campusIds } },
             select: { id: true, campus_name: true, address: true, uan_number: true, document_footer: true },
+            orderBy: { id: 'asc' },
         });
-        if (!campus) throw new BadRequestException('Unknown campus');
+        if (campuses.length !== campusIds.length) throw new BadRequestException('Unknown campus');
+        return { campusIds, campuses };
+    }
+
+    private async validateUpsert(dto: ExamScheduleUpsertDto, user: Staff) {
+        const { campusIds, campuses } = await this.draftCampuses(dto.campus_ids, user);
+        // Front and back pages are checked on the campus with the longest footer: what fits there fits everywhere.
+        const campus = tightestCampus(campuses);
 
         // TAFSD-522: a real session, consecutive years.
         if (!isSessionLabel(dto.academic_year)) {
@@ -498,15 +549,24 @@ export class ExamDocumentsService {
         });
         if (classes.length !== classIds.length) throw new BadRequestException('Unknown class in the schedule');
 
-        // TAFSD-523: only classes the campus offers.
+        // TAFSD-523: only classes the campus offers. TAFSD-657: every one of the schedule's campuses.
         const offered = await this.prisma.campus_classes.findMany({
-            where: { campus_id: dto.campus_id, class_id: { in: classIds }, NOT: { is_active: false } },
-            select: { class_id: true },
+            where: { campus_id: { in: campusIds }, class_id: { in: classIds }, NOT: { is_active: false } },
+            select: { campus_id: true, class_id: true },
         });
-        const notOffered = notOfferedClasses(classIds, offered.map((o) => o.class_id));
-        if (notOffered.length) {
-            const names = classes.filter((c) => notOffered.includes(c.id)).map((c) => c.description);
-            throw new BadRequestException(`This campus does not offer ${names.join(', ')}`);
+        const gaps = campuses
+            .map((c) => ({
+                campus: c,
+                missing: notOfferedClasses(classIds, offered.filter((o) => o.campus_id === c.id).map((o) => o.class_id)),
+            }))
+            .filter((g) => g.missing.length);
+        if (gaps.length) {
+            const named = (ids: number[]) => classes.filter((c) => ids.includes(c.id)).map((c) => c.description).join(', ');
+            throw new BadRequestException(
+                campuses.length === 1
+                    ? `This campus does not offer ${named(gaps[0].missing)}`
+                    : gaps.map((g) => `${g.campus.campus_name} does not offer ${named(g.missing)}`).join('. '),
+            );
         }
 
         const stray = dto.papers.find((p) => !classIds.includes(p.class_id));
@@ -538,7 +598,7 @@ export class ExamDocumentsService {
                 );
             }
         }
-        return { classIds, feeDate, notes, documentNotes, backNoticeItems, backNoticeSubtitle };
+        return { campusIds, classIds, feeDate, notes, documentNotes, backNoticeItems, backNoticeSubtitle };
     }
 
     /**
@@ -579,12 +639,7 @@ export class ExamDocumentsService {
      * has no rules of its own), whether the draft's rules fit on one sheet, and the rendered page.
      */
     async previewBackNotice(dto: ExamFrontNotePreviewDto, user: Staff) {
-        this.scope.assertCampus(user, dto.campus_id);
-        const campus = await this.prisma.campuses.findUnique({
-            where: { id: dto.campus_id },
-            select: { campus_name: true, address: true, uan_number: true, document_footer: true },
-        });
-        if (!campus) throw new BadRequestException('Unknown campus');
+        const campus = tightestCampus((await this.draftCampuses(dto.campus_ids, user)).campuses);
         const classIds = [...new Set(dto.class_ids)];
         const classes = await this.prisma.classes.findMany({ where: { id: { in: classIds } }, select: { id: true, description: true } });
         const title = dto.title?.trim() ?? '';
@@ -639,12 +694,7 @@ export class ExamDocumentsService {
      * tightest.
      */
     async previewFrontNote(dto: ExamFrontNotePreviewDto, user: Staff) {
-        this.scope.assertCampus(user, dto.campus_id);
-        const campus = await this.prisma.campuses.findUnique({
-            where: { id: dto.campus_id },
-            select: { campus_name: true, address: true, uan_number: true, document_footer: true },
-        });
-        if (!campus) throw new BadRequestException('Unknown campus');
+        const campus = tightestCampus((await this.draftCampuses(dto.campus_ids, user)).campuses);
         const classIds = [...new Set(dto.class_ids)];
         const classes = await this.prisma.classes.findMany({ where: { id: { in: classIds } }, select: { id: true, description: true } });
         if (!classes.length) throw new BadRequestException('Tick at least one class');
@@ -697,10 +747,10 @@ export class ExamDocumentsService {
     }
 
     async createSchedule(dto: ExamScheduleUpsertDto, user: Staff) {
-        const { classIds, feeDate, notes, documentNotes, backNoticeItems, backNoticeSubtitle } = await this.validateUpsert(dto, user);
+        const { campusIds, classIds, feeDate, notes, documentNotes, backNoticeItems, backNoticeSubtitle } = await this.validateUpsert(dto, user);
         const created = await this.prisma.exam_schedules.create({
             data: {
-                campus_id: dto.campus_id,
+                exam_schedule_campuses: { create: campusIds.map((campus_id) => ({ campus_id })) },
                 academic_year: dto.academic_year.trim(),
                 title: dto.title.trim(),
                 schedule_heading: dto.schedule_heading?.trim() || null,
@@ -733,12 +783,20 @@ export class ExamDocumentsService {
     }
 
     async updateSchedule(id: number, dto: ExamScheduleUpsertDto, user: Staff) {
-        const existing = await this.loadSchedule(id, user);
-        const { classIds, feeDate, notes, documentNotes, backNoticeItems, backNoticeSubtitle } = await this.validateUpsert(dto, user);
+        const existing = await this.loadSchedule(id, user, 'write');
+        const { campusIds, classIds, feeDate, notes, documentNotes, backNoticeItems, backNoticeSubtitle } = await this.validateUpsert(dto, user);
 
         if (existing._count.exam_documents > 0) {
-            if (dto.campus_id !== existing.campus_id) {
-                throw new ConflictException('Documents have been issued from this schedule, so its campus cannot change');
+            // TAFSD-657: a campus whose students hold documents from this schedule stays on it.
+            const heldCampuses = await this.prisma.exam_documents.groupBy({ by: ['campus_id'], where: { schedule_id: id } });
+            const droppedCampuses = heldCampuses.map((h) => h.campus_id).filter((c) => !campusIds.includes(c));
+            if (droppedCampuses.length) {
+                const names = campusesOf(existing)
+                    .filter((c) => droppedCampuses.includes(c.id))
+                    .map((c) => c.campus_name);
+                throw new ConflictException(
+                    `Documents have been issued to students of ${names.join(', ')}. Keep ${names.length === 1 ? 'that campus' : 'those campuses'} on the schedule.`,
+                );
             }
             const held = await this.prisma.exam_documents.groupBy({
                 by: ['class_id'],
@@ -753,10 +811,11 @@ export class ExamDocumentsService {
         await this.prisma.$transaction(async (tx) => {
             await tx.exam_schedule_papers.deleteMany({ where: { schedule_id: id } });
             await tx.exam_schedule_classes.deleteMany({ where: { schedule_id: id } });
+            await tx.exam_schedule_campuses.deleteMany({ where: { schedule_id: id } });
             await tx.exam_schedules.update({
                 where: { id },
                 data: {
-                    campus_id: dto.campus_id,
+                    exam_schedule_campuses: { create: campusIds.map((campus_id) => ({ campus_id })) },
                     academic_year: dto.academic_year.trim(),
                     title: dto.title.trim(),
                     schedule_heading: dto.schedule_heading?.trim() || null,
@@ -790,7 +849,7 @@ export class ExamDocumentsService {
     }
 
     async setStatus(id: number, status: ExamScheduleStatus, user: Staff) {
-        const existing = await this.loadSchedule(id, user);
+        const existing = await this.loadSchedule(id, user, 'write');
         if (status === 'PUBLISHED') {
             const withPapers = new Set(existing.exam_schedule_papers.map((p) => p.class_id));
             const empty = existing.exam_schedule_classes.filter((c) => !withPapers.has(c.class_id));
@@ -817,7 +876,7 @@ export class ExamDocumentsService {
      * after staff have already released documents starts the catch-up straight away.
      */
     async setAutoRelease(id: number, dto: { enabled: boolean; message?: string | null }, user: Staff) {
-        const existing = await this.loadSchedule(id, user);
+        const existing = await this.loadSchedule(id, user, 'write');
         const message = cleanAutoReleaseMessage(dto.message);
         await this.prisma.exam_schedules.update({
             where: { id },
@@ -850,7 +909,7 @@ export class ExamDocumentsService {
     }
 
     async deleteSchedule(id: number, user: Staff) {
-        const existing = await this.loadSchedule(id, user);
+        const existing = await this.loadSchedule(id, user, 'write');
         if (existing._count.exam_documents > 0) {
             throw new ConflictException('Documents have been issued from this schedule, so it cannot be deleted');
         }
@@ -869,7 +928,7 @@ export class ExamDocumentsService {
 
     /** Change the schedule's fee date. Students with their own date keep it. */
     async setScheduleFeeDate(id: number, feeDate: string, user: Staff) {
-        const existing = await this.loadSchedule(id, user);
+        const existing = await this.loadSchedule(id, user, 'write');
         const next = feeDate.slice(0, 10);
         const prev = iso(existing.fee_date)!;
         if (prev === next) return this.serializeSchedule(existing);
@@ -900,7 +959,7 @@ export class ExamDocumentsService {
         const scopeWhere = this.scope.whereForStudents(user) as Prisma.studentsWhereInput;
         const ccs = (
             await this.prisma.students.findMany({
-                where: { AND: [scopeWhere, { status: 'ENROLLED', campus_id: schedule.campus_id, class_id: { in: classIds } }] },
+                where: { AND: [scopeWhere, { status: 'ENROLLED', campus_id: { in: campusIdsOf(schedule) }, class_id: { in: classIds } }] },
                 select: { cc: true },
             })
         ).map((s) => s.cc);
@@ -1157,7 +1216,7 @@ export class ExamDocumentsService {
                     this.scope.whereForStudents(user) as Prisma.studentsWhereInput,
                     {
                         OR: [
-                            { status: 'ENROLLED', campus_id: schedule.campus_id, class_id: { in: classIds } },
+                            { status: 'ENROLLED', campus_id: { in: campusIdsOf(schedule) }, class_id: { in: classIds } },
                             // A holder who has since moved still shows, under the class they were issued in.
                             { cc: { in: docs.filter((d) => classIds.includes(d.class_id)).map((d) => d.student_id) } },
                         ],
@@ -1322,7 +1381,7 @@ export class ExamDocumentsService {
     private ineligibility(schedule: ScheduleRow, s: StudentRow | undefined): string | null {
         if (!s) return 'not found or outside your access';
         if (s.status !== 'ENROLLED') return `not enrolled (${s.status})`;
-        if (s.campus_id !== schedule.campus_id) return 'on another campus';
+        if (s.campus_id == null || !campusIdsOf(schedule).includes(s.campus_id)) return 'on another campus';
         if (!schedule.exam_schedule_classes.some((c) => c.class_id === s.class_id)) return 'their class is not on this schedule';
         return null;
     }
@@ -1403,7 +1462,7 @@ export class ExamDocumentsService {
         // Everyone else: their record, then their dues through their fee date.
         const candidates: number[] = [];
         for (const cc of ccs.filter((c) => !held.has(c))) {
-            const why = eligibilitySkip(students.get(cc), { campus_id: schedule.campus_id, class_ids: scheduleClassIds });
+            const why = eligibilitySkip(students.get(cc), { campus_ids: campusIdsOf(schedule), class_ids: scheduleClassIds });
             if (why) skip(cc, why.code, why.reason);
             else candidates.push(cc);
         }
@@ -1432,6 +1491,7 @@ export class ExamDocumentsService {
                                 serial_no: serial++,
                                 class_id: s.class_id!,
                                 section_id: s.section_id,
+                                campus_id: s.campus_id!,
                                 issued_at: now,
                                 issued_by: this.by(user),
                                 last_printed_at: now,
@@ -1604,7 +1664,9 @@ export class ExamDocumentsService {
         const buffer = await buildRunWorkbook({
             scheduleTitle: schedule.title,
             academicYear: schedule.academic_year,
-            campus: schedule.campuses.campus_name,
+            campus: campusesOf(schedule)
+                .map((c) => c.campus_name)
+                .join(', '),
             label: run.label,
             createdBy: run.created_by,
             createdAt,
@@ -1645,6 +1707,7 @@ export class ExamDocumentsService {
                     serial_no: await this.nextSerial(tx, id),
                     class_id: s!.class_id!,
                     section_id: s!.section_id,
+                    campus_id: s!.campus_id!,
                     issued_at: now,
                     issued_by: this.by(user),
                     last_printed_at: now,
@@ -1954,7 +2017,7 @@ export class ExamDocumentsService {
         const [s] = await this.loadStudentsForSystem({ cc });
         if (!s || s.status !== 'ENROLLED' || s.class_id == null || s.campus_id == null) return [];
         const schedules = await this.openAutoSchedules({
-            campus_id: s.campus_id,
+            exam_schedule_campuses: { some: { campus_id: s.campus_id } },
             exam_schedule_classes: { some: { class_id: s.class_id } },
             exam_documents: { none: { student_id: cc } },
         });
@@ -1977,7 +2040,7 @@ export class ExamDocumentsService {
         const lastPaper = lastPaperByClass(schedule.exam_schedule_papers);
         const eligible = students.filter(
             (s) =>
-                !eligibilitySkip(s, { campus_id: schedule.campus_id, class_ids: classIds }) &&
+                !eligibilitySkip(s, { campus_ids: campusIdsOf(schedule), class_ids: classIds }) &&
                 classStillOpen(lastPaper.get(s.class_id!) ?? null, today),
         );
         if (!eligible.length) return [];
@@ -2047,6 +2110,7 @@ export class ExamDocumentsService {
                             serial_no: await this.nextSerial(tx, schedule.id),
                             class_id: s.class_id!,
                             section_id: s.section_id,
+                            campus_id: s.campus_id!,
                             issued_at: now,
                             issued_by: by,
                             // Not printed yet: a hold prints it at the counter, a release puts it in the app.
@@ -2162,7 +2226,7 @@ export class ExamDocumentsService {
         if (!schedule) return [];
         const students = await this.loadStudentsForSystem({
             status: 'ENROLLED',
-            campus_id: schedule.campus_id,
+            campus_id: { in: campusIdsOf(schedule) },
             class_id: { in: schedule.exam_schedule_classes.map((c) => c.class_id) },
             NOT: { exam_documents: { some: { schedule_id: scheduleId } } },
         });
@@ -2221,7 +2285,7 @@ export class ExamDocumentsService {
         const [s] = await this.loadStudentsForSystem({ cc: dto.student_id });
         if (!s || s.status !== 'ENROLLED' || s.class_id == null || s.campus_id == null) return [];
         const schedules = await this.openAutoSchedules({
-            campus_id: s.campus_id,
+            exam_schedule_campuses: { some: { campus_id: s.campus_id } },
             exam_schedule_classes: { some: { class_id: s.class_id } },
             exam_documents: { none: { student_id: s.cc } },
         });
@@ -2332,9 +2396,8 @@ export class ExamDocumentsService {
                         class_id: true,
                         section_id: true,
                         classes: { select: { description: true } },
-                        exam_schedules: {
-                            select: { id: true, title: true, academic_year: true, campuses: { select: { campus_name: true } } },
-                        },
+                        campuses: { select: { campus_name: true } },
+                        exam_schedules: { select: { id: true, title: true, academic_year: true } },
                     },
                 },
             },
@@ -2384,7 +2447,7 @@ export class ExamDocumentsService {
                     centre: soe ? CAMBRIDGE_CENTRE : null,
                     // A statement of entry has the notice to candidates on its back.
                     pages: soe ? 2 : 1,
-                    campus_name: d.exam_schedules.campuses.campus_name,
+                    campus_name: d.campuses.campus_name,
                 },
             };
         });
@@ -2462,11 +2525,18 @@ export class ExamDocumentsService {
      */
     private async render(
         schedule: ScheduleRow,
-        docs: { student_id: number; class_id: number; section_id: number | null; serial_no: number; issued_at: Date; doc_type: string }[],
+        docs: { student_id: number; class_id: number; section_id: number | null; campus_id: number; serial_no: number; issued_at: Date; doc_type: string }[],
         students: Map<number, StudentRow>,
         issuedBy: string,
     ): Promise<{ buffer: Buffer; photos: Map<number, string | null> }> {
         const generatedAt = new Date();
+        // TAFSD-657: each document prints the campus it was issued for. Those are the schedule's own
+        // (a campus with documents can't be taken off it); any other is looked up, never guessed.
+        const campuses = new Map<number, SampleCampus>(campusesOf(schedule).map((c) => [c.id, c]));
+        const missing = [...new Set(docs.map((d) => d.campus_id))].filter((c) => !campuses.has(c));
+        if (missing.length) {
+            for (const c of await this.prisma.campuses.findMany({ where: { id: { in: missing } }, select: CAMPUS_SELECT })) campuses.set(c.id, c);
+        }
         const sectionIds = [...new Set(docs.map((d) => d.section_id).filter((x): x is number => x != null))];
         const sections = new Map(
             (await this.prisma.sections.findMany({ where: { id: { in: sectionIds } }, select: { id: true, description: true } })).map(
@@ -2482,15 +2552,17 @@ export class ExamDocumentsService {
         );
         const photos = await this.photos(ordered.map((d) => students.get(d.student_id)!).filter(Boolean));
         const pages = ordered.map((d) =>
-            this.page(schedule, d, students.get(d.student_id)!, classNames, sections, photos, { at: generatedAt, by: issuedBy }),
+            this.page(schedule, d, campuses.get(d.campus_id)!, students.get(d.student_id)!, classNames, sections, photos, { at: generatedAt, by: issuedBy }),
         );
         // TAFSD-555: render one front page per class and give its documents the room that held on one sheet.
-        const slack = new Map<number, number>();
+        // TAFSD-657: per campus too, since each campus's footer takes its own room.
+        const slack = new Map<string, number>();
+        const slackKey = (d: { class_id: number; campus_id: number }) => `${d.class_id}:${d.campus_id}`;
         for (const [i, d] of ordered.entries()) {
-            if (slack.has(d.class_id) || !pages[i].frontNotes.length) continue;
-            slack.set(d.class_id, (await settleFrontFit(pages[i])).slack);
+            if (slack.has(slackKey(d)) || !pages[i].frontNotes.length) continue;
+            slack.set(slackKey(d), (await settleFrontFit(pages[i])).slack);
         }
-        for (const [i, d] of ordered.entries()) pages[i].frontSlack = slack.get(d.class_id) ?? 0;
+        for (const [i, d] of ordered.entries()) pages[i].frontSlack = slack.get(slackKey(d)) ?? 0;
         const element = React.createElement(ExamDocumentsPDF, { pages, title: schedule.title }) as any;
         return { buffer: Buffer.from(await renderToBuffer(element)), photos };
     }
@@ -2498,6 +2570,7 @@ export class ExamDocumentsService {
     private page(
         schedule: ScheduleRow,
         doc: { class_id: number; section_id: number | null; serial_no: number; issued_at: Date },
+        campus: SampleCampus,
         s: StudentRow,
         classNames: Map<number, string>,
         sections: Map<number, string>,
@@ -2514,10 +2587,10 @@ export class ExamDocumentsService {
                 documentNotes: schedule.document_notes ?? [],
                 backNotice: { subtitle: schedule.back_notice_subtitle, items: schedule.back_notice_items ?? [] },
                 reportingTime: schedule.reporting_time,
-                campusName: schedule.campuses.campus_name,
-                campusAddress: schedule.campuses.address,
-                campusUan: schedule.campuses.uan_number,
-                campusFooter: schedule.campuses.document_footer,
+                campusName: campus.campus_name,
+                campusAddress: campus.address,
+                campusUan: campus.uan_number,
+                campusFooter: campus.document_footer,
                 papers: schedule.exam_schedule_papers,
             },
             classId: doc.class_id,

@@ -8,6 +8,7 @@ import {
     scheduleRows,
     segmentHeading,
     sessionHeading,
+    sheetNames,
     weekdayOf,
 } from './exam-schedule-export';
 import { campusOnSheet, inferScheduleLayout, presetRows } from './exam-schedule-layouts';
@@ -16,8 +17,7 @@ const base: Omit<ScheduleSheetInput, 'layout' | 'classes' | 'papers'> = {
     title: 'FIRST SEMESTER ASSESSMENTS',
     segmentLine: null,
     academicYear: '2026-2027',
-    campusLabel: 'CAMPUS - II',
-    campusAddress: 'C - 61, 62, 63, 64 & 65, BLOCK # 13, GULISTAN-E-JAUHAR, KARACHI.',
+    campuses: [{ label: 'CAMPUS - II', address: 'C - 61, 62, 63, 64 & 65, BLOCK # 13, GULISTAN-E-JAUHAR, KARACHI.' }],
     referenceNo: 'TAFSS-0001/1',
     letterDate: '2026-10-24',
     notes: ['NO PRE OR POST ASSESSMENT WILL BE CONDUCTED.'],
@@ -172,6 +172,36 @@ describe('TAFSD-524 exam schedule export', () => {
 });
 
 describe('TAFSD-525 layouts and presets', () => {
+    it('TAFSD-657: a schedule shared by several campuses gets a sheet per campus, each with its own heading and footer', async () => {
+        const input: ScheduleSheetInput = {
+            ...base,
+            campuses: [
+                { label: 'CAMPUS - II', address: 'C - 61, BLOCK # 13, GULISTAN-E-JAUHAR' },
+                { label: 'KANEEZ FATIMA CAMPUS', address: 'B 2 GULSHAN E KANEEZ FATIMA' },
+            ],
+            layout: 'SECONDARY',
+            classes: [{ id: 18, description: 'IX' }],
+            papers: [{ class_id: 18, date: '2026-12-12', time: '8:00 - 11:30', subject: 'URDU' }],
+            withoutImages: true,
+        };
+        const wb = new ExcelJS.Workbook();
+        await wb.xlsx.load((await buildScheduleWorkbook(input)) as any);
+        expect(wb.worksheets.map((w) => w.name)).toEqual(['CAMPUS - II', 'KANEEZ FATIMA CAMPUS']);
+        const texts = (ws: ExcelJS.Worksheet) => {
+            const out: string[] = [];
+            ws.eachRow((row) => row.eachCell((c) => c.master === c && c.value && out.push(String(c.value))));
+            return out;
+        };
+        expect(texts(wb.worksheets[0])).toEqual(expect.arrayContaining(['CAMPUS - II : SECONDARY SEGMENT', 'C - 61, BLOCK # 13, GULISTAN-E-JAUHAR', 'URDU']));
+        expect(texts(wb.worksheets[1])).toEqual(expect.arrayContaining(['KANEEZ FATIMA CAMPUS : SECONDARY SEGMENT', 'B 2 GULSHAN E KANEEZ FATIMA', 'URDU']));
+        expect(texts(wb.worksheets[1]).join('|')).not.toContain('GULISTAN');
+    });
+
+    it('TAFSD-657: names sheets "Schedule" for one campus, else by campus, as Excel allows', () => {
+        expect(sheetNames(['CAMPUS - II'])).toEqual(['Schedule']);
+        expect(sheetNames(['A/B: [x]?', 'a/b: [x]?', 'X'.repeat(40)])).toEqual(['A B x', 'a b x 2', 'X'.repeat(28)]);
+    });
+
     it('takes the layout from the classes when none was chosen', () => {
         expect(inferScheduleLayout([18, 19])).toBe('SECONDARY');
         expect(inferScheduleLayout([12, 13, 14])).toBe('O_LEVEL');
