@@ -156,6 +156,17 @@ describe('POST /vouchers/:id/regenerate', () => {
         // would make it, not OVERDUE (TAFSD-622).
         expect(restored.status).toBe('EXPIRED');
         expect(restored.superseded_by_voucher_id).toBeNull();
+        // TAFSD-646: its unpaid heads carry its own dates again, not the deleted
+        // voucher's (issued 5 Sep, due 25 Sep, valid to 30 Sep).
+        const restoredFees = await prisma.student_fees.findMany({
+            where: { id: { in: before.voucher_heads.map((h) => h.student_fee_id!) }, status: 'ISSUED', is_discount: false },
+        });
+        expect(restoredFees.length).toBeGreaterThan(0);
+        for (const sf of restoredFees) {
+            expect(sf.issue_date).toEqual(restored.issue_date);
+            expect(sf.due_date).toEqual(restored.due_date);
+            expect(sf.validity_date).toEqual(restored.validity_date);
+        }
     });
 
     it('sets REVISED only while voucher_revised_enabled is true (TAFSD-625)', async () => {
