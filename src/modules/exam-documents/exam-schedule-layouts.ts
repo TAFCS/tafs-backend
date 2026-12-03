@@ -315,6 +315,8 @@ export interface PresetRow {
     time: string;
     cells: Record<string, string>;
     times?: Record<string, string>;
+    /** TAFSD-658: a class's syllabus / component code ("9700 / 22"), kept so next term's schedule needn't retype it. */
+    codes?: Record<string, string>;
 }
 
 /** A preset's stored rows, cleaned: strings only, blank cells dropped. */
@@ -330,10 +332,12 @@ export function presetRows(value: unknown): PresetRow[] {
         .filter((r) => r && typeof r === 'object')
         .map((r: Record<string, unknown>) => {
             const times = strings(r.times);
+            const codes = strings(r.codes);
             return {
                 time: typeof r.time === 'string' ? r.time.trim() : '',
                 cells: strings(r.cells),
                 ...(Object.keys(times).length ? { times } : {}),
+                ...(Object.keys(codes).length ? { codes } : {}),
             };
         });
 }

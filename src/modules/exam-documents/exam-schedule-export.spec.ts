@@ -192,11 +192,13 @@ describe('TAFSD-525 layouts and presets', () => {
             presetRows([
                 { time: ' 8:00 ', cells: { '18': ' PHYSICS ', '19': '', x: 'no' }, times: { '18': '9:00' } },
                 { time: '8:00', cells: { '18': 'URDU' }, times: {} },
+                { time: '8:00', cells: { '20': 'BIOLOGY' }, codes: { '20': ' 9700 / 22 ', '21': '' } },
                 'junk',
             ]),
         ).toEqual([
             { time: '8:00', cells: { '18': 'PHYSICS' }, times: { '18': '9:00' } },
             { time: '8:00', cells: { '18': 'URDU' } },
+            { time: '8:00', cells: { '20': 'BIOLOGY' }, codes: { '20': '9700 / 22' } },
         ]);
         expect(presetRows(null)).toEqual([]);
     });

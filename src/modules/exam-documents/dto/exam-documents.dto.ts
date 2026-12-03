@@ -217,6 +217,11 @@ export class ExamPresetRowDto {
     @IsOptional()
     @IsObject()
     times?: Record<string, string>;
+
+    @ApiPropertyOptional({ description: 'TAFSD-658: class id → syllabus / component code', example: { '20': '9700 / 22' } })
+    @IsOptional()
+    @IsObject()
+    codes?: Record<string, string>;
 }
 
 /** TAFSD-525: save a schedule's layout, classes, subjects and notes as a preset. */

@@ -428,6 +428,10 @@ export class ExamDocumentsService {
         const rows = presetRows(dto.rows).map((r) => ({
             ...r,
             cells: Object.fromEntries(Object.entries(r.cells).filter(([id]) => classIds.includes(Number(id)))),
+            // TAFSD-658: a code only where its class has a subject in the row.
+            ...(r.codes && {
+                codes: Object.fromEntries(Object.entries(r.codes).filter(([id]) => classIds.includes(Number(id)) && r.cells[id])),
+            }),
         }));
         const last = await this.prisma.exam_schedule_presets.aggregate({ _max: { sort_order: true } });
         const created = await this.prisma.exam_schedule_presets.create({
