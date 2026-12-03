@@ -40,7 +40,7 @@
 \title{\textbf{TAFS API Specification} \\[4pt]
 \large Bill Inquiry \& Bill Payment \\ for United Bank Limited (UBL)}
 \author{The American Foundation School (TAFS) \\ TAFS IT and Software Department \\[4pt] Aawaiz Ali}
-\date{Version 1.2 \\ 18 November 2026}
+\date{Version 1.3 \\ 3 December 2026}
 
 \begin{document}
 \begin{titlepage}
@@ -51,6 +51,21 @@
 \end{titlepage}
 
 % ---------------------------------------------------------------------------
+\section*{What Changed in Version 1.3}
+\begin{itemize}
+  \item \textbf{UBL's channel codes.} As UBL confirmed on 3 December 2026, the single Payment Marking payload sends
+        \texttt{"channel": "UBC"} for an over-the-counter payment and \texttt{"channel": "IB"} for any Internet Banking
+        channel. TAFS accepts both, in any letter case, and records them as \texttt{OTC} and \texttt{INTERNET\_BANKING}.
+        The values \texttt{OTC}, \texttt{APP} and \texttt{INTERNET\_BANKING} are still accepted.
+  \item \textbf{1Bill payments send no channel.} On a 15-digit 1Bill consumer number, send \texttt{channel} empty or
+        leave it out. The consumer number alone decides a 1Bill payment, so any channel value sent with it is ignored
+        and the payment is recorded as \texttt{ONEBILL}.
+  \item \textbf{\texttt{instrument\_number} is optional} for every payment method, cheques and pay orders included
+        (agreed with UBL in November 2026).
+  \item Nothing else has changed: endpoints, base URL, authentication, response codes and amount rules are as in
+        version 1.2 (18 November 2026).
+\end{itemize}
+
 \section*{What Changed in Version 1.2}
 \begin{itemize}
   \item \textbf{1Bill payments send \texttt{payment\_method} \texttt{ONEBILL}.} As agreed with UBL on 18 November 2026,
@@ -341,7 +356,7 @@ Content-Type: application/json
 \endhead
 \texttt{consumer\_number} & digits & Yes & Same value used in the inquiry \\
 \texttt{amount} & number & Yes & Amount collected, whole PKR. Must equal \texttt{amount\_payable} \\
-\texttt{channel} & enum & CC only & For a CC: \texttt{OTC}, \texttt{APP} or \texttt{INTERNET\_BANKING}. For a 15-digit number it may be omitted; it is always recorded as \texttt{ONEBILL} \\
+\texttt{channel} & enum & CC only & For a CC: \texttt{UBC} (over the counter) or \texttt{IB} (Internet Banking); \texttt{OTC}, \texttt{APP} and \texttt{INTERNET\_BANKING} are also accepted. For a 15-digit 1Bill number send it empty or leave it out; it is ignored and the payment is recorded as \texttt{ONEBILL} \\
 \texttt{payment\_method} & enum & CC: Yes; 1Bill: \texttt{ONEBILL} or empty & See Section~\ref{sec:method} \\
 \texttt{transaction\_id} & string & Yes & UBL's unique transaction reference (max 100 characters) \\
 \texttt{transaction\_datetime} & ISO 8601 & Yes & With offset, e.g.\ \texttt{2026-10-05T11:00:00+05:00}; or \texttt{YYYYMMDD} / \texttt{YYYYMMDDHHmmss} in Pakistan time \\
@@ -349,7 +364,7 @@ Content-Type: application/json
 \texttt{branch\_code} & string & OTC & UBL branch code \\
 \texttt{payer\_bank\_code} & string & 1Bill & Bank or wallet the payer paid from \\
 \texttt{payer\_bank\_name} & string & 1Bill & Name of that bank or wallet \\
-\texttt{instrument\_number} & string & Cheque / PO & Required when \texttt{payment\_method} is \texttt{CHEQUE} or \texttt{PAY\_ORDER} \\
+\texttt{instrument\_number} & string & Advised & Cheque or pay order number, when \texttt{payment\_method} is \texttt{CHEQUE} or \texttt{PAY\_ORDER}. Optional \\
 \bottomrule
 \end{longtable}
 
@@ -360,8 +375,8 @@ Content-Type: application/json
 \texttt{payment\_method} & \textbf{Meaning} \\
 \midrule
 \texttt{CASH} & Cash at a branch counter \\
-\texttt{CHEQUE} & Cheque (send \texttt{instrument\_number}) \\
-\texttt{PAY\_ORDER} & Pay order / demand draft (send \texttt{instrument\_number}) \\
+\texttt{CHEQUE} & Cheque (send \texttt{instrument\_number} if available) \\
+\texttt{PAY\_ORDER} & Pay order / demand draft (send \texttt{instrument\_number} if available) \\
 \texttt{ACCOUNT\_TRANSFER} & Debit from the payer's bank account \\
 \texttt{DEBIT\_CARD} & Debit card \\
 \texttt{CREDIT\_CARD} & Credit card \\
@@ -419,7 +434,7 @@ POST /api/v1/ubl/bill-payment
 {
   "consumer_number": "08088",
   "amount": 91000,
-  "channel": "OTC",
+  "channel": "UBC",
   "payment_method": "CHEQUE",
   "instrument_number": "00412387",
   "branch_code": "0457",
@@ -460,7 +475,7 @@ POST /api/v1/ubl/bill-payment
 \texttt{06} & Amount does not match the payable amount & Payment \\
 \texttt{07} & A newer voucher has been issued; inquire again & Payment \\
 \texttt{08} & Duplicate transaction; already posted (treat as success) & Payment \\
-\texttt{09} & Invalid request (e.g.\ cheque without \texttt{instrument\_number}, or a CC payment without a \texttt{channel}) & Payment \\
+\texttt{09} & Invalid request (e.g.\ a CC payment without a \texttt{channel}, or a CC payment without a \texttt{payment\_method}) & Payment \\
 \texttt{10} & Invalid credentials & Inquiry, Payment \\
 \texttt{99} & General error; nothing booked, retry later & Inquiry, Payment \\
 \bottomrule

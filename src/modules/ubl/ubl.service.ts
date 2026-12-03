@@ -291,11 +291,10 @@ export class UblService {
                 });
             }
             // instrument_number is optional for every method, cheques included (agreed with UBL; TAFSD-645).
-            if (oneBill && dto.channel && dto.channel !== 'ONEBILL') {
-                return reply('INVALID_REQUEST', { response_desc: 'A 1Bill consumer number is always channel ONEBILL' });
-            }
+            // UBL sends one payload for every channel (TAFSD-653): a 1Bill payment
+            // comes with no channel, and any channel it does carry is ignored.
             if (!oneBill && (!dto.channel || dto.channel === 'ONEBILL')) {
-                return reply('INVALID_REQUEST', { response_desc: 'channel is required for a CC: OTC, APP or INTERNET_BANKING' });
+                return reply('INVALID_REQUEST', { response_desc: 'channel is required for a CC: UBC (OTC), IB (INTERNET_BANKING) or APP' });
             }
             const channel = oneBill ? 'ONEBILL' : dto.channel!;
 

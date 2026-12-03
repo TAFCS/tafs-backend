@@ -9,6 +9,13 @@ import { IsIn, IsISO8601, IsNotEmpty, IsNumber, IsOptional, IsString, Matches, M
 export const UBL_CHANNELS = ['ONEBILL', 'OTC', 'APP', 'INTERNET_BANKING'] as const;
 export type UblChannel = (typeof UBL_CHANNELS)[number];
 
+/**
+ * UBL's own codes for a channel (UBL IT, 3 Dec 2026; TAFSD-653): UBC is over
+ * the counter, IB is any Internet Banking channel. Stored as our names, so the
+ * deposit remarks and the reconciliation keep one name per channel.
+ */
+export const UBL_CHANNEL_ALIASES: Readonly<Record<string, UblChannel>> = { UBC: 'OTC', IB: 'INTERNET_BANKING' };
+
 /** How the payer actually paid. Mandatory on every payment. */
 export const UBL_PAYMENT_METHODS = [
     'CASH',
@@ -46,6 +53,15 @@ export function ublBlankToUndefined(value: unknown): unknown {
 }
 const Blank = () => Transform(({ value }) => ublBlankToUndefined(value));
 
+/** A channel as UBL sends it: blank means not sent, case is ignored, UBC / IB become OTC / INTERNET_BANKING. */
+export function normalizeUblChannel(value: unknown): unknown {
+    const v = ublBlankToUndefined(value);
+    if (typeof v !== 'string') return v;
+    const upper = v.toUpperCase();
+    return UBL_CHANNEL_ALIASES[upper] ?? upper;
+}
+const Channel = () => Transform(({ value }) => normalizeUblChannel(value));
+
 /**
  * transaction_datetime as UBL sends it. ISO 8601 passes through; the compact
  * forms YYYYMMDD and YYYYMMDDHHmm[ss] are Pakistan time (a bare date is the
@@ -68,6 +84,7 @@ export class UblBillInquiryQueryDto {
     consumer_number!: string;
 
     /** No longer used — the consumer number decides the amount. Accepted so older callers aren't rejected. */
+    @Channel()
     @IsOptional()
     @IsIn(UBL_CHANNELS as unknown as string[])
     channel?: UblChannel;
@@ -79,8 +96,11 @@ export class UblBillPaymentDto {
     @Matches(/^\d{1,20}$/, { message: 'consumer_number must be digits only' })
     consumer_number!: string;
 
-    /** Required for a CC (OTC, APP or INTERNET_BANKING); optional for a 1Bill number, which is always ONEBILL. */
-    @Blank()
+    /**
+     * Required for a CC: UBC or OTC, IB or INTERNET_BANKING, or APP. Ignored for
+     * a 1Bill number, which is always recorded as ONEBILL; UBL sends it empty.
+     */
+    @Channel()
     @IsOptional()
     @IsIn(UBL_CHANNELS as unknown as string[])
     channel?: UblChannel;
