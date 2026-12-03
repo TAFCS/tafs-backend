@@ -43,7 +43,7 @@ beforeAll(async () => {
 
     const schedule = await prisma.exam_schedules.create({
         data: {
-            campus_id: CAMPUS_A,
+            exam_schedule_campuses: { create: [{ campus_id: CAMPUS_A }] },
             academic_year: YEAR,
             title: 'FIRST SEMESTER ASSESSMENTS',
             fee_date: new Date('2026-12-01'),

@@ -7,22 +7,43 @@
  * suite would quietly test a database production does not have. This replays
  * the migrations' DDL for those three kinds of object, in order (so later
  * DROPs win), and fails until every one still standing exists here too.
+ *
+ * TAFSD-657: then prisma/post-deploy/*.sql, the contract halves of expand /
+ * contract migrations, run on production once the code that needs them is live.
+ * A trigger an expand step adds only to bridge old and new code is dropped
+ * there, and schema.prisma (so the test database) already has the end state.
  */
 import { readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { PrismaClient } from '@prisma/client';
 
 const MIGRATIONS = join(__dirname, '../../prisma/migrations');
+const POST_DEPLOY = join(__dirname, '../../prisma/post-deploy');
+
+/** Every migration's SQL in order, then the post-deploy contract steps in order. */
+function sqlFiles(): string[] {
+    const migrations = readdirSync(MIGRATIONS, { withFileTypes: true })
+        .filter((d) => d.isDirectory())
+        .map((d) => d.name)
+        .sort()
+        .map((d) => join(MIGRATIONS, d, 'migration.sql'));
+    let postDeploy: string[] = [];
+    try {
+        postDeploy = readdirSync(POST_DEPLOY)
+            .filter((f) => f.endsWith('.sql'))
+            .sort()
+            .map((f) => join(POST_DEPLOY, f));
+    } catch {
+        // No post-deploy steps pending.
+    }
+    return [...migrations, ...postDeploy];
+}
 
 type Kind = 'trigger' | 'index' | 'check';
 
 /** Objects the migrations leave standing, by kind and name. */
 function expectedObjects(): Map<string, Kind> {
     const live = new Map<string, Kind>();
-    const dirs = readdirSync(MIGRATIONS, { withFileTypes: true })
-        .filter((d) => d.isDirectory())
-        .map((d) => d.name)
-        .sort();
 
     const name = String.raw`"?([A-Za-z0-9_]+)"?`;
     const rules: { re: RegExp; act: (m: RegExpExecArray) => void }[] = [
@@ -38,10 +59,10 @@ function expectedObjects(): Map<string, Kind> {
         { re: new RegExp(String.raw`DROP\s+CONSTRAINT\s+(?:IF\s+EXISTS\s+)?${name}`, 'gi'), act: (m) => live.delete(m[1]) },
     ];
 
-    for (const dir of dirs) {
+    for (const file of sqlFiles()) {
         let sql: string;
         try {
-            sql = readFileSync(join(MIGRATIONS, dir, 'migration.sql'), 'utf8');
+            sql = readFileSync(file, 'utf8');
         } catch {
             continue;
         }

@@ -20,7 +20,7 @@ let jwt: JwtService;
 let admin: ReturnType<typeof client>;
 
 const body = (over: object = {}) => ({
-    campus_id: CAMPUS_A,
+    campus_ids: [CAMPUS_A],
     academic_year: YEAR,
     title: 'FIRST SEMESTER ASSESSMENTS',
     fee_date: '2026-12-01',
@@ -97,7 +97,7 @@ describe('the back page on a schedule', () => {
 
     it("previews the draft's back page per notice sheet, with the standard text to edit from", async () => {
         const res = await admin.post('/exam-documents/schedules/back-notice-preview').send({
-            campus_id: CAMPUS_A,
+            campus_ids: [CAMPUS_A],
             title: 'FIRST SEMESTER ASSESSMENTS',
             notes: ['THE RESULT WILL BE DISTRIBUTED IN THE PTM ON 30 JANUARY.'],
             class_ids: [CLASS_AUG],

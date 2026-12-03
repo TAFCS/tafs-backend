@@ -19,7 +19,7 @@ let prisma: PrismaService;
 let admin: ReturnType<typeof client>;
 
 const body = (over: object = {}) => ({
-    campus_id: CAMPUS_A,
+    campus_ids: [CAMPUS_A],
     academic_year: YEAR,
     title: 'FIRST SEMESTER ASSESSMENTS',
     fee_date: '2026-12-01',

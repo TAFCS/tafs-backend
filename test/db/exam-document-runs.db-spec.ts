@@ -54,7 +54,7 @@ beforeAll(async () => {
 
     const schedule = await prisma.exam_schedules.create({
         data: {
-            campus_id: CAMPUS_A,
+            exam_schedule_campuses: { create: [{ campus_id: CAMPUS_A }] },
             academic_year: YEAR,
             title: 'FIRST SEMESTER ASSESSMENTS',
             fee_date: new Date('2026-12-01'),
@@ -182,7 +182,7 @@ describe('run reports', () => {
 
     it('404s a run from another schedule', async () => {
         const other = await prisma.exam_schedules.create({
-            data: { campus_id: CAMPUS_B, academic_year: YEAR, title: 'OTHER', fee_date: new Date('2026-12-01'), status: 'DRAFT' },
+            data: { exam_schedule_campuses: { create: [{ campus_id: CAMPUS_B }] }, academic_year: YEAR, title: 'OTHER', fee_date: new Date('2026-12-01'), status: 'DRAFT' },
         });
         const run = await issue({ student_ids: [STUDENT.A2] });
         const res = await as.admin.get(`/exam-documents/schedules/${other.id}/runs/${run.headers['x-run-id']}`);

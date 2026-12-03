@@ -22,7 +22,7 @@ let jwt: JwtService;
 let admin: ReturnType<typeof client>;
 
 const body = (over: object = {}) => ({
-    campus_id: CAMPUS_A,
+    campus_ids: [CAMPUS_A],
     academic_year: YEAR,
     title: 'FIRST SEMESTER ASSESSMENTS',
     fee_date: '2026-12-01',
@@ -94,7 +94,7 @@ describe('the front note on a schedule', () => {
 
     it("previews an unsaved draft's front page per class", async () => {
         const res = await admin.post('/exam-documents/schedules/front-note-preview').send({
-            campus_id: CAMPUS_A,
+            campus_ids: [CAMPUS_A],
             academic_year: YEAR,
             title: 'FIRST SEMESTER ASSESSMENTS',
             document_notes: ['1. Reach 15 minutes early.', 'Only simple calculators.'],
@@ -113,7 +113,7 @@ describe('the front note on a schedule', () => {
     it('previews no note box when the front note is empty (TAFSD-631)', async () => {
         const res = await admin
             .post('/exam-documents/schedules/front-note-preview')
-            .send({ campus_id: CAMPUS_A, document_notes: [], class_ids: [CLASS_AUG], papers: [] });
+            .send({ campus_ids: [CAMPUS_A], document_notes: [], class_ids: [CLASS_AUG], papers: [] });
         expect(res.status).toBe(200);
         expect(res.body.data.classes[0]).toMatchObject({ no_note_box: true, fits: true });
     });

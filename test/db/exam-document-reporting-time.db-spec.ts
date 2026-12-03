@@ -16,7 +16,7 @@ let jwt: JwtService;
 let admin: ReturnType<typeof client>;
 
 const body = (over: object = {}) => ({
-    campus_id: CAMPUS_A,
+    campus_ids: [CAMPUS_A],
     academic_year: YEAR,
     title: 'FIRST SEMESTER ASSESSMENTS',
     fee_date: '2026-12-01',
@@ -85,7 +85,7 @@ describe('the reporting time on a schedule', () => {
 
     it('is accepted by the front-page preview', async () => {
         const res = await admin.post('/exam-documents/schedules/front-note-preview').send({
-            campus_id: CAMPUS_A,
+            campus_ids: [CAMPUS_A],
             title: 'FIRST SEMESTER ASSESSMENTS',
             class_ids: [CLASS_AUG],
             document_notes: [],
