@@ -6,7 +6,7 @@ import path from 'path';
 import fs from 'fs';
 import { formatAcademicSessionLabel } from '../../common/utils/academic-labels';
 
-import { voucherStampLines, type VoucherStampLine } from './voucher-stamp';
+import { voucherStampBlocks, voucherStampLines, type VoucherStampLine } from './voucher-stamp';
 const LOGO_PATH = path.join(process.cwd(), 'src', 'assets', 'logo.png');
 const LOGO_BUFFER = fs.readFileSync(LOGO_PATH);
 
@@ -116,7 +116,12 @@ const styles = StyleSheet.create({
     voucherStampLine: {
         textAlign: 'center',
         fontWeight: 'bold',
-        fontFamily: 'Helvetica-Bold',
+    },
+    // TAFSD-652: the rubber-stamp rules above and below PAY IMMEDIATELY. Bars, not
+    // borders: react-pdf drops the alpha of a border colour and prints it solid.
+    voucherStampRule: {
+        alignSelf: 'stretch',
+        height: 5,
     },
     waivedStamp: {
         textAlign: 'center',
@@ -520,7 +525,7 @@ interface FeeChallanPDFProps {
     paidStamp?: boolean;
     /** When true, a diagonal PAY IMMEDIATELY watermark is stamped across each challan copy */
     payImmediate?: boolean;
-    /** TAFSD-420: add the FINAL NOTICE line to the stamp */
+    /** TAFSD-420/652: add the repeat line (TO RETAIN ACCESS TO FACILITIES) to the stamp */
     payImmediateRepeat?: boolean;
     /** TAFSD-419: add the REVISED line to the stamp */
     revised?: boolean;
@@ -872,13 +877,19 @@ const VoucherStamp = ({ lines }: { lines: VoucherStampLine[] }) =>
         <View style={styles.payImmediateWatermark}>
             <View style={styles.payImmediateWatermarkInner}>
                 <View style={styles.voucherStamp}>
-                    {lines.map((line) => (
-                        <Text
-                            key={line.text}
-                            style={[styles.voucherStampLine, { fontSize: line.fontSize, letterSpacing: line.letterSpacing, color: line.color, opacity: line.opacity }]}
-                        >
-                            {line.text}
-                        </Text>
+                    {voucherStampBlocks(lines).map((block) => (
+                        <View key={block.lines[0].text} style={{ alignItems: 'center' }}>
+                            {block.ruled && <View style={[styles.voucherStampRule, { backgroundColor: block.ruleColor, opacity: block.ruleOpacity, marginBottom: 4 }]} />}
+                            {block.lines.map((line) => (
+                                <Text
+                                    key={line.text}
+                                    style={[styles.voucherStampLine, { fontFamily: line.fontFamily, fontSize: line.fontSize, letterSpacing: line.letterSpacing, color: line.color, opacity: line.opacity }]}
+                                >
+                                    {line.text}
+                                </Text>
+                            ))}
+                            {block.ruled && <View style={[styles.voucherStampRule, { backgroundColor: block.ruleColor, opacity: block.ruleOpacity, marginTop: 2 }]} />}
+                        </View>
                     ))}
                 </View>
             </View>

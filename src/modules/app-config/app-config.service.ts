@@ -60,7 +60,7 @@ export const DEVELOPER_SETTINGS_KEYS = new Set([
 
   // System & Developer Feature Flags
   'pay_immediately_enabled',
-  // TAFSD-625: REVISED stamp and FINAL NOTICE line, off unless 'true'
+  // TAFSD-625: REVISED stamp and the repeat PAY IMMEDIATELY line, off unless 'true'
   'voucher_revised_enabled',
   'pay_immediately_repeat_enabled',
   'attendance_same_day_override_cutoff',

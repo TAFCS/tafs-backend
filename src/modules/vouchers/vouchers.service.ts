@@ -190,7 +190,7 @@ export function payImmediateDueDate(issueDate: Date): Date {
 const STILL_UNPAID_VOUCHER_STATUSES = ['UNPAID', 'OVERDUE', 'EXPIRED', 'PARTIALLY_PAID'];
 
 /**
- * TAFSD-420: should a new PAY IMMEDIATELY voucher carry the FINAL NOTICE line?
+ * TAFSD-420: should a new PAY IMMEDIATELY voucher carry the repeat line (TO RETAIN ACCESS TO FACILITIES)?
  *
  * `previous` is the student's most recent live voucher on or before the new one's
  * fee_date (see findPreviousVoucherForRepeat). It must be read BEFORE supersession
@@ -749,7 +749,7 @@ export class VouchersService {
     }
 
     // TAFSD-625: the REVISED stamp (TAFSD-419) and the repeat PAY IMMEDIATELY
-    // "FINAL NOTICE" line (TAFSD-420) are paused. Each stays off unless its
+    // line (TAFSD-420, TO RETAIN ACCESS TO FACILITIES since TAFSD-652) are paused. Each stays off unless its
     // app_config row is 'true'; a missing row means off. While off, no new
     // voucher is flagged and no PDF draws the line, including vouchers flagged
     // before the pause. Setting the row to 'true' restores the old behaviour.
