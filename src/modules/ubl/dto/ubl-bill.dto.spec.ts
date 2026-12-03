@@ -67,6 +67,32 @@ describe('UblBillPaymentDto (TAFSD-538)', () => {
         expect(dto.instrument_number).toBeUndefined();
     });
 
+    // TAFSD-653: UBL sends its own channel codes, and nothing for 1Bill.
+    it.each([
+        ['UBC', 'OTC'],
+        ['ubc', 'OTC'],
+        ['IB', 'INTERNET_BANKING'],
+        [' ib ', 'INTERNET_BANKING'],
+        ['OTC', 'OTC'],
+        ['APP', 'APP'],
+        ['INTERNET_BANKING', 'INTERNET_BANKING'],
+    ])('reads channel %j as %s', async (sent, stored) => {
+        const { dto, errors } = await check({ ...ublLog('CASH'), consumer_number: '8088', channel: sent });
+        expect(errors).toEqual([]);
+        expect(dto.channel).toBe(stored);
+    });
+
+    it.each([undefined, null, '', '{}'])('accepts a 1Bill payment with channel %j as not sent', async (blank) => {
+        const { dto, errors } = await check({ ...ublLog('ONEBILL'), channel: blank });
+        expect(errors).toEqual([]);
+        expect(dto.channel).toBeUndefined();
+    });
+
+    it('still rejects a channel code it does not know', async () => {
+        const { errors } = await check({ ...ublLog('CASH'), consumer_number: '8088', channel: 'ATM' });
+        expect(errors.join()).toContain('channel');
+    });
+
     it('keeps real values in the optional text fields', async () => {
         const { dto } = await check({ ...ublLog('ONEBILL'), payer_bank_code: ' MCB ', instrument_number: '000123' });
         expect(dto.payer_bank_code).toBe('MCB');

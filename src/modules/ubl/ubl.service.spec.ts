@@ -351,9 +351,15 @@ describe('UblService', () => {
         expect(res.response_code).toBe('07');
     });
 
-    it('rejects a channel that does not match the consumer number', async () => {
+    it('ignores a channel sent with a 1Bill number and records it as ONEBILL (TAFSD-653)', async () => {
+        const { svc, prisma } = build();
+        const res: any = await svc.billPayment(pay({ channel: 'INTERNET_BANKING' }));
+        expect(res.response_code).toBe('00');
+        expect(prisma.deposits.update.mock.calls[0][0].data.remarks).toContain('UBL ONEBILL');
+    });
+
+    it('rejects a CC payment without a CC channel', async () => {
         const { svc, vouchers } = build();
-        expect(((await svc.billPayment(pay({ channel: 'OTC' }))) as any).response_code).toBe('09');
         expect(((await svc.billPayment(pay({ consumer_number: '8088', amount: 90000 }))) as any).response_code).toBe('09');
         expect(((await svc.billPayment(pay({ consumer_number: '8088', channel: undefined, amount: 90000 }))) as any).response_code).toBe('09');
         expect(vouchers.recordDeposit).not.toHaveBeenCalled();
