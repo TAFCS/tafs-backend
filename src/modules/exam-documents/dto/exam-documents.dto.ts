@@ -14,6 +14,7 @@ import {
     IsString,
     Matches,
     MaxLength,
+    Min,
     MinLength,
     ValidateNested,
 } from 'class-validator';
@@ -493,6 +494,15 @@ export class ExamUnreleaseDto {
     @Type(() => Number)
     @IsInt({ each: true })
     student_ids!: number[];
+}
+
+/** TAFSD-656: the count the person confirmed in the delete dialog. */
+export class ExamScheduleDeleteWithDocumentsQueryDto {
+    @ApiProperty({ description: 'How many issued documents the delete dialog showed. Refused if the schedule has a different number now.' })
+    @Type(() => Number)
+    @IsInt()
+    @Min(0)
+    expected_documents!: number;
 }
 
 export class ExamOverrideDto {

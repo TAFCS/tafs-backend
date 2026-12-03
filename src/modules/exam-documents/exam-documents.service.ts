@@ -864,6 +864,66 @@ export class ExamDocumentsService {
         return { id };
     }
 
+    /** TAFSD-656: what deleting the schedule with its documents would remove. */
+    async deletePreview(id: number, user: Staff) {
+        await this.loadSchedule(id, user);
+        const [documents_issued, documents_released] = await Promise.all([
+            this.prisma.exam_documents.count({ where: { schedule_id: id } }),
+            this.prisma.exam_documents.count({ where: { schedule_id: id, released_at: { not: null } } }),
+        ]);
+        return { documents_issued, documents_released };
+    }
+
+    /**
+     * TAFSD-656: delete a schedule together with every document issued from it.
+     * Their parent-app cards go with them (cascade), silently, as Undo release does.
+     * Holds the schedule's serial lock so no issue lands halfway, and refuses when the
+     * count differs from the one the person confirmed.
+     */
+    async deleteScheduleWithDocuments(id: number, expected: number, user: Staff) {
+        const existing = await this.loadSchedule(id, user);
+        const docs = await this.prisma.$transaction(async (tx) => {
+            await tx.$executeRaw`SELECT pg_advisory_xact_lock(${SERIAL_LOCK_NS}::int, ${id}::int)`;
+            const rows = await tx.exam_documents.findMany({
+                where: { schedule_id: id },
+                select: { id: true, student_id: true, doc_type: true, serial_no: true, released_at: true },
+                orderBy: { serial_no: 'asc' },
+            });
+            if (rows.length !== expected) {
+                throw new ConflictException(
+                    `This schedule now has ${rows.length} issued document${rows.length === 1 ? '' : 's'}, not ${expected}. Open Delete again to see the current count.`,
+                );
+            }
+            await tx.exam_documents.deleteMany({ where: { schedule_id: id } });
+            await tx.exam_schedules.delete({ where: { id } });
+            return rows;
+        });
+
+        const released = docs.filter((d) => d.released_at).length;
+        const by = this.by(user);
+        await this.auditLogs.logGroup(
+            {
+                entity_type: 'EXAM_SCHEDULE',
+                entity_id: String(id),
+                action: 'DELETED',
+                old_value: `${existing.title} (${existing.academic_year})`,
+                changed_by: by,
+                note: docs.length
+                    ? `With ${docs.length} issued document${docs.length === 1 ? '' : 's'}, ${released} of them in parents' apps`
+                    : undefined,
+            },
+            docs.map((d) => ({
+                entity_type: 'EXAM_DOCUMENT',
+                entity_id: String(d.id),
+                action: 'DELETED',
+                old_value: `${DOC_TYPE_LABEL[d.doc_type as keyof typeof DOC_TYPE_LABEL]} #${formatSerial(d.serial_no)}, ${existing.title}${d.released_at ? ', removed from the parent app' : ''}`,
+                student_id: d.student_id,
+                note: 'The schedule was deleted',
+            })),
+        );
+        return { id, documents_deleted: docs.length, documents_released: released };
+    }
+
     // ─── Fee dates ─────────────────────────────────────────────────────────
 
     /** Change the schedule's fee date. Students with their own date keep it. */

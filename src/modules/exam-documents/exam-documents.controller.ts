@@ -34,6 +34,7 @@ import {
     ExamUnreleaseDto,
     ExamAutoReleaseDto,
     ExamScheduleListQueryDto,
+    ExamScheduleDeleteWithDocumentsQueryDto,
     ExamScheduleStatusDto,
     ExamScheduleFeeDateDto,
     ExamScheduleUpsertDto,
@@ -154,6 +155,26 @@ export class ExamDocumentsController {
     @RequireAction('student.exam_documents#manage_schedules')
     async remove(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: IJwtStaffPayload) {
         return createApiResponse(await this.service.deleteSchedule(id, user), HttpStatus.OK, 'Exam schedule deleted');
+    }
+
+    // TAFSD-656: deleting issued documents is its own grant.
+    @Get('schedules/:id/delete-preview')
+    @ApiOperation({ summary: 'How many documents deleting the schedule would remove, and how many are in parents\' apps' })
+    @RequireAction('student.exam_documents#delete_issued')
+    async deletePreview(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: IJwtStaffPayload) {
+        return createApiResponse(await this.service.deletePreview(id, user), HttpStatus.OK, 'Delete preview');
+    }
+
+    @Delete('schedules/:id/with-documents')
+    @ApiOperation({ summary: 'Delete a schedule and every document issued from it; released ones leave the parent app' })
+    @RequireAction('student.exam_documents#delete_issued')
+    async removeWithDocuments(
+        @Param('id', ParseIntPipe) id: number,
+        @Query() query: ExamScheduleDeleteWithDocumentsQueryDto,
+        @CurrentUser() user: IJwtStaffPayload,
+    ) {
+        const out = await this.service.deleteScheduleWithDocuments(id, query.expected_documents, user);
+        return createApiResponse(out, HttpStatus.OK, `Exam schedule deleted with ${out.documents_deleted} documents`);
     }
 
     @Patch('schedules/:id/fee-date')
