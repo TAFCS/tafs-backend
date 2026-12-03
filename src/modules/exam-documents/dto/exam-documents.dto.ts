@@ -14,7 +14,6 @@ import {
     IsString,
     Matches,
     MaxLength,
-    Min,
     MinLength,
     ValidateNested,
 } from 'class-validator';
@@ -496,13 +495,15 @@ export class ExamUnreleaseDto {
     student_ids!: number[];
 }
 
-/** TAFSD-656: the count the person confirmed in the delete dialog. */
-export class ExamScheduleDeleteWithDocumentsQueryDto {
-    @ApiProperty({ description: 'How many issued documents the delete dialog showed. Refused if the schedule has a different number now.' })
+/** TAFSD-656: up to a full roster (ROSTER_CAP), so a schedule can be emptied in one go. */
+export class ExamUnissueDto {
+    @ApiProperty({ type: [Number], description: 'C.C. numbers whose document on this schedule should be taken back.' })
+    @IsArray()
+    @ArrayMinSize(1)
+    @ArrayMaxSize(3000)
     @Type(() => Number)
-    @IsInt()
-    @Min(0)
-    expected_documents!: number;
+    @IsInt({ each: true })
+    student_ids!: number[];
 }
 
 export class ExamOverrideDto {

@@ -32,9 +32,9 @@ import {
     ExamReleaseDto,
     ExamRosterQueryDto,
     ExamUnreleaseDto,
+    ExamUnissueDto,
     ExamAutoReleaseDto,
     ExamScheduleListQueryDto,
-    ExamScheduleDeleteWithDocumentsQueryDto,
     ExamScheduleStatusDto,
     ExamScheduleFeeDateDto,
     ExamScheduleUpsertDto,
@@ -155,26 +155,6 @@ export class ExamDocumentsController {
     @RequireAction('student.exam_documents#manage_schedules')
     async remove(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: IJwtStaffPayload) {
         return createApiResponse(await this.service.deleteSchedule(id, user), HttpStatus.OK, 'Exam schedule deleted');
-    }
-
-    // TAFSD-656: deleting issued documents is its own grant.
-    @Get('schedules/:id/delete-preview')
-    @ApiOperation({ summary: 'How many documents deleting the schedule would remove, and how many are in parents\' apps' })
-    @RequireAction('student.exam_documents#delete_issued')
-    async deletePreview(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: IJwtStaffPayload) {
-        return createApiResponse(await this.service.deletePreview(id, user), HttpStatus.OK, 'Delete preview');
-    }
-
-    @Delete('schedules/:id/with-documents')
-    @ApiOperation({ summary: 'Delete a schedule and every document issued from it; released ones leave the parent app' })
-    @RequireAction('student.exam_documents#delete_issued')
-    async removeWithDocuments(
-        @Param('id', ParseIntPipe) id: number,
-        @Query() query: ExamScheduleDeleteWithDocumentsQueryDto,
-        @CurrentUser() user: IJwtStaffPayload,
-    ) {
-        const out = await this.service.deleteScheduleWithDocuments(id, query.expected_documents, user);
-        return createApiResponse(out, HttpStatus.OK, `Exam schedule deleted with ${out.documents_deleted} documents`);
     }
 
     @Patch('schedules/:id/fee-date')
@@ -336,6 +316,20 @@ export class ExamDocumentsController {
     ) {
         const out = await this.service.unrelease(id, dto, user);
         return createApiResponse(out, HttpStatus.OK, `${out.unreleased} taken out of the app`);
+    }
+
+    // TAFSD-656: its own grant, because it takes documents back and cards out of parents' apps.
+    @Post('schedules/:id/documents/unissue')
+    @HttpCode(HttpStatus.OK)
+    @ApiOperation({ summary: 'Un-issue documents: those students show as not issued again; released ones leave the parent app silently' })
+    @RequireAction('student.exam_documents#unissue')
+    async unissue(
+        @Param('id', ParseIntPipe) id: number,
+        @Body() dto: ExamUnissueDto,
+        @CurrentUser() user: IJwtStaffPayload,
+    ) {
+        const out = await this.service.unissue(id, dto, user);
+        return createApiResponse(out, HttpStatus.OK, `${out.unissued} un-issued`);
     }
 
     @Post('schedules/:id/documents/override')

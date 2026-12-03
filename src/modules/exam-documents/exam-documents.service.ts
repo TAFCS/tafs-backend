@@ -26,6 +26,7 @@ import {
     ExamReleaseDto,
     ExamRosterQueryDto,
     ExamUnreleaseDto,
+    ExamUnissueDto,
     ExamScheduleListQueryDto,
     ExamScheduleUpsertDto,
     ExamStudentFeeDatesDto,
@@ -862,66 +863,6 @@ export class ExamDocumentsService {
             changed_by: this.by(user),
         });
         return { id };
-    }
-
-    /** TAFSD-656: what deleting the schedule with its documents would remove. */
-    async deletePreview(id: number, user: Staff) {
-        await this.loadSchedule(id, user);
-        const [documents_issued, documents_released] = await Promise.all([
-            this.prisma.exam_documents.count({ where: { schedule_id: id } }),
-            this.prisma.exam_documents.count({ where: { schedule_id: id, released_at: { not: null } } }),
-        ]);
-        return { documents_issued, documents_released };
-    }
-
-    /**
-     * TAFSD-656: delete a schedule together with every document issued from it.
-     * Their parent-app cards go with them (cascade), silently, as Undo release does.
-     * Holds the schedule's serial lock so no issue lands halfway, and refuses when the
-     * count differs from the one the person confirmed.
-     */
-    async deleteScheduleWithDocuments(id: number, expected: number, user: Staff) {
-        const existing = await this.loadSchedule(id, user);
-        const docs = await this.prisma.$transaction(async (tx) => {
-            await tx.$executeRaw`SELECT pg_advisory_xact_lock(${SERIAL_LOCK_NS}::int, ${id}::int)`;
-            const rows = await tx.exam_documents.findMany({
-                where: { schedule_id: id },
-                select: { id: true, student_id: true, doc_type: true, serial_no: true, released_at: true },
-                orderBy: { serial_no: 'asc' },
-            });
-            if (rows.length !== expected) {
-                throw new ConflictException(
-                    `This schedule now has ${rows.length} issued document${rows.length === 1 ? '' : 's'}, not ${expected}. Open Delete again to see the current count.`,
-                );
-            }
-            await tx.exam_documents.deleteMany({ where: { schedule_id: id } });
-            await tx.exam_schedules.delete({ where: { id } });
-            return rows;
-        });
-
-        const released = docs.filter((d) => d.released_at).length;
-        const by = this.by(user);
-        await this.auditLogs.logGroup(
-            {
-                entity_type: 'EXAM_SCHEDULE',
-                entity_id: String(id),
-                action: 'DELETED',
-                old_value: `${existing.title} (${existing.academic_year})`,
-                changed_by: by,
-                note: docs.length
-                    ? `With ${docs.length} issued document${docs.length === 1 ? '' : 's'}, ${released} of them in parents' apps`
-                    : undefined,
-            },
-            docs.map((d) => ({
-                entity_type: 'EXAM_DOCUMENT',
-                entity_id: String(d.id),
-                action: 'DELETED',
-                old_value: `${DOC_TYPE_LABEL[d.doc_type as keyof typeof DOC_TYPE_LABEL]} #${formatSerial(d.serial_no)}, ${existing.title}${d.released_at ? ', removed from the parent app' : ''}`,
-                student_id: d.student_id,
-                note: 'The schedule was deleted',
-            })),
-        );
-        return { id, documents_deleted: docs.length, documents_released: released };
     }
 
     // ─── Fee dates ─────────────────────────────────────────────────────────
@@ -1886,6 +1827,52 @@ export class ExamDocumentsService {
         return {
             unreleased: rows.filter((r) => r.outcome === 'UNRELEASED').length,
             not_released: rows.filter((r) => r.outcome === 'NOT_RELEASED').length,
+            not_found: rows.filter((r) => r.outcome === 'NOT_FOUND').length,
+            students: rows,
+        };
+    }
+
+    /**
+     * TAFSD-656: take issued documents back, so those students show as not issued and a
+     * schedule can be emptied and deleted. A released one leaves the parent app (its card
+     * cascades) without a notification, as Undo release does. Holds the serial lock so an
+     * issue on the schedule can't interleave. Serials aren't printed (TAFSD-528), so a
+     * later issue may reuse a freed number.
+     */
+    async unissue(id: number, dto: ExamUnissueDto, user: Staff) {
+        const schedule = await this.loadSchedule(id, user);
+        const ccs = [...new Set(dto.student_ids)];
+        const students = await this.loadStudents(ccs, user);
+        const docs = await this.prisma.$transaction(async (tx) => {
+            await tx.$executeRaw`SELECT pg_advisory_xact_lock(${SERIAL_LOCK_NS}::int, ${id}::int)`;
+            const rows = await tx.exam_documents.findMany({
+                where: { schedule_id: id, student_id: { in: [...students.keys()] } },
+                select: { id: true, student_id: true, doc_type: true, serial_no: true, released_at: true },
+            });
+            if (rows.length) await tx.exam_documents.deleteMany({ where: { id: { in: rows.map((d) => d.id) } } });
+            return rows;
+        });
+
+        const by = this.by(user);
+        await this.auditLogs.logMany(
+            docs.map((d) => ({
+                entity_type: 'EXAM_DOCUMENT',
+                entity_id: String(d.id),
+                action: 'DELETED',
+                old_value: `${DOC_TYPE_LABEL[d.doc_type as keyof typeof DOC_TYPE_LABEL]} #${formatSerial(d.serial_no)}, ${schedule.title}`,
+                new_value: d.released_at ? 'Un-issued, and removed from the parent app' : 'Un-issued',
+                changed_by: by,
+                student_id: d.student_id,
+            })),
+        );
+
+        const removed = new Set(docs.map((d) => d.student_id));
+        const outcome = (cc: number) => (!students.has(cc) ? 'NOT_FOUND' : removed.has(cc) ? 'UNISSUED' : 'NOT_ISSUED');
+        const rows = ccs.map((cc) => ({ cc, name: students.get(cc)?.full_name ?? `C.C. ${cc}`, outcome: outcome(cc) }));
+        return {
+            unissued: docs.length,
+            removed_from_app: docs.filter((d) => d.released_at).length,
+            not_issued: rows.filter((r) => r.outcome === 'NOT_ISSUED').length,
             not_found: rows.filter((r) => r.outcome === 'NOT_FOUND').length,
             students: rows,
         };

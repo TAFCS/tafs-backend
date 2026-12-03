@@ -786,8 +786,8 @@ const EXAM_DOCUMENTS_ACTIONS: TileAction[] = [
   { id: 'override_dues', label: 'Issue to a student who owes dues', description: 'Needs a reason, which is recorded in the activity log', implies: ['issue'] },
   // TAFSD-544: reaches every parent in the release, so it is its own grant.
   { id: 'release', label: 'Release documents to the parent app', description: 'Parents get a notification and the document on their Notice Board, with an optional message. Also undoes a release', implies: ['view'] },
-  // TAFSD-656: destroys issued documents and takes cards out of parents' apps, so it is its own grant.
-  { id: 'delete_issued', label: 'Delete a schedule with issued documents', description: "Deletes the schedule and every admit card and statement of entry issued from it; released ones leave the parent app. Recorded in the activity log", implies: ['manage_schedules'] },
+  // TAFSD-656: takes documents back, and cards out of parents' apps, so it is its own grant.
+  { id: 'unissue', label: 'Un-issue documents', description: 'Takes back issued admit cards and statements of entry, so those students show as not issued and the schedule can be emptied and deleted. Released ones leave the parent app without a notification. Recorded in the activity log', implies: ['view'] },
 ];
 
 // Transfers had NO guard of any kind: TransferController carried no
