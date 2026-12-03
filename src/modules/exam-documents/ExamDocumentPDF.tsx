@@ -49,10 +49,8 @@ export const EXAM_LOGO = {
 
 export interface ExamPaperLine {
     day: string;
-    /** "DECEMBER 22, 2026" (statement of entry) */
+    /** "DECEMBER 22, 2026". TAFSD-659: the admit card prints day and date in separate columns too. */
     date: string;
-    /** "FRIDAY, DECEMBER 11, 2026" (admit card) */
-    dayDate: string;
     time: string;
     subject: string;
     code: string | null;
@@ -304,8 +302,11 @@ export function subjectLines(subject: string, columnChars: number): number {
     return lines;
 }
 
-/** Capitals that fit on one line of the subject column (measured on the O-III and IX schedules). */
-const SUBJECT_CHARS = { entry: 29, admit: 40 };
+/**
+ * Capitals that fit on one line of the subject column (measured on the O-III and IX schedules).
+ * TAFSD-659: the admit card's day and date columns are split (10pt wider than DAY & DATE was), 40 → 38.
+ */
+const SUBJECT_CHARS = { entry: 29, admit: 38 };
 
 /** Height the front page leaves for the paper rows (ten one-line rows at the Sr I spacing). */
 const ROWS_BUDGET = 204;
@@ -493,7 +494,7 @@ function PapersTable({ d }: { d: ExamDocPage }) {
     const entry = d.docType === 'STATEMENT_OF_ENTRY';
     const { pv, size } = frontFit(d);
     const stretch = entry;
-    const W: Record<string, number | null> = { code: 84, subject: null, day: 84, date: 104, dayDate: 178, time: 74 };
+    const W: Record<string, number | null> = { code: 84, subject: null, day: 84, date: 104, time: 74 };
     const cs = (k: string) => (W[k] ? { width: W[k] } : { flex: 1, textAlign: 'left' as const, paddingLeft: 8 });
     const cell = (v: string | null) => (v && v.trim() ? v : '-');
     const td = (k: string, v: string, extra: { fontFamily?: string } = {}) => (
@@ -520,8 +521,10 @@ function PapersTable({ d }: { d: ExamDocPage }) {
                 </View>
             ) : (
                 <View style={s.thRow}>
+                    {/* TAFSD-659: day and date in their own columns, as on the statement of entry. */}
                     <Text style={[s.th, cs('subject'), { textAlign: 'left' }]}>SUBJECT</Text>
-                    <Text style={[s.th, cs('dayDate'), s.vline]}>DAY & DATE</Text>
+                    <Text style={[s.th, cs('day'), s.vline]}>ASSESSMENT DAY</Text>
+                    <Text style={[s.th, cs('date'), s.vline]}>ASSESSMENT DATE</Text>
                     <Text style={[s.th, cs('time'), s.vline]}>TIME</Text>
                 </View>
             )}
@@ -537,7 +540,8 @@ function PapersTable({ d }: { d: ExamDocPage }) {
                 ) : (
                     <View key={i} style={s.tr} wrap={false}>
                         <Text style={[s.td, cs('subject'), { fontFamily: F.b, paddingVertical: pv, fontSize: size }]}>{p.subject.toUpperCase()}</Text>
-                        {td('dayDate', p.dayDate)}
+                        {td('day', p.day.toUpperCase())}
+                        {td('date', p.date)}
                         {td('time', cell(p.time))}
                     </View>
                 ),

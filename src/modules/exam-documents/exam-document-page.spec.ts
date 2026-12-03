@@ -30,7 +30,7 @@ describe('TAFSD-528 exam document page', () => {
         expect(longDate('2027-01-05T00:00:00.000Z')).toBe('January 5, 2027');
         const d = buildExamDocPage(base());
         expect(d.papers).toEqual([
-            { day: 'TUESDAY', date: 'DECEMBER 22, 2026', dayDate: 'TUESDAY, DECEMBER 22, 2026', time: '8:00 – 11:30', subject: 'History', code: null },
+            { day: 'TUESDAY', date: 'DECEMBER 22, 2026', time: '8:00 – 11:30', subject: 'History', code: null },
         ]);
     });
 
@@ -60,12 +60,13 @@ describe('TAFSD-528 exam document page', () => {
         }
     });
 
-    it('writes the date of birth with dashes and the admit card\'s day & date in full capitals', () => {
+    it('writes the date of birth with dashes and day and date (separate columns on the admit card) in full capitals', () => {
         const d = buildExamDocPage(base({ classId: 15, className: 'VI', schedule: { ...base().schedule, papers: [
             { class_id: 15, paper_date: new Date('2026-09-28T00:00:00Z'), time_text: '8:00 – 11:30', subject: 'Science', code: null },
         ] } }));
         expect(d.dob).toBe('22-05-2014');
-        expect(d.papers[0].dayDate).toBe('MONDAY, SEPTEMBER 28, 2026');
+        expect(d.papers[0].day).toBe('MONDAY');
+        expect(d.papers[0].date).toBe('SEPTEMBER 28, 2026');
     });
 
     it('leaves missing G.R., father and date of birth empty for the PDF to dash', () => {

@@ -140,9 +140,8 @@ export function buildExamDocPage(p: ExamDocPageInput): ExamDocPage {
         .filter((x) => x.class_id === p.classId)
         .map((x) => ({
             day: DAYS[x.paper_date.getUTCDay()],
-            // TAFSD-528: dates in capitals: "DECEMBER 22, 2026"; the admit card's "FRIDAY, DECEMBER 11, 2026".
+            // TAFSD-528: dates in capitals: "DECEMBER 22, 2026". TAFSD-659: on the admit card too, beside its own day column.
             date: longDate(iso(x.paper_date)).toUpperCase(),
-            dayDate: `${DAYS[x.paper_date.getUTCDay()]}, ${longDate(iso(x.paper_date)).toUpperCase()}`,
             time: x.time_text,
             subject: x.subject,
             code: x.code,
