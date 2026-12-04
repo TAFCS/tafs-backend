@@ -7,10 +7,11 @@ import { StorageService } from '../../common/storage/storage.service';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import type { IJwtStaffPayload } from '../auth/interfaces/jwt-payload.interface';
 import { findStudentSearchHits } from '../students/student-search-match';
-import type { ExamDocumentFiltersDto, ExamDocumentListQueryDto, ExamPrintJobCreateDto } from './dto/exam-print-jobs.dto';
+import type { ExamDocumentFiltersDto, ExamDocumentListQueryDto, ExamPrintJobCreateDto, PrintJobOutput } from './dto/exam-print-jobs.dto';
 import { SYSTEM_PREFIX } from './exam-auto-release';
 import { DOC_TYPE_LABEL, formatSerial, type ExamDocType } from './exam-document-rules';
 import { ExamDocumentsService } from './exam-documents.service';
+import { runDocumentCcs, zipEntryName, zipFiles } from './exam-print-zip';
 
 type Staff = IJwtStaffPayload;
 
@@ -70,6 +71,20 @@ export function karachiInstant(v: string, end: boolean): Date {
 
 const karachiDmy = (d: Date) =>
     new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Karachi', day: '2-digit', month: 'short', year: 'numeric' }).format(d);
+
+const karachiDmyHm = (d: Date) =>
+    new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Karachi', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }).format(d);
+
+/** TAFSD-650: a past issue run as the filter shows it: "Mid-Term 2026 · Sr. I – A · 04 Dec 2026, 10:30 · 14 documents". */
+function runOptionLabel(r: { label: string; created_at: Date; auto_date: Date | null; issued: number; reprinted: number; exam_schedules: { title: string } }) {
+    const n = r.issued + r.reprinted;
+    // The day's auto-release report is added to all day: its label already names the day.
+    const when = r.auto_date ? '' : karachiDmyHm(r.created_at);
+    return [r.exam_schedules.title, r.label, when, `${n} document${n === 1 ? '' : 's'}`].filter(Boolean).join(' · ');
+}
+
+/** Where a job's output kind is kept: in its filters JSON, so no new column is needed. */
+const jobOutput = (filters: unknown): PrintJobOutput => ((filters as { output?: string } | null)?.output === 'ZIP' ? 'ZIP' : 'PDF');
 
 /**
  * TAFSD-661: the Issued documents page. Lists admit cards and statements of entry across
@@ -134,6 +149,13 @@ export class ExamPrintJobsService implements OnModuleInit, BeforeApplicationShut
         if (f.printed?.length === 1) and.push({ print_count: f.printed[0] === 'PRINTED' ? { gt: 0 } : 0 });
         if (f.issued_from) and.push({ issued_at: { gte: karachiInstant(f.issued_from, false) } });
         if (f.issued_to) and.push({ issued_at: { lte: karachiInstant(f.issued_to, true) } });
+        if (f.run_ids?.length) {
+            // TAFSD-650: the documents these past issue runs issued or reprinted.
+            const runs = await this.prisma.exam_document_runs.findMany({ where: { id: { in: f.run_ids } }, select: { schedule_id: true, students: true } });
+            const any = runs.map((r) => ({ schedule_id: r.schedule_id, ccs: runDocumentCcs(r.students) })).filter((r) => r.ccs.length);
+            if (!any.length) return null;
+            and.push({ OR: any.map((r) => ({ schedule_id: r.schedule_id, student_id: { in: r.ccs } })) });
+        }
         if (f.q?.trim()) {
             const ccs = (await findStudentSearchHits(this.prisma, f.q, 500)).map((h) => h.cc);
             if (!ccs.length) return null;
@@ -217,7 +239,15 @@ export class ExamPrintJobsService implements OnModuleInit, BeforeApplicationShut
         ]);
         const sectionName = new Map(sectionRows.map((s) => [s.id, s.description]));
         const className = new Map(classRows.map((c) => [c.id, c.description]));
+        // TAFSD-650: past issue runs on those schedules that produced documents, newest first.
+        const runRows = await this.prisma.exam_document_runs.findMany({
+            where: { schedule_id: { in: scheduleRows.map((s) => s.id) }, OR: [{ issued: { gt: 0 } }, { reprinted: { gt: 0 } }] },
+            select: { id: true, schedule_id: true, label: true, created_at: true, auto_date: true, issued: true, reprinted: true, exam_schedules: { select: { title: true } } },
+            orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
+            take: 300,
+        });
         return {
+            runs: runRows.map((r) => ({ id: r.id, schedule_id: r.schedule_id, label: runOptionLabel(r) })),
             campuses: campusRows.map((c) => ({ id: c.id, label: c.campus_name })),
             schedules: scheduleRows.map((s) => ({ id: s.id, label: `${s.title} (${s.academic_year})` })),
             classes: classRows.map((c) => ({ id: c.id, label: c.description })),
@@ -245,8 +275,9 @@ export class ExamPrintJobsService implements OnModuleInit, BeforeApplicationShut
         };
     }
 
-    private label(dto: ExamPrintJobCreateDto, f: ExamDocumentFiltersDto): string {
-        if (dto.mode === 'SELECTED') return `${dto.document_ids?.length ?? 0} selected`;
+    private label(dto: ExamPrintJobCreateDto, f: ExamDocumentFiltersDto, runLabel: string | null): string {
+        const zip = dto.output === 'ZIP' ? ' (zip, one PDF each)' : '';
+        if (dto.mode === 'SELECTED') return `${dto.document_ids?.length ?? 0} selected${zip}`;
         const n = (xs: unknown[] | undefined, one: string, many: string) => (xs?.length ? (xs.length === 1 ? one : `${xs.length} ${many}`) : '');
         const parts = [
             n(f.campus_ids, '1 campus', 'campuses'),
@@ -258,9 +289,10 @@ export class ExamPrintJobsService implements OnModuleInit, BeforeApplicationShut
             f.released?.length === 1 ? (f.released[0] === 'RELEASED' ? 'released' : 'not released') : '',
             f.printed?.length === 1 ? (f.printed[0] === 'PRINTED' ? 'printed before' : 'never printed') : '',
             f.issued_from || f.issued_to ? `issued ${f.issued_from?.replace('T', ' ') ?? '…'} to ${f.issued_to?.replace('T', ' ') ?? '…'}` : '',
+            runLabel ?? '',
             f.q?.trim() ? `"${f.q.trim()}"` : '',
         ].filter(Boolean);
-        return (parts.length ? `All matching: ${parts.join(', ')}` : 'All issued documents').slice(0, 300);
+        return `${parts.length ? `All matching: ${parts.join(', ')}` : 'All issued documents'}${zip}`.slice(0, 300);
     }
 
     /**
@@ -309,13 +341,25 @@ export class ExamPrintJobsService implements OnModuleInit, BeforeApplicationShut
             );
         }
 
+        const output: PrintJobOutput = dto.output ?? 'PDF';
+        let runLabel: string | null = null;
+        if (filters.run_ids?.length === 1) {
+            const r = await this.prisma.exam_document_runs.findUnique({
+                where: { id: filters.run_ids[0] },
+                select: { label: true, created_at: true, auto_date: true, issued: true, reprinted: true, exam_schedules: { select: { title: true } } },
+            });
+            runLabel = r ? `issue run ${runOptionLabel(r)}` : `issue run #${filters.run_ids[0]}`;
+        } else if (filters.run_ids?.length) {
+            runLabel = `${filters.run_ids.length} issue runs`;
+        }
+
         const by = this.by(user);
         const job = await this.prisma.exam_print_jobs.create({
             data: {
                 status: toPrint.length ? 'RUNNING' : 'DONE',
-                label: this.label(dto, filters),
+                label: this.label(dto, filters, runLabel),
                 mode: dto.mode,
-                filters: filters as unknown as Prisma.InputJsonValue,
+                filters: { ...filters, ...(output === 'ZIP' && { output }) } as unknown as Prisma.InputJsonValue,
                 skip_printed: dto.skip_printed,
                 requested: ticked?.length ?? docs.length,
                 skipped: report.length,
@@ -326,14 +370,17 @@ export class ExamPrintJobsService implements OnModuleInit, BeforeApplicationShut
         });
         if (toPrint.length) {
             setImmediate(() => {
-                void this.run(job.id, toPrint, sections, report, by);
+                void this.run(job.id, toPrint, sections, report, by, output);
             });
         }
         return this.serialize(job, false);
     }
 
-    private async run(jobId: number, docs: DocRow[], sections: Map<number, string>, report: PrintReportRow[], by: string) {
+    private async run(jobId: number, docs: DocRow[], sections: Map<number, string>, report: PrintReportRow[], by: string, output: PrintJobOutput = 'PDF') {
         const merged = await PDFDocument.create();
+        // TAFSD-650: for a zip, each document is drawn on its own and kept as its own file.
+        const files: { name: string; buffer: Buffer }[] = [];
+        const usedNames = new Set<string>();
         const printed: number[] = [];
         let failed = 0;
         let processed = 0;
@@ -348,15 +395,28 @@ export class ExamPrintJobsService implements OnModuleInit, BeforeApplicationShut
                 }
                 const chunk = docs.slice(i, i + CHUNK);
                 try {
-                    const { buffers, rendered } = await this.examDocs.renderForPrint(
-                        chunk.map((d) => d.id),
-                        by,
-                    );
-                    for (const b of buffers) {
-                        const src = await PDFDocument.load(b);
-                        for (const p of await merged.copyPages(src, src.getPageIndices())) merged.addPage(p);
+                    const ok = new Set<number>();
+                    if (output === 'ZIP') {
+                        for (const d of chunk) {
+                            const { buffers, rendered } = await this.examDocs.renderForPrint([d.id], by);
+                            if (!rendered.length || !buffers[0]) continue;
+                            files.push({
+                                name: zipEntryName({ gr_number: d.students.gr_number, cc: d.student_id, name: d.students.full_name, doc_type: d.doc_type }, usedNames),
+                                buffer: buffers[0],
+                            });
+                            ok.add(d.id);
+                        }
+                    } else {
+                        const { buffers, rendered } = await this.examDocs.renderForPrint(
+                            chunk.map((d) => d.id),
+                            by,
+                        );
+                        for (const b of buffers) {
+                            const src = await PDFDocument.load(b);
+                            for (const p of await merged.copyPages(src, src.getPageIndices())) merged.addPage(p);
+                        }
+                        for (const id of rendered) ok.add(id);
                     }
-                    const ok = new Set(rendered);
                     for (const d of chunk) {
                         if (ok.has(d.id)) {
                             printed.push(d.id);
@@ -375,11 +435,16 @@ export class ExamPrintJobsService implements OnModuleInit, BeforeApplicationShut
                 await this.prisma.exam_print_jobs.update({ where: { id: jobId }, data: { processed, failed } });
             }
 
-            // Counted as printed only once the merged PDF is saved.
+            // Counted as printed only once the merged PDF (or the zip) is saved.
             let pdfKey: string | null = null;
             if (printed.length) {
-                pdfKey = `exam-print-jobs/job-${jobId}-${Date.now()}.pdf`;
-                await this.storage.uploadPrivate(pdfKey, Buffer.from(await merged.save()), 'application/pdf');
+                if (output === 'ZIP') {
+                    pdfKey = `exam-print-jobs/job-${jobId}-${Date.now()}.zip`;
+                    await this.storage.uploadPrivate(pdfKey, await zipFiles(files), 'application/zip');
+                } else {
+                    pdfKey = `exam-print-jobs/job-${jobId}-${Date.now()}.pdf`;
+                    await this.storage.uploadPrivate(pdfKey, Buffer.from(await merged.save()), 'application/pdf');
+                }
                 await this.prisma.exam_documents.updateMany({
                     where: { id: { in: printed } },
                     data: { print_count: { increment: 1 }, last_printed_at: new Date() },
@@ -429,6 +494,7 @@ export class ExamPrintJobsService implements OnModuleInit, BeforeApplicationShut
             status: job.status,
             label: job.label,
             mode: job.mode,
+            output: jobOutput(job.filters),
             skip_printed: job.skip_printed,
             requested: job.requested,
             printed: job.printed,
@@ -457,12 +523,14 @@ export class ExamPrintJobsService implements OnModuleInit, BeforeApplicationShut
         return this.serialize(job, true);
     }
 
-    async jobPdf(id: number, user: Staff): Promise<{ buffer: Buffer; filename: string }> {
+    /** The job's merged PDF, or its zip of one PDF per student (TAFSD-650). */
+    async jobPdf(id: number, user: Staff): Promise<{ buffer: Buffer; filename: string; contentType: string }> {
         const job = await this.prisma.exam_print_jobs.findFirst({ where: { AND: [{ id }, this.visible(user)] }, select: { pdf_key: true } });
         if (!job) throw new NotFoundException('Print job not found');
         if (!job.pdf_key) throw new NotFoundException('This job has no PDF: nothing in it was printed');
         const { buffer } = await this.storage.getFile(job.pdf_key);
-        return { buffer, filename: `exam-documents-print-job-${id}.pdf` };
+        const zip = job.pdf_key.endsWith('.zip');
+        return { buffer, filename: `exam-documents-print-job-${id}.${zip ? 'zip' : 'pdf'}`, contentType: zip ? 'application/zip' : 'application/pdf' };
     }
 
     // ─── One document ──────────────────────────────────────────────────────

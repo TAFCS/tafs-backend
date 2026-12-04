@@ -3766,7 +3766,8 @@ model exam_print_jobs {
   label        String    @db.VarChar(300)
   /// SELECTED (ticked by hand) | FILTERS (everything matching)
   mode         String    @db.VarChar(20)
-  /// The filters as sent, kept with the report.
+  /// The filters as sent, kept with the report. TAFSD-650: also `output: "ZIP"` for a zip of
+  /// one PDF per student (pdf_key then ends in .zip); absent means one merged PDF.
   filters      Json      @default("{}")
   skip_printed Boolean   @default(true)
   requested    Int       @default(0)

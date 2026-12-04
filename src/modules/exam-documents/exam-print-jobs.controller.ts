@@ -66,16 +66,16 @@ export class ExamPrintJobsController {
     }
 
     @Get('print-jobs/:jobId/pdf')
-    @ApiOperation({ summary: "The print job's merged PDF" })
+    @ApiOperation({ summary: "The print job's merged PDF, or its zip of one PDF per student" })
     @RequireAction('student.exam_documents#issue')
     async jobPdf(@Param('jobId', ParseIntPipe) jobId: number, @CurrentUser() user: IJwtStaffPayload, @Res() res: Response) {
-        const { buffer, filename } = await this.service.jobPdf(jobId, user);
-        this.sendPdf(res, buffer, filename);
+        const { buffer, filename, contentType } = await this.service.jobPdf(jobId, user);
+        this.sendPdf(res, buffer, filename, contentType);
     }
 
-    private sendPdf(res: Response, buffer: Buffer, filename: string) {
+    private sendPdf(res: Response, buffer: Buffer, filename: string, contentType = 'application/pdf') {
         res.set({
-            'Content-Type': 'application/pdf',
+            'Content-Type': contentType,
             'Content-Disposition': `attachment; filename="${filename}"`,
             'Content-Length': buffer.length,
             'Access-Control-Expose-Headers': 'Content-Disposition',
