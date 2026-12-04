@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
 import {
   resolveStudentDayPunches,
@@ -19,6 +19,22 @@ export class AppPortalService {
     private readonly policyResolver: AttendancePolicyResolverService,
     private readonly teachingGroups: TeachingGroupsService,
   ) {}
+
+  /**
+   * TAFSD-669: the CC must belong to the logged-in family. Same check as the
+   * parent fee summary (`fees.service.ts` `getFeeSummaryForParent`). A CC that
+   * doesn't exist gets the same 403 as another family's, so the reply never
+   * says which CCs are real.
+   */
+  async assertStudentInFamily(studentCc: number, familyId: number): Promise<void> {
+    const student = await this.prisma.students.findFirst({
+      where: { cc: studentCc, family_id: familyId, deleted_at: null },
+      select: { cc: true },
+    });
+    if (!student) {
+      throw new ForbiddenException(`Student #${studentCc} not linked to your family`);
+    }
+  }
 
   async getStudentLedger(studentCc: number) {
     const student = await this.prisma.students.findUnique({
