@@ -104,7 +104,7 @@ describe('releasing to the parent app', () => {
             student_cc: STUDENT.A1,
             exam_document_id: doc.id,
             doc_type: doc.doc_type,
-            title: doc.doc_type === 'ADMIT_CARD' ? 'Admit Card ready' : 'Statement of Entry ready',
+            title: doc.doc_type === 'ADMIT_CARD' ? 'Admit Card ready' : 'SOE ready',
             message: 'Bring this every day.\nGates close at 7:45.',
             read_at: null,
             opened_at: null,
