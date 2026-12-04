@@ -265,6 +265,8 @@ const styles = StyleSheet.create({
         fontWeight: 'bold',
         color: '#1a1a1a',
         letterSpacing: 0.2,
+        // TAFSD-654: space between the school name and the campus / session / bank lines.
+        marginBottom: 3,
         // TAFSD-623: the school name prints in the school font.
         ...schoolNameFont('Helvetica-Bold'),
     },
