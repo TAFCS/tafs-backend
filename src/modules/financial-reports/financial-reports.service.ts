@@ -3268,9 +3268,8 @@ export class FinancialReportsService {
    * which explicitly documents the former as wrong). This report matches
    * NEITHER, on purpose. Expect the numbers to differ from both.
    *
-   * NOT_ISSUED heads count, matching the engine — but they mean the office
-   * never billed the family, so they are also reported separately as
-   * months_behind_unbilled rather than being silently folded into severity.
+   * NOT_ISSUED heads never count (TAFSD-663): a family cannot default on a
+   * fee that was never put on a voucher. Every money query below skips them.
    */
   /**
    * Defaulters — students whose current voucher situation says they owe more
@@ -3609,8 +3608,10 @@ export class FinancialReportsService {
   }
 
   /**
-   * Money for a set of already-eligible students: every unpaid, non-discount
-   * head dated before as_of, or on an expired voucher (owedByAsOfSql). Independent of months_behind —
+   * Money for a set of already-eligible students: every billed, unpaid,
+   * non-discount head dated before as_of, or on an expired voucher
+   * (owedByAsOfSql). A NOT_ISSUED head was never billed and is left out
+   * (TAFSD-663). Independent of months_behind —
    * loadDefaulterEligibility answers "does this student belong on the report
    * and how many months"; this answers "how much".
    */
@@ -3637,6 +3638,7 @@ export class FinancialReportsService {
         AND sf.status <> 'PAID'
         AND sf.status <> 'DISCOUNT'
         AND sf.status <> 'WAIVED'
+        AND sf.status <> 'NOT_ISSUED' -- TAFSD-663: never billed, so not defaulted
         AND COALESCE(sf.amount, sf.amount_before_discount, 0) - COALESCE(sf.amount_paid, 0) > 0
       GROUP BY sf.student_id
     `);
@@ -3681,6 +3683,7 @@ export class FinancialReportsService {
         AND sf.status <> 'PAID'
         AND sf.status <> 'DISCOUNT'
         AND sf.status <> 'WAIVED'
+        AND sf.status <> 'NOT_ISSUED' -- TAFSD-663: never billed, so not defaulted
         AND COALESCE(sf.amount, sf.amount_before_discount, 0) - COALESCE(sf.amount_paid, 0) > 0
       GROUP BY sf.student_id
     `);
@@ -5097,6 +5100,7 @@ export class FinancialReportsService {
           AND sf.status <> 'PAID'
           AND sf.status <> 'DISCOUNT'
           AND sf.status <> 'WAIVED'
+          AND sf.status <> 'NOT_ISSUED' -- TAFSD-663: never billed, so not defaulted
           AND COALESCE(sf.amount, sf.amount_before_discount, 0) - COALESCE(sf.amount_paid, 0) > 0
       `);
       for (const h of heads) {
