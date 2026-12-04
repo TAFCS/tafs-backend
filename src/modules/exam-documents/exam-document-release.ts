@@ -8,7 +8,7 @@ import type { ExamDocType } from './exam-document-rules';
 export const RELEASE_MESSAGE_MAX = 300;
 
 const DOC_NOUN: Record<ExamDocType, string> = {
-    STATEMENT_OF_ENTRY: 'statement of entry',
+    STATEMENT_OF_ENTRY: 'SOE',
     ADMIT_CARD: 'admit card',
 };
 
@@ -30,13 +30,13 @@ export function cleanReleaseMessage(message: string | null | undefined): string 
     return m ? m.slice(0, RELEASE_MESSAGE_MAX) : null;
 }
 
-/** Push title: "Statement of Entry ready" / "Admit Card ready". */
+/** Push title: "SOE ready" / "Admit Card ready" (TAFSD-670: parents know it as the SOE). */
 export function releaseTitle(docType: ExamDocType): string {
-    return docType === 'ADMIT_CARD' ? 'Admit Card ready' : 'Statement of Entry ready';
+    return docType === 'ADMIT_CARD' ? 'Admit Card ready' : 'SOE ready';
 }
 
 /**
- * Push body: "Hamza Arif's First Semester Assessments statement of entry is in
+ * Push body: "Hamza Arif's First Semester Assessments SOE is in
  * the app." then the first line of the school's message, if there is one.
  */
 export function releaseBody(studentName: string, assessment: string, docType: ExamDocType, message: string | null): string {
