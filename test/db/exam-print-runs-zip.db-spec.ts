@@ -139,7 +139,7 @@ describe('filtering by a past issue run, and the zip', () => {
         const runs = res.body.data.runs as { id: number; schedule_id: number; label: string }[];
         expect(runs.map((r) => r.id)).toEqual([run3, run2, run1]);
         expect(runs[1].schedule_id).toBe(scheduleId);
-        expect(runs[1].label).toMatch(/^FIRST SEMESTER ASSESSMENTS · .+ · 2 documents$/);
+        expect(runs[1].label).toMatch(new RegExp(`^Run #${run2} · FIRST SEMESTER ASSESSMENTS · .+ · 2 documents$`));
     });
 
     it('matches nothing for a run where everyone was skipped', async () => {
@@ -162,7 +162,7 @@ describe('filtering by a past issue run, and the zip', () => {
         const start = await as.admin.post('/exam-documents/print-jobs').send({ mode: 'FILTERS', filters: { run_ids: [run2] }, skip_printed: false, output: 'ZIP' });
         expect(start.status).toBe(201);
         expect(start.body.data.output).toBe('ZIP');
-        expect(start.body.data.label).toContain('issue run FIRST SEMESTER ASSESSMENTS');
+        expect(start.body.data.label).toContain(`issue run #${run2} · FIRST SEMESTER ASSESSMENTS`);
         expect(start.body.data.label).toContain('(zip, one PDF each)');
 
         const job = await waitForJob(start.body.data.id);
