@@ -37,6 +37,9 @@ export const DOC_SOURCES = ['AUTO', 'STAFF'] as const;
 export const RELEASE_STATES = ['RELEASED', 'NOT_RELEASED'] as const;
 export const PRINT_STATES = ['PRINTED', 'NOT_PRINTED'] as const;
 export const PRINT_JOB_MODES = ['SELECTED', 'FILTERS'] as const;
+/** TAFSD-650: PDF, everything merged into one; ZIP, one PDF per student. */
+export const PRINT_JOB_OUTPUTS = ['PDF', 'ZIP'] as const;
+export type PrintJobOutput = (typeof PRINT_JOB_OUTPUTS)[number];
 const DOC_TYPES: ExamDocType[] = ['ADMIT_CARD', 'STATEMENT_OF_ENTRY'];
 
 /**
@@ -105,6 +108,12 @@ export class ExamDocumentFiltersDto {
     @Matches(DATE_TIME)
     issued_to?: string;
 
+    @ApiPropertyOptional({ type: [Number], description: 'TAFSD-650: only the documents these past issue runs issued or reprinted (each run: its schedule, its students)' })
+    @IsOptional()
+    @Transform(toIntArray)
+    @IsInt({ each: true })
+    run_ids?: number[];
+
     @ApiPropertyOptional({ description: 'Student name, C.C., G.R. or phone, matched as the student search does' })
     @IsOptional()
     @IsString()
@@ -152,4 +161,9 @@ export class ExamPrintJobCreateDto {
     @ApiProperty({ description: 'Leave out documents printed before, as bulk vouchers leave out ones already issued' })
     @IsBoolean()
     skip_printed!: boolean;
+
+    @ApiPropertyOptional({ enum: PRINT_JOB_OUTPUTS, default: 'PDF', description: 'PDF: one merged PDF. ZIP: one PDF per student, named by G.R.' })
+    @IsOptional()
+    @IsIn(PRINT_JOB_OUTPUTS)
+    output?: PrintJobOutput;
 }
