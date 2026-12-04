@@ -75,12 +75,15 @@ const karachiDmy = (d: Date) =>
 const karachiDmyHm = (d: Date) =>
     new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Karachi', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }).format(d);
 
-/** TAFSD-650: a past issue run as the filter shows it: "Mid-Term 2026 · Sr. I – A · 04 Dec 2026, 10:30 · 14 documents". */
-function runOptionLabel(r: { label: string; created_at: Date; auto_date: Date | null; issued: number; reprinted: number; exam_schedules: { title: string } }) {
+/**
+ * TAFSD-650: a past issue run as the filter shows it: "Run #15 · Mid-Term 2026 · Sr. I – A · 04 Dec 2026, 10:30 · 14 documents".
+ * The run number, as on the run's report, tells apart two runs made in the same minute for the same class.
+ */
+export function runOptionLabel(r: { id: number; label: string; created_at: Date; auto_date: Date | null; issued: number; reprinted: number; exam_schedules: { title: string } }) {
     const n = r.issued + r.reprinted;
     // The day's auto-release report is added to all day: its label already names the day.
     const when = r.auto_date ? '' : karachiDmyHm(r.created_at);
-    return [r.exam_schedules.title, r.label, when, `${n} document${n === 1 ? '' : 's'}`].filter(Boolean).join(' · ');
+    return [`Run #${r.id}`, r.exam_schedules.title, r.label, when, `${n} document${n === 1 ? '' : 's'}`].filter(Boolean).join(' · ');
 }
 
 /** Where a job's output kind is kept: in its filters JSON, so no new column is needed. */
@@ -346,9 +349,9 @@ export class ExamPrintJobsService implements OnModuleInit, BeforeApplicationShut
         if (filters.run_ids?.length === 1) {
             const r = await this.prisma.exam_document_runs.findUnique({
                 where: { id: filters.run_ids[0] },
-                select: { label: true, created_at: true, auto_date: true, issued: true, reprinted: true, exam_schedules: { select: { title: true } } },
+                select: { id: true, label: true, created_at: true, auto_date: true, issued: true, reprinted: true, exam_schedules: { select: { title: true } } },
             });
-            runLabel = r ? `issue run ${runOptionLabel(r)}` : `issue run #${filters.run_ids[0]}`;
+            runLabel = r ? `issue ${runOptionLabel(r).replace(/^Run/, 'run')}` : `issue run #${filters.run_ids[0]}`;
         } else if (filters.run_ids?.length) {
             runLabel = `${filters.run_ids.length} issue runs`;
         }
