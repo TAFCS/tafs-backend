@@ -81,6 +81,7 @@ import {
     systemActor,
 } from './exam-auto-release';
 import { buildScheduleWorkbook } from './exam-schedule-export';
+import { HeldDues, heldDues } from './exam-document-held';
 import {
     RunStudent,
     SKIP_REASONS,
@@ -208,6 +209,19 @@ function karachiToday(): string {
 
 
 const CAMPUS_SELECT = { id: true, campus_name: true, campus_code: true, address: true, uan_number: true, document_footer: true } satisfies Prisma.campusesSelect;
+
+/** TAFSD-664: one held card in the parent app. */
+export interface FamilyHeldDocument extends HeldDues {
+    schedule_id: number;
+    assessment: string;
+    academic_year: string;
+    doc_type: ExamDocType;
+    student: { cc: number; full_name: string; class_name: string | null };
+    /** The fee date the student is checked against, 'YYYY-MM-DD'. */
+    fee_date: string;
+    /** The class's first paper, 'YYYY-MM-DD'. */
+    first_paper_date: string | null;
+}
 
 const SCHEDULE_INCLUDE = {
     // TAFSD-657: every campus the schedule serves, in id order.
@@ -2489,6 +2503,65 @@ export class ExamDocumentsService {
                 },
             };
         });
+    }
+
+    /**
+     * TAFSD-664: the family's documents held back by dues, one card per student
+     * and schedule. Only from schedules releasing automatically today (published,
+     * open for issue, auto-release on and started by a manual release), for a class
+     * whose last paper hasn't passed: there, paying is all it takes, and the
+     * document replaces the card on its own. A student who already has a document
+     * from the schedule, or owes nothing through its fee date, gets no card.
+     */
+    async familyHeldDocuments(familyId: number): Promise<FamilyHeldDocument[]> {
+        const students = (await this.loadStudentsForSystem({ family_id: familyId, status: 'ENROLLED' })).filter(
+            (s) => s.class_id != null && s.campus_id != null,
+        );
+        if (!students.length) return [];
+        const schedules = await this.openAutoSchedules({
+            exam_schedule_campuses: { some: { campus_id: { in: [...new Set(students.map((s) => s.campus_id!))] } } },
+            exam_schedule_classes: { some: { class_id: { in: [...new Set(students.map((s) => s.class_id!))] } } },
+        });
+        const today = karachiToday();
+        const out: FamilyHeldDocument[] = [];
+        for (const schedule of schedules) {
+            const classIds = schedule.exam_schedule_classes.map((c) => c.class_id);
+            const lastPaper = lastPaperByClass(schedule.exam_schedule_papers);
+            const eligible = students.filter(
+                (s) =>
+                    !eligibilitySkip(s, { campus_ids: campusIdsOf(schedule), class_ids: classIds }) &&
+                    classStillOpen(lastPaper.get(s.class_id!) ?? null, today),
+            );
+            if (!eligible.length) continue;
+            const has = new Set(
+                (
+                    await this.prisma.exam_documents.findMany({
+                        where: { schedule_id: schedule.id, student_id: { in: eligible.map((s) => s.cc) } },
+                        select: { student_id: true },
+                    })
+                ).map((d) => d.student_id),
+            );
+            const fresh = eligible.filter((s) => !has.has(s.cc));
+            if (!fresh.length) continue;
+            const feeDateOf = await this.feeDatesFor(schedule, fresh.map((s) => s.cc));
+            const dues = await this.duesForEach(feeDateOf);
+            for (const s of fresh) {
+                const held = heldDues(dues.get(s.cc) ?? NO_DUES);
+                if (!held) continue;
+                const firstPaper = schedule.exam_schedule_papers.find((p) => p.class_id === s.class_id);
+                out.push({
+                    schedule_id: schedule.id,
+                    assessment: schedule.title,
+                    academic_year: schedule.academic_year,
+                    doc_type: docTypeForClass(s.class_id!),
+                    student: { cc: s.cc, full_name: s.full_name, class_name: s.classes?.description ?? null },
+                    fee_date: feeDateOf.get(s.cc)!,
+                    first_paper_date: firstPaper ? iso(firstPaper.paper_date) : null,
+                    ...held,
+                });
+            }
+        }
+        return out;
     }
 
     async markFamilyNotificationRead(id: number, familyId: number) {

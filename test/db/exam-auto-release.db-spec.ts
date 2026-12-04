@@ -108,6 +108,7 @@ beforeEach(async () => {
 const headId = async () => (await prisma.voucher_heads.findFirstOrThrow({ where: { voucher_id: voucherId } })).id;
 const deposit = async (amount: number, extra: object = {}) =>
     admin.post(`/vouchers/${voucherId}/deposit`).send({ amount, distributions: { [await headId()]: amount }, payment_method: 'cash', ...extra });
+const parentOf = (familyId: number) => client(app, jwt.sign({ sub: familyId, familyId, userType: 'PARENT' }));
 const switchOn = (body: object = { enabled: true, message: 'Bring it on the first day.' }) =>
     admin.patch(`/exam-documents/schedules/${scheduleId}/auto-release`).send(body);
 /** Staff issue and release A2 by hand: the gate opens. */
@@ -321,5 +322,47 @@ describe('the catch-up', () => {
         expect(await docOf(STUDENT.A1)).toBeNull();
         await releaseByHand();
         await waitFor(async () => Boolean((await docOf(STUDENT.A1))?.released_at));
+    });
+});
+
+// TAFSD-664: the parent app's card for a document held back by dues.
+describe('the held card in the parent app', () => {
+    const held = async () => (await parentOf(FAMILY).get('/exam-document-notifications/held')).body.data;
+
+    it('shows nothing until the schedule releases automatically', async () => {
+        expect(await held()).toEqual([]);
+        await switchOn();
+        // Switched on, but no one has released by hand yet: paying would not release.
+        expect(await held()).toEqual([]);
+    });
+
+    it('shows what is due, then gives way to the document once paid', async () => {
+        await switchOn();
+        await releaseByHand();
+        expect(await held()).toEqual([
+            expect.objectContaining({
+                schedule_id: scheduleId,
+                assessment: 'FIRST SEMESTER ASSESSMENTS',
+                doc_type: expect.any(String),
+                student: expect.objectContaining({ cc: STUDENT.A1 }),
+                fee_date: '2026-12-01',
+                first_paper_date: '2099-12-14',
+                reason: 'DUES',
+                amount_due: MTF,
+                not_billed: 0,
+                months: [FEE_DATE],
+            }),
+        ]);
+        // A2's family has its document, and no held card.
+        expect((await parentOf(FAMILY + 1).get('/exam-document-notifications/held')).body.data).toEqual([]);
+
+        expect((await deposit(MTF)).status).toBe(200);
+        expect(await held()).toEqual([]);
+        const feed = (await parentOf(FAMILY).get('/exam-document-notifications')).body.data;
+        expect(feed).toHaveLength(1);
+    });
+
+    it('a staff token cannot read it', async () => {
+        expect((await admin.get('/exam-document-notifications/held')).status).toBe(401);
     });
 });

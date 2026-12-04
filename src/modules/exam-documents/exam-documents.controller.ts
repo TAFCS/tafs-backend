@@ -379,6 +379,15 @@ export class ExamDocumentNotificationsController {
         );
     }
 
+    /** TAFSD-664: before ':id' routes, so 'held' is never read as an id. */
+    @Get('held')
+    @ApiOperation({
+        summary: "The family's statements of entry / admit cards held back by unpaid dues, one per student and schedule",
+    })
+    async held(@CurrentUser() user: IJwtParentPayload) {
+        return createApiResponse(await this.service.familyHeldDocuments(user.familyId), HttpStatus.OK, 'Held exam documents fetched');
+    }
+
     @Post(':id/read')
     @ApiOperation({ summary: 'Mark a card read' })
     async read(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: IJwtParentPayload) {
