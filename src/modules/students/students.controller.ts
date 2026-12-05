@@ -143,6 +143,7 @@ export class StudentsController {
       dto.student_ccs,
       dto.a_level !== false,
       dto.target_campus_id,
+      dto.target_class_id,
     );
     return createApiResponse(
       { assignments },

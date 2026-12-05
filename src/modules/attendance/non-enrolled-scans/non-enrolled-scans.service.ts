@@ -101,6 +101,7 @@ export function studentSearchWhere(q: string | undefined): Prisma.studentsWhereI
   const or: Prisma.studentsWhereInput[] = [
     { full_name: { contains: term, mode: 'insensitive' } },
     { gr_number: { contains: term, mode: 'insensitive' } },
+    { old_gr_number: { contains: term, mode: 'insensitive' } },
   ];
   if (/^\d{1,9}$/.test(term)) or.push({ cc: Number(term) });
   return { OR: or };

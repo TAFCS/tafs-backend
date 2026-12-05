@@ -29,7 +29,14 @@ import {
 import { ReturnStudentDto } from './dto/return-student.dto';
 import { applyStudentScope } from '../../common/staff-scope';
 import type { IJwtStaffPayload } from '../auth/interfaces/jwt-payload.interface';
-import { allocateSequentialGrNumbers, resolveCampusGrPrefix, checkIsALevel } from '../../common/utils/gr-number.util';
+import {
+  allocateSequentialGrNumbers,
+  resolveCampusGrPrefix,
+  checkIsALevel,
+  resolveGrSeries,
+  allocateInSeries,
+  configuredGrNumber,
+} from '../../common/utils/gr-number.util';
 import { buildGraduationFilterWhere } from '../../common/utils/graduation-filter.util';
 
 type PromotionStatus = 'promoted' | 'graduated' | 'expelled' | 'left' | 'skipped' | 'failed';
@@ -1918,6 +1925,7 @@ export class StudentsService {
       ? dto.academic_year ?? student.academic_year
       : student.academic_year;
 
+    let readmitGrNumber = nextGrNumber;
     if (isReadmission) {
       if (!nextGrNumber) {
         throw new BadRequestException('A GR number is required to readmit a student');
@@ -1947,9 +1955,10 @@ export class StudentsService {
           false,
         );
       }
-      await this.enrollment.validateGrNumber(student.campus_id, id, nextGrNumber, {
+      readmitGrNumber = await this.enrollment.validateGrNumber(student.campus_id, id, nextGrNumber, {
         campusName: student.campuses?.campus_name,
         isALevel,
+        classId: nextClassId,
       });
     }
 
@@ -1962,7 +1971,7 @@ export class StudentsService {
       updateData.graduated_academic_year = null;
     }
     if (isReadmission) {
-      updateData.gr_number = nextGrNumber;
+      updateData.gr_number = readmitGrNumber;
       updateData.house_id = nextHouseId;
       updateData.academic_year = nextAcademicYear;
       if (nextSectionId != null) updateData.section_id = nextSectionId;
@@ -2267,14 +2276,20 @@ export class StudentsService {
     studentCcs: number[],
     isALevel = true,
     targetCampusId?: number,
+    targetClassId?: number,
   ): Promise<Record<number, string>> {
     if (!studentCcs.length) return {};
 
     const students = await this.prisma.students.findMany({
       where: { cc: { in: studentCcs }, deleted_at: null },
-      select: { cc: true, campus_id: true },
+      select: { cc: true, campus_id: true, gr_number: true },
       orderBy: { cc: 'asc' },
     });
+
+    // TAFSD-672: a configured destination series (campus or sub-campus prefix) gives a new G.R.
+    // to every student not already in it, the same rule promoteBulk applies.
+    const configured = await this.configuredPromotionGrs(students, isALevel, targetCampusId, targetClassId);
+    if (configured) return Object.fromEntries(configured);
 
     // Cross-campus → empty-prefix destination: only students from prefixed campuses.
     if (targetCampusId && !isALevel) {
@@ -2353,12 +2368,72 @@ export class StudentsService {
    * - Cross-campus into empty-prefix campus (Johar) from prefixed campus (GKF/NN)
    *   → next no-prefix GR on destination campus
    */
+  /**
+   * TAFSD-672: G.R.s for a promotion whose destination series is configured (a campus or
+   * sub-campus `gr_prefix`). Null when it isn't, so the legacy rules below apply unchanged.
+   * Destination = target campus (or each student's own), and the target class picks the
+   * sub-campus. Only an A-Level promotion or a move to another campus can change series; within
+   * those, a student whose G.R. is already in the destination series keeps it.
+   */
+  private async configuredPromotionGrs(
+    students: Array<{ cc: number; campus_id: number | null; gr_number?: string | null }>,
+    isALevel: boolean,
+    targetCampusId?: number,
+    targetClassId?: number,
+  ): Promise<Map<number, string> | null> {
+    const seriesCache = new Map<number, Awaited<ReturnType<typeof resolveGrSeries>>>();
+    const seriesFor = async (campusId: number) => {
+      if (!seriesCache.has(campusId)) {
+        seriesCache.set(campusId, await resolveGrSeries(this.prisma, campusId, { classId: targetClassId, isALevel }));
+      }
+      return seriesCache.get(campusId)!;
+    };
+
+    const destIds = targetCampusId
+      ? [targetCampusId]
+      : [...new Set(students.map((s) => s.campus_id).filter((c): c is number => c != null))];
+    if (!destIds.length) return null;
+    const dests = await Promise.all(destIds.map(seriesFor));
+    if (!dests.every((d) => d?.mode === 'CONFIGURED')) return null;
+
+    const byPrefix = new Map<string, { series: NonNullable<(typeof dests)[number]>; ccs: number[] }>();
+    for (const s of students.slice().sort((a, b) => a.cc - b.cc)) {
+      if (!s.campus_id) continue;
+      const destCampus = targetCampusId ?? s.campus_id;
+      const moving = destCampus !== s.campus_id;
+      if (!isALevel && !moving) continue;
+      const series = (await seriesFor(destCampus))!;
+      if (configuredGrNumber(series.prefix, s.gr_number ?? '') != null) continue;
+      if (!byPrefix.has(series.prefix)) byPrefix.set(series.prefix, { series, ccs: [] });
+      byPrefix.get(series.prefix)!.ccs.push(s.cc);
+    }
+
+    const out = new Map<number, string>();
+    for (const { series, ccs } of byPrefix.values()) {
+      const grs = await allocateInSeries(this.prisma, series, ccs.length);
+      ccs.forEach((cc, i) => out.set(cc, grs[i]));
+    }
+    return out;
+  }
+
   private async assignAutoGrOverridesForPromotion(
-    candidates: Array<{ cc: number; campus_id: number | null }>,
+    candidates: Array<{ cc: number; campus_id: number | null; gr_number?: string | null }>,
     grOverrideMap: Map<number, string>,
     isALevelPromotion: boolean,
     toCampusId?: number,
+    toClassId?: number,
   ): Promise<void> {
+    const configured = await this.configuredPromotionGrs(
+      candidates.filter((c) => !grOverrideMap.has(c.cc)),
+      isALevelPromotion,
+      toCampusId,
+      toClassId,
+    );
+    if (configured) {
+      for (const [cc, gr] of configured) grOverrideMap.set(cc, gr);
+      return;
+    }
+
     if (isALevelPromotion) {
       const needing = candidates
         .filter((c) => !grOverrideMap.has(c.cc) && (toCampusId || c.campus_id))
@@ -2592,6 +2667,7 @@ export class StudentsService {
       grOverrideMap,
       isALevelPromotion,
       dto.to_campus_id,
+      toClass?.id,
     );
 
     const CHUNK_SIZE = 25;

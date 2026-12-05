@@ -141,6 +141,9 @@ model campuses {
   /// admit cards: address, UAN and the web line; leaving certificates: the blank's printed footer).
   document_footer               String[]                        @default([])
   campus_prefix                 String?                         @db.VarChar(10)
+  /// TAFSD-672: the student G.R. series prefix, e.g. "K-1-". Null: the legacy hardcoded series
+  /// (`gr-number.util.ts`: Johar digits only, KF-A, A-N, A- for A-Level). Set by the TAFSD-665 renumber.
+  gr_prefix                     String?                         @db.VarChar(20)
   is_active                     Boolean                         @default(true)
   academic_calendar_days        academic_calendar_days[]
   attendance_roll_sessions      attendance_roll_sessions[]
@@ -172,6 +175,7 @@ model campuses {
   attendance_non_enrolled_scans attendance_non_enrolled_scans[]
   ec_class_fee_schedule         ec_class_fee_schedule[]
   ec_vouchers                   ec_vouchers[]
+  sub_campuses                  sub_campuses[]
 }
 
 model class_fee_schedule {
@@ -211,6 +215,7 @@ model classes {
   student_progression_periods        student_progression_periods[]
   students                           students[]
   graduated_students                 students[]                           @relation("GraduatedFromClass")
+  sub_campus_classes                 sub_campus_classes[]
   teaching_groups                    teaching_groups[]
   timetables                         timetables[]
   vouchers                           vouchers[]
@@ -812,6 +817,9 @@ model students {
   family_id                     Int?
   campus_id                     Int?
   gr_number                     String?                         @db.VarChar(50)
+  /// TAFSD-665: the G.R. before the K-series renumber. Paper records, devices and printed vouchers
+  /// carry it, so student search still matches it.
+  old_gr_number                 String?                         @db.VarChar(50)
   dob                           DateTime?                       @db.Date
   gender                        String?                         @db.VarChar(10)
   nationality                   String?                         @db.VarChar(50)
@@ -932,6 +940,7 @@ model students {
   @@index([family_id], map: "idx_students_family_id")
   @@index([full_name], map: "idx_students_full_name")
   @@index([gr_number], map: "idx_students_gr_number")
+  @@index([old_gr_number], map: "idx_students_old_gr_number")
   @@index([section_id], map: "idx_students_section_id")
   @@index([status], map: "idx_students_status")
 }
@@ -4110,4 +4119,38 @@ model ec_deposit_allocations {
   @@unique([deposit_id, line_id])
   @@index([line_id])
   @@index([charge_id])
+}
+
+/// TAFSD-672: a sub-campus of a campus (Johar: Campus 2, Campus 3, Campus 4, TAFSAL). Students stay on
+/// the campus; a sub-campus reaches them only through the classes it covers (`sub_campus_classes`).
+/// address / uan_number / gr_prefix null = inherit the campus's value.
+model sub_campuses {
+  id                 Int                  @id @default(autoincrement())
+  campus_id          Int
+  code               String               @unique @db.VarChar(10)
+  name               String               @db.VarChar(100)
+  address            String?
+  uan_number         String?              @db.VarChar(40)
+  gr_prefix          String?              @db.VarChar(20)
+  is_active          Boolean              @default(true)
+  created_at         DateTime             @default(now()) @db.Timestamp(6)
+  updated_at         DateTime             @default(now()) @updatedAt @db.Timestamp(6)
+  campuses           campuses             @relation(fields: [campus_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  sub_campus_classes sub_campus_classes[]
+
+  @@unique([campus_id, name])
+  @@unique([id, campus_id])
+  @@index([campus_id])
+}
+
+/// TAFSD-672: the classes a sub-campus covers. A class belongs to at most one sub-campus of a campus.
+model sub_campus_classes {
+  sub_campus_id Int
+  campus_id     Int
+  class_id      Int
+  sub_campuses  sub_campuses @relation(fields: [sub_campus_id, campus_id], references: [id, campus_id], onDelete: Cascade, onUpdate: NoAction)
+  classes       classes      @relation(fields: [class_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@id([sub_campus_id, class_id])
+  @@unique([campus_id, class_id])
 }

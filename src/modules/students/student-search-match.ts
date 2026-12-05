@@ -72,6 +72,8 @@ export async function findStudentSearchHits(
     parts.push(Prisma.sql`SELECT s.cc, 2, 'Name' FROM public.students s WHERE s.full_name ILIKE ${like}`);
   }
   parts.push(Prisma.sql`SELECT s.cc, 3, 'G.R. ' || s.gr_number FROM public.students s WHERE s.gr_number ILIKE ${like}`);
+  // TAFSD-665: the G.R. before the K-series renumber is still on paper records and old vouchers.
+  parts.push(Prisma.sql`SELECT s.cc, 3, 'Old G.R. ' || s.old_gr_number FROM public.students s WHERE s.old_gr_number ILIKE ${like}`);
   if (onlyDigits && digits.length >= 5) {
     parts.push(Prisma.sql`SELECT s.cc, 4, 'B-form / CNIC' FROM public.students s WHERE ${D(Prisma.sql`s.cnic`)} LIKE ${digitsLike}`);
   }

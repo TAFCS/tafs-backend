@@ -18,4 +18,11 @@ export class SuggestGrNumbersDto {
   @IsInt()
   @Min(1)
   target_campus_id?: number;
+
+  /** TAFSD-672: the destination class; it picks the sub-campus series (e.g. AS/A2 → TAFSAL). */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  target_class_id?: number;
 }

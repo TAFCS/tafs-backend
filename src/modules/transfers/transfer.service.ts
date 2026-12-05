@@ -11,7 +11,13 @@ import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { StudentAllocationService } from '../student-allocation/student-allocation.service';
 import { StudentStatus } from '../../constants/student-status.constant';
 import { ProgressionHistoryService } from '../students/progression-history.service';
-import { resolveCampusGrPrefix, computeNextGrNumber } from '../../common/utils/gr-number.util';
+import {
+  resolveCampusGrPrefix,
+  computeNextGrNumber,
+  resolveGrSeries,
+  allocateInSeries,
+  configuredGrNumber,
+} from '../../common/utils/gr-number.util';
 import { invalidateUnpaidVoucherPdfs } from '../vouchers/invalidate-unpaid-pdfs';
 
 @Injectable()
@@ -82,6 +88,7 @@ export class TransferService {
           ...(isNumeric ? ccRanges : []),
           { full_name: { contains: queryStr, mode: 'insensitive' as const } },
           { gr_number: { contains: queryStr, mode: 'insensitive' as const } },
+          { old_gr_number: { contains: queryStr, mode: 'insensitive' as const } },
         ],
       },
       take: 150,
@@ -164,6 +171,28 @@ export class TransferService {
   }
 
   /**
+   * TAFSD-672: the G.R. a transfer gives when the destination series is configured. `undefined`:
+   * the destination is still on the legacy series (caller applies the legacy rules). `null`: the
+   * student's G.R. is already in the destination series and stays.
+   */
+  private async configuredTransferGr(
+    currentGr: string | null,
+    toCampusId: number,
+    toClassId?: number | null,
+  ): Promise<{ gr: string; prefix: string } | null | undefined> {
+    let isALevel = false;
+    if (toClassId) {
+      const cls = await this.prisma.classes.findUnique({ where: { id: toClassId }, select: { academic_system: true } });
+      isALevel = cls?.academic_system === 'A-Level';
+    }
+    const series = await resolveGrSeries(this.prisma, toCampusId, { classId: toClassId, isALevel });
+    if (series?.mode !== 'CONFIGURED') return undefined;
+    if (currentGr && configuredGrNumber(series.prefix, currentGr) != null) return null;
+    const [gr] = await allocateInSeries(this.prisma, series, 1);
+    return { gr, prefix: series.prefix };
+  }
+
+  /**
    * Preview what GR the student would get if transferred to the given campus.
    * Returns null when the GR would not change.
    */
@@ -175,6 +204,18 @@ export class TransferService {
     });
     if (!student || !student.campus_id) return null;
     if (toCampusId === student.campus_id) return null;
+
+    // TAFSD-672: a configured destination series keeps a G.R. already in it, else gives the next.
+    const configured = await this.configuredTransferGr(student.gr_number, toCampusId, toClassId);
+    if (configured !== undefined) {
+      if (configured === null) return null;
+      return {
+        new_gr: configured.gr,
+        old_gr: student.gr_number,
+        dest_prefix: configured.prefix,
+        source_prefix: await resolveCampusGrPrefix(this.prisma, student.campus_id),
+      };
+    }
 
     const destPrefix = await resolveCampusGrPrefix(this.prisma, toCampusId);
     const sourcePrefix = await resolveCampusGrPrefix(this.prisma, student.campus_id);
@@ -309,9 +350,12 @@ export class TransferService {
       student.campus_id &&
       dto.to_campus_id !== student.campus_id
     ) {
+      const configured = await this.configuredTransferGr(student.gr_number, dto.to_campus_id, dto.to_class_id);
       const destPrefix = await resolveCampusGrPrefix(this.prisma, dto.to_campus_id);
       const sourcePrefix = await resolveCampusGrPrefix(this.prisma, student.campus_id);
-      if (destPrefix !== sourcePrefix) {
+      if (configured !== undefined) {
+        if (configured) newGrNumber = configured.gr;
+      } else if (destPrefix !== sourcePrefix) {
         const isALevel = toClass.academic_system === 'A-Level';
         newGrNumber = await computeNextGrNumber(this.prisma, dto.to_campus_id, isALevel);
       }
