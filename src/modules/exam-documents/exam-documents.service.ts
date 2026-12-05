@@ -95,6 +95,7 @@ import {
     sortRunStudents,
 } from './exam-document-runs';
 import { campusOnSheet, inferScheduleLayout, isScheduleLayout, presetRows } from './exam-schedule-layouts';
+import { isSubjectClass, papersForStudent, samplePapers, subjectPaperError, subjectSkip, syllabusOf } from './exam-subjects';
 
 type Staff = IJwtStaffPayload;
 
@@ -226,7 +227,7 @@ export interface FamilyHeldDocument extends HeldDues {
 const SCHEDULE_INCLUDE = {
     // TAFSD-657: every campus the schedule serves, in id order.
     exam_schedule_campuses: { include: { campuses: { select: CAMPUS_SELECT } }, orderBy: { campus_id: 'asc' } },
-    exam_schedule_classes: { include: { classes: { select: { id: true, description: true } } } },
+    exam_schedule_classes: { include: { classes: { select: { id: true, description: true, academic_system: true } } } },
     exam_schedule_papers: { orderBy: [{ paper_date: 'asc' }, { sort_order: 'asc' }, { id: 'asc' }] },
     _count: { select: { exam_documents: true, exam_schedule_fee_dates: true } },
 } satisfies Prisma.exam_schedulesInclude;
@@ -237,6 +238,10 @@ type ScheduleCampus = Prisma.campusesGetPayload<{ select: typeof CAMPUS_SELECT }
 /** TAFSD-657: the schedule's campuses, and their ids, in id order. */
 const campusesOf = (row: ScheduleRow): ScheduleCampus[] => row.exam_schedule_campuses.map((c) => c.campuses);
 const campusIdsOf = (row: ScheduleRow): number[] => row.exam_schedule_campuses.map((c) => c.campus_id);
+/** TAFSD-673: the schedule's classes whose documents list each student's own subjects (AS, A2). */
+const subjectClassIdsOf = (row: ScheduleRow): Set<number> =>
+    new Set(row.exam_schedule_classes.filter((c) => isSubjectClass(c.classes.academic_system)).map((c) => c.class_id));
+type SubjectSkip = NonNullable<ReturnType<typeof subjectSkip>>;
 
 const STUDENT_SELECT = {
     cc: true,
@@ -559,9 +564,15 @@ export class ExamDocumentsService {
         const classIds = [...new Set(dto.class_ids)];
         const classes = await this.prisma.classes.findMany({
             where: { id: { in: classIds } },
-            select: { id: true, description: true },
+            select: { id: true, description: true, academic_system: true },
         });
         if (classes.length !== classIds.length) throw new BadRequestException('Unknown class in the schedule');
+        // TAFSD-673: an A Level paper reaches a student's document by its syllabus code.
+        const subjectPapers = subjectPaperError(
+            dto.papers,
+            new Map(classes.filter((c) => isSubjectClass(c.academic_system)).map((c) => [c.id, c.description])),
+        );
+        if (subjectPapers) throw new BadRequestException(subjectPapers);
 
         // TAFSD-523: only classes the campus offers. TAFSD-657: every one of the schedule's campuses.
         const offered = await this.prisma.campus_classes.findMany({
@@ -678,7 +689,7 @@ export class ExamDocumentsService {
         draft: { title?: string; segment_line?: string | null; academic_year?: string; reporting_time?: string | null; papers: FrontPaper[] },
         documentNotes: string[],
         campus: SampleCampus,
-        classes: { id: number; description: string }[],
+        classes: { id: number; description: string; academic_system?: string | null }[],
     ): Promise<{ classId: number; className: string; page: ExamDocPage; settled: SettledFront }[]> {
         const out: { classId: number; className: string; page: ExamDocPage; settled: SettledFront }[] = [];
         for (const c of [...classes].sort((a, b) => a.id - b.id)) {
@@ -689,7 +700,8 @@ export class ExamDocumentsService {
                     academicYear: draft.academic_year ?? '',
                     documentNotes,
                     reportingTime: cleanReportingTime(draft.reporting_time),
-                    papers: draft.papers,
+                    // TAFSD-673: an A Level document carries one student's subjects, not the whole schedule.
+                    papers: samplePapers(draft.papers, c.id, isSubjectClass(c.academic_system)),
                 },
                 campus,
                 c.id,
@@ -710,7 +722,10 @@ export class ExamDocumentsService {
     async previewFrontNote(dto: ExamFrontNotePreviewDto, user: Staff) {
         const campus = tightestCampus((await this.draftCampuses(dto.campus_ids, user)).campuses);
         const classIds = [...new Set(dto.class_ids)];
-        const classes = await this.prisma.classes.findMany({ where: { id: { in: classIds } }, select: { id: true, description: true } });
+        const classes = await this.prisma.classes.findMany({
+            where: { id: { in: classIds } },
+            select: { id: true, description: true, academic_system: true },
+        });
         if (!classes.length) throw new BadRequestException('Tick at least one class');
 
         const documentNotes = cleanNotes(dto.document_notes);
@@ -1256,6 +1271,12 @@ export class ExamDocumentsService {
             }),
         );
         const dues = await this.duesForEach(feeDateOf);
+        // TAFSD-673: an A Level student's subjects, and why they'd get no document for them.
+        const subjectClasses = subjectClassIdsOf(schedule);
+        const subjectsOf = await this.subjectNamesOf(
+            schedule.academic_year,
+            students.filter((s) => s.class_id != null && subjectClasses.has(s.class_id)).map((s) => s.cc),
+        );
 
         const wantDisciplines = query.disciplines?.map((d) => d.toLowerCase());
         const missing = query.missing ?? [];
@@ -1265,6 +1286,8 @@ export class ExamDocumentsService {
                 const doc = docByStudent.get(s.cc) ?? null;
                 const mine = own.get(s.cc) ?? null;
                 const father = s.student_guardians.find((g) => g.relationship?.toLowerCase() === 'father')?.guardians?.full_name?.trim();
+                const subjectClass = s.class_id != null && subjectClasses.has(s.class_id);
+                const subjects = subjectsOf.get(s.cc);
                 return {
                     cc: s.cc,
                     gr_number: s.gr_number,
@@ -1278,6 +1301,19 @@ export class ExamDocumentsService {
                     has_photo: Boolean(s.photo_blue_bg_url || s.photograph_url),
                     has_father: Boolean(father),
                     has_dob: Boolean(s.dob),
+                    /** TAFSD-673: an A Level student's subjects that year, by syllabus code; null for every other class. */
+                    subjects: subjectClass
+                        ? [...(subjects ?? new Map<string, string>()).entries()]
+                              .map(([code, name]) => ({ code, name }))
+                              .sort((a, b) => a.code.localeCompare(b.code))
+                        : null,
+                    /** TAFSD-673: why an A Level student would get no document from this schedule, or null. */
+                    subject_issue: subjectClass
+                        ? subjectSkip(
+                              new Set(subjects?.keys() ?? []),
+                              schedule.exam_schedule_papers.filter((p) => p.class_id === s.class_id),
+                          )
+                        : null,
                     fee_date: feeDateOf.get(s.cc)!,
                     own_fee_date: mine
                         ? { fee_date: iso(mine.fee_date)!, reason: mine.reason, set_by: mine.set_by, set_at: mine.set_at }
@@ -1400,6 +1436,54 @@ export class ExamDocumentsService {
         return null;
     }
 
+    /**
+     * TAFSD-673: each student's subjects that year, as Cambridge syllabus codes ("9708"),
+     * from the timetable's teaching groups.
+     */
+    private async subjectsOf(academicYear: string, ccs: number[]): Promise<Map<number, Set<string>>> {
+        const out = new Map<number, Set<string>>();
+        for (const [cc, named] of await this.subjectNamesOf(academicYear, ccs)) out.set(cc, new Set(named.keys()));
+        return out;
+    }
+
+    /** The same, with each subject's name: syllabus code → "ECONOMICS". */
+    private async subjectNamesOf(academicYear: string, ccs: number[]): Promise<Map<number, Map<string, string>>> {
+        const out = new Map<number, Map<string, string>>();
+        if (!ccs.length) return out;
+        const rows = await this.prisma.student_subject_enrollments.findMany({
+            where: { student_id: { in: ccs }, academic_year: academicYear },
+            select: { student_id: true, teaching_groups: { select: { subjects: { select: { code: true, name: true } } } } },
+        });
+        for (const r of rows) {
+            const code = syllabusOf(r.teaching_groups.subjects.code);
+            if (!code) continue;
+            if (!out.has(r.student_id)) out.set(r.student_id, new Map());
+            out.get(r.student_id)!.set(code, r.teaching_groups.subjects.name);
+        }
+        return out;
+    }
+
+    /**
+     * TAFSD-673: the A Level students among these who can't get a document from this
+     * schedule (no subjects recorded, or none with a paper on it), and why. Everyone
+     * else, and every other class, is absent from the map.
+     */
+    private async subjectSkips(schedule: ScheduleRow, students: { cc: number; class_id: number | null }[]): Promise<Map<number, SubjectSkip>> {
+        const subjectClasses = subjectClassIdsOf(schedule);
+        const who = students.filter((s) => s.class_id != null && subjectClasses.has(s.class_id));
+        const out = new Map<number, SubjectSkip>();
+        if (!who.length) return out;
+        const subjects = await this.subjectsOf(schedule.academic_year, who.map((s) => s.cc));
+        for (const s of who) {
+            const why = subjectSkip(
+                subjects.get(s.cc),
+                schedule.exam_schedule_papers.filter((p) => p.class_id === s.class_id),
+            );
+            if (why) out.set(s.cc, why);
+        }
+        return out;
+    }
+
     private async nextSerial(tx: Prisma.TransactionClient, scheduleId: number): Promise<number> {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(${SERIAL_LOCK_NS}::int, ${scheduleId}::int)`;
         const max = await tx.exam_documents.aggregate({ where: { schedule_id: scheduleId }, _max: { serial_no: true } });
@@ -1474,12 +1558,19 @@ export class ExamDocumentsService {
         });
 
         // Everyone else: their record, then their dues through their fee date.
-        const candidates: number[] = [];
+        const eligible: number[] = [];
         for (const cc of ccs.filter((c) => !held.has(c))) {
             const why = eligibilitySkip(students.get(cc), { campus_ids: campusIdsOf(schedule), class_ids: scheduleClassIds });
             if (why) skip(cc, why.code, why.reason);
-            else candidates.push(cc);
+            else eligible.push(cc);
         }
+        // TAFSD-673: an A Level student without subjects on this schedule never gets the whole schedule.
+        const noSubjects = await this.subjectSkips(schedule, eligible.map((cc) => students.get(cc)!));
+        const candidates = eligible.filter((cc) => {
+            const why = noSubjects.get(cc);
+            if (why) skip(cc, why.code, why.reason);
+            return !why;
+        });
         const feeDateOf = await this.feeDatesFor(schedule, candidates);
         const dues = await this.duesForEach(feeDateOf);
         const fresh = candidates.filter((cc) => {
@@ -1701,6 +1792,8 @@ export class ExamDocumentsService {
         const s = students.get(dto.student_id);
         const why = this.ineligibility(schedule, s);
         if (why) throw new BadRequestException(`Cannot issue: C.C. ${dto.student_id} ${why}`);
+        const noSubjects = (await this.subjectSkips(schedule, [s!])).get(dto.student_id);
+        if (noSubjects) throw new BadRequestException(`Cannot issue: C.C. ${dto.student_id}: ${noSubjects.reason}`);
         const already = await this.prisma.exam_documents.findUnique({
             where: { schedule_id_student_id: { schedule_id: id, student_id: dto.student_id } },
         });
@@ -2052,11 +2145,13 @@ export class ExamDocumentsService {
         const today = karachiToday();
         const classIds = schedule.exam_schedule_classes.map((c) => c.class_id);
         const lastPaper = lastPaperByClass(schedule.exam_schedule_papers);
-        const eligible = students.filter(
+        const open = students.filter(
             (s) =>
                 !eligibilitySkip(s, { campus_ids: campusIdsOf(schedule), class_ids: classIds }) &&
                 classStillOpen(lastPaper.get(s.class_id!) ?? null, today),
         );
+        const noSubjects = await this.subjectSkips(schedule, open);
+        const eligible = open.filter((s) => !noSubjects.has(s.cc));
         if (!eligible.length) return [];
         const held = new Set(
             (
@@ -2327,6 +2422,7 @@ export class ExamDocumentsService {
         const out: AutoPreview[] = [];
         for (const schedule of schedules) {
             if (!classStillOpen(lastPaperByClass(schedule.exam_schedule_papers).get(s.class_id) ?? null, today)) continue;
+            if ((await this.subjectSkips(schedule, [s])).has(s.cc)) continue;
             const feeDate = (await this.feeDatesFor(schedule, [s.cc])).get(s.cc)!;
             const d = (await this.duesThrough([s.cc], feeDate)).get(s.cc) ?? NO_DUES;
             const owedNow = totalOwed(d);
@@ -2527,11 +2623,13 @@ export class ExamDocumentsService {
         for (const schedule of schedules) {
             const classIds = schedule.exam_schedule_classes.map((c) => c.class_id);
             const lastPaper = lastPaperByClass(schedule.exam_schedule_papers);
-            const eligible = students.filter(
+            const open = students.filter(
                 (s) =>
                     !eligibilitySkip(s, { campus_ids: campusIdsOf(schedule), class_ids: classIds }) &&
                     classStillOpen(lastPaper.get(s.class_id!) ?? null, today),
             );
+            const noSubjects = await this.subjectSkips(schedule, open);
+            const eligible = open.filter((s) => !noSubjects.has(s.cc));
             if (!eligible.length) continue;
             const has = new Set(
                 (
@@ -2662,8 +2760,28 @@ export class ExamDocumentsService {
                 (students.get(a.student_id)?.full_name ?? '').localeCompare(students.get(b.student_id)?.full_name ?? ''),
         );
         const photos = await this.photos(ordered.map((d) => students.get(d.student_id)!).filter(Boolean));
+        // TAFSD-673: an A Level document lists only the student's own subjects' papers.
+        const subjectClasses = subjectClassIdsOf(schedule);
+        const subjects = await this.subjectsOf(
+            schedule.academic_year,
+            ordered.filter((d) => subjectClasses.has(d.class_id)).map((d) => d.student_id),
+        );
         const pages = ordered.map((d) =>
-            this.page(schedule, d, campuses.get(d.campus_id)!, students.get(d.student_id)!, classNames, sections, photos, { at: generatedAt, by: issuedBy }),
+            this.page(
+                schedule,
+                d,
+                campuses.get(d.campus_id)!,
+                students.get(d.student_id)!,
+                classNames,
+                sections,
+                photos,
+                { at: generatedAt, by: issuedBy },
+                papersForStudent(
+                    schedule.exam_schedule_papers,
+                    d.class_id,
+                    subjectClasses.has(d.class_id) ? (subjects.get(d.student_id) ?? new Set<string>()) : null,
+                ),
+            ),
         );
         // TAFSD-555: render one front page per class and give its documents the room that held on one sheet.
         // TAFSD-657: per campus too, since each campus's footer takes its own room.
@@ -2687,6 +2805,7 @@ export class ExamDocumentsService {
         sections: Map<number, string>,
         photos: Map<number, string | null>,
         generated: { at: Date; by: string },
+        papers: ScheduleRow['exam_schedule_papers'],
     ): ExamDocPage {
         const father = fatherOf(s);
         return buildExamDocPage({
@@ -2702,7 +2821,7 @@ export class ExamDocumentsService {
                 campusAddress: campus.address,
                 campusUan: campus.uan_number,
                 campusFooter: campus.document_footer,
-                papers: schedule.exam_schedule_papers,
+                papers,
             },
             classId: doc.class_id,
             className: classNames.get(doc.class_id) ?? s.classes?.description ?? '',
