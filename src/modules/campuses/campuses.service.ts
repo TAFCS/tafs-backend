@@ -10,6 +10,7 @@ import { BulkUpdateCampusesDto } from './dto/bulk-update-campuses.dto';
 import { UpsertCampusSectionDto } from './dto/upsert-campus-section.dto';
 import { cleanFooterLines, footerProblems } from '../documents/campus-footer';
 import { campusFooterPreview } from './campus-footer-preview';
+import { SubCampusesService } from './sub-campuses.service';
 
 @Injectable()
 export class CampusesService {
@@ -18,6 +19,7 @@ export class CampusesService {
         private readonly auditLogs: AuditLogsService,
         private readonly allocation: StudentAllocationService,
         private readonly scope: ScopeService,
+        private readonly subCampuses: SubCampusesService,
     ) { }
 
     /**
@@ -32,6 +34,11 @@ export class CampusesService {
         } catch {
             throw new NotFoundException(`Campus ${campusId} not found`);
         }
+    }
+
+    /** TAFSD-672: the same campus-scope check, for the sub-campus routes. */
+    assertCampusInScope(user: IJwtStaffPayload | undefined, campusId: number): void {
+        this.assertCanTouchCampus(user, campusId);
     }
 
     /** Creating a campus reaches beyond any single campus — unrestricted callers only. */
@@ -148,6 +155,8 @@ export class CampusesService {
 
         return {
             ...rest,
+            // TAFSD-672: what applies to non-A-Level students while gr_prefix is null ('' = digits only).
+            legacy_gr_prefix: SubCampusesService.legacyPrefix({ id: rest.id, campus_name: rest.campus_name }),
             offered_classes,
         };
     }
@@ -248,6 +257,25 @@ export class CampusesService {
             else this.assertMayCreateCampus(user);
         }
 
+        // TAFSD-672: G.R. prefix changes go first, each guarded, so a refused one saves nothing.
+        const prefixItems = dto.items.filter((i) => i.id && i.gr_prefix !== undefined);
+        const prefixBefore = new Map(
+            (
+                await this.prisma.campuses.findMany({
+                    where: { id: { in: prefixItems.map((i) => i.id!) } },
+                    select: { id: true, campus_name: true, gr_prefix: true },
+                })
+            ).map((c) => [c.id, c]),
+        );
+        const prefixChanged: number[] = [];
+        if (prefixItems.length) {
+            await this.prisma.$transaction(async (tx) => {
+                for (const item of prefixItems) {
+                    if (await this.subCampuses.setCampusGrPrefix(tx, item.id!, item.gr_prefix)) prefixChanged.push(item.id!);
+                }
+            });
+        }
+
         const existingIds = dto.items.filter((i) => i.id).map((i) => i.id!);
         const beforeMap = new Map(
             (
@@ -296,6 +324,20 @@ export class CampusesService {
         );
 
         const actor = changedBy ?? 'system';
+        for (const id of prefixChanged) {
+            const before = prefixBefore.get(id);
+            const after = await this.prisma.campuses.findUnique({ where: { id }, select: { gr_prefix: true } });
+            this.auditLogs.log({
+                entity_type: 'CAMPUS',
+                entity_id: String(id),
+                action: 'UPDATED',
+                section: 'school-setup',
+                old_value: before?.gr_prefix ?? null,
+                new_value: after?.gr_prefix ?? null,
+                changed_by: actor,
+                note: `Student G.R. prefix of campus #${id} ("${before?.campus_name}") changed.`,
+            });
+        }
         const children: Array<{
             entity_type: string;
             entity_id: string;

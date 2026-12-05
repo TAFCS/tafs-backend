@@ -195,6 +195,7 @@ export class StaffEditingService {
       baseWhere.OR = [
         { full_name: { contains: search, mode: 'insensitive' } },
         { gr_number: { contains: search, mode: 'insensitive' } },
+        { old_gr_number: { contains: search, mode: 'insensitive' } },
         ...(/^\d+$/.test(search) ? [{ cc: Number(search) }] : []),
       ];
     }

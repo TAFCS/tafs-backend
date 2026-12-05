@@ -15,8 +15,11 @@ import {
   computeNextGrNumber,
   checkIsALevel,
   computeMinGrInSeries,
-  studentGrFormatError,
-  grNumericInSeries,
+  resolveGrSeries,
+  grFormatErrorForSeries,
+  grNumberInSeries,
+  minGrInSeries,
+  normalizeGrForSeries,
 } from '../../common/utils/gr-number.util';
 import {
   fillLeavingCertificate,
@@ -219,10 +222,10 @@ export class EnrollmentService {
 
     const targetSectionId = sectionId ?? student.section_id ?? undefined;
     const [suggested_gr, houseDetails, balanced_section, min_gr] = await Promise.all([
-      computeNextGrNumber(this.prisma, student.campus_id, isALevel),
+      computeNextGrNumber(this.prisma, student.campus_id, isALevel, undefined, resolvedClassId),
       this.computeBalancedHouseDetails(resolvedClassId, targetSectionId, student.campus_id),
       this.computeBalancedSection(student.campus_id, resolvedClassId),
-      computeMinGrInSeries(this.prisma, student.campus_id, isALevel),
+      computeMinGrInSeries(this.prisma, student.campus_id, isALevel, resolvedClassId),
     ]);
 
     let suggested_section = balanced_section;
@@ -642,50 +645,61 @@ export class EnrollmentService {
   }
 
   /**
-   * Campus-scoped GR rules shared by first enrollment and readmission:
-   *  1. the GR must not already belong to another student in the campus, and
-   *  2. it must not fall below the lowest GR sequence already in use there.
+   * G.R. rules shared by first enrollment and readmission. Returns the G.R. as it is stored
+   * (digits typed into a configured series get its prefix, TAFSD-665):
+   *  1. it must fit the student's series: the campus's, or the sub-campus covering the class
+   *     (TAFSD-672), or the legacy hardcoded one while no prefix is configured;
+   *  2. it must not already belong to another student (in the campus for a legacy series,
+   *     anywhere for a configured one, whose prefix is unique to it), and
+   *  3. it must not fall below the lowest G.R. already in use in the series.
    */
   async validateGrNumber(
     campusId: number | null,
     cc: number,
     grNumber: string,
-    opts?: { campusName?: string | null; isALevel?: boolean },
-  ): Promise<void> {
-    const formatErr = studentGrFormatError(
-      grNumber,
-      opts?.campusName,
-      campusId,
-      opts?.isALevel ?? false,
-    );
+    opts?: { campusName?: string | null; isALevel?: boolean; classId?: number | null },
+  ): Promise<string> {
+    const isALevel = opts?.isALevel ?? false;
+    const series = await resolveGrSeries(this.prisma, campusId, { classId: opts?.classId, isALevel });
+    const gr = series ? normalizeGrForSeries(series, grNumber) : grNumber.trim();
+
+    const formatErr = series
+      ? grFormatErrorForSeries(series, gr)
+      : gr ? null : 'GR number is required';
     if (formatErr) {
       throw new BadRequestException(formatErr);
     }
 
+    const configured = series?.mode === 'CONFIGURED';
     const existingGr = await this.prisma.students.findFirst({
       where: {
-        campus_id: campusId,
-        gr_number: grNumber,
+        ...(configured ? {} : { campus_id: campusId }),
+        gr_number: configured ? { equals: gr, mode: 'insensitive' } : gr,
         cc: { not: cc },
         deleted_at: null,
       },
     });
     if (existingGr) {
-      throw new BadRequestException(`GR Number ${grNumber} is already assigned to another student in this campus`);
-    }
-
-    const isALevel = opts?.isALevel ?? false;
-    const newNum = grNumericInSeries(grNumber, opts?.campusName, campusId, isALevel);
-    if (newNum == null) return;
-
-    const minGr = await computeMinGrInSeries(this.prisma, campusId, isALevel);
-    if (!minGr) return;
-    const minNum = grNumericInSeries(minGr, opts?.campusName, campusId, isALevel);
-    if (minNum != null && newNum < minNum) {
       throw new BadRequestException(
-        `GR Number ${grNumber} is less than the lowest sequence in this campus (starting from ${minGr})`,
+        configured
+          ? `GR Number ${gr} is already assigned to another student`
+          : `GR Number ${gr} is already assigned to another student in this campus`,
       );
     }
+
+    if (!series) return gr;
+    const newNum = grNumberInSeries(series, gr);
+    if (newNum == null) return gr;
+
+    const minGr = await minGrInSeries(this.prisma, series);
+    if (!minGr) return gr;
+    const minNum = grNumberInSeries(series, minGr);
+    if (minNum != null && newNum < minNum) {
+      throw new BadRequestException(
+        `GR Number ${gr} is less than the lowest sequence in this ${configured ? 'series' : 'campus'} (starting from ${minGr})`,
+      );
+    }
+    return gr;
   }
 
   async enroll(cc: number, dto: EnrollStudentDto, changedBy: string, user?: IJwtStaffPayload) {
@@ -713,11 +727,6 @@ export class EnrollmentService {
       admission?.requested_grade,
       false,
     );
-    await this.validateGrNumber(student.campus_id, cc, dto.gr_number, {
-      campusName: student.campuses?.campus_name,
-      isALevel,
-    });
-
     // Persist the resolved class_id on the student record during enrollment
     let resolvedClassId = student.class_id;
     if (!resolvedClassId) {
@@ -739,6 +748,13 @@ export class EnrollmentService {
     // A class resolved from the requested grade is a placement the caller
     // must be allowed to make.
     if (user && resolvedClassId) this.scope.assertClass(user, resolvedClassId);
+
+    // The class picks the series when a sub-campus covers it (TAFSD-672), so validate after it's known.
+    const grNumber = await this.validateGrNumber(student.campus_id, cc, dto.gr_number, {
+      campusName: student.campuses?.campus_name,
+      isALevel,
+      classId: resolvedClassId,
+    });
 
     const targetSectionId = dto.section_id ?? student.section_id ?? null;
     const targetCampusId = student.campus_id;
@@ -772,7 +788,7 @@ export class EnrollmentService {
           where: { cc },
           data: {
             status: 'ENROLLED',
-            gr_number: dto.gr_number,
+            gr_number: grNumber,
             house_id: dto.house_id,
             section_id: dto.section_id || undefined,
             class_id: resolvedClassId ?? undefined,
@@ -816,7 +832,7 @@ export class EnrollmentService {
         where: { cc },
         data: {
           status: 'ENROLLED',
-          gr_number: dto.gr_number,
+          gr_number: grNumber,
           house_id: dto.house_id,
           section_id: dto.section_id || undefined,
           class_id: resolvedClassId ?? undefined,

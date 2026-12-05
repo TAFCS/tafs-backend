@@ -32,6 +32,15 @@ class CampusUpdateItemDto {
     @IsString()
     @MaxLength(10)
     campus_prefix?: string;
+
+    /**
+     * TAFSD-672: student G.R. series prefix, e.g. "K-1-". '' clears it (the legacy series applies).
+     * Refused when it would leave students with a G.R. outside the series: renumber first.
+     */
+    @IsOptional()
+    @IsString()
+    @MaxLength(20)
+    gr_prefix?: string;
 }
 
 export class BulkUpdateCampusesDto {

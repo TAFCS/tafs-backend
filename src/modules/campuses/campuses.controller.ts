@@ -11,10 +11,13 @@ import {
     Delete,
     UseGuards,
     ParseIntPipe,
+    Query,
     Req,
 } from '@nestjs/common';
 import type { Request } from 'express';
 import { CampusesService } from './campuses.service';
+import { SubCampusesService } from './sub-campuses.service';
+import { CreateSubCampusDto, GrSeriesQueryDto, UpdateSubCampusDto } from './dto/sub-campus.dto';
 import { JwtStaffGuard } from '../../common/guards/jwt-staff.guard';
 import { PoliciesGuard } from '../../common/guards/policies.guard';
 import { TileActionGuard } from '../../common/guards/tile-action.guard';
@@ -38,7 +41,74 @@ import { CAMPUSES_MESSAGES } from '../../constants/api-response/campuses.constan
 @Controller('campuses')
 @UseGuards(JwtStaffGuard, PoliciesGuard, TileActionGuard)
 export class CampusesController {
-    constructor(private readonly campusesService: CampusesService) { }
+    constructor(
+        private readonly campusesService: CampusesService,
+        private readonly subCampuses: SubCampusesService,
+    ) { }
+
+    // ─── TAFSD-672: sub-campuses and the student G.R. series ───────────────────
+
+    // The registration form and enrollment page read this, so like the campus list it is
+    // reference data any signed-in staff member may read: a prefix and the next free number.
+    @Get(':id/gr-series')
+    async grSeries(@Param('id', ParseIntPipe) id: number, @Query() q: GrSeriesQueryDto) {
+        return createApiResponse(
+            await this.subCampuses.grSeries(id, { classId: q.class_id, academicSystem: q.academic_system }),
+            HttpStatus.OK,
+            'G.R. series',
+        );
+    }
+
+    @Get(':id/sub-campuses')
+    @CheckPolicies((ability) => ability.can(Action.Read, 'Campus'))
+    async listSubCampuses(@Param('id', ParseIntPipe) id: number) {
+        return createApiResponse(await this.subCampuses.list(id), HttpStatus.OK, 'Sub-campuses');
+    }
+
+    @Post(':id/sub-campuses')
+    @HttpCode(HttpStatus.CREATED)
+    @CheckPolicies((ability) => ability.can(Action.Update, 'Campus'))
+    @RequireAction('school-setup.campuses#edit')
+    async createSubCampus(
+        @Param('id', ParseIntPipe) id: number,
+        @Body() dto: CreateSubCampusDto,
+        @Req() req: Request,
+        @CurrentUser() user: IJwtStaffPayload,
+    ) {
+        this.campusesService.assertCampusInScope(user, id);
+        const changedBy = (req.user as any)?.username || (req.user as any)?.id || 'system';
+        return createApiResponse(await this.subCampuses.create(id, dto, changedBy), HttpStatus.CREATED, 'Sub-campus created');
+    }
+
+    @Patch('sub-campuses/:subId')
+    @HttpCode(HttpStatus.OK)
+    @CheckPolicies((ability) => ability.can(Action.Update, 'Campus'))
+    @RequireAction('school-setup.campuses#edit')
+    async updateSubCampus(
+        @Param('subId', ParseIntPipe) subId: number,
+        @Body() dto: UpdateSubCampusDto,
+        @Req() req: Request,
+        @CurrentUser() user: IJwtStaffPayload,
+    ) {
+        this.campusesService.assertCampusInScope(user, await this.subCampuses.campusOf(subId));
+        const changedBy = (req.user as any)?.username || (req.user as any)?.id || 'system';
+        return createApiResponse(await this.subCampuses.update(subId, dto, changedBy), HttpStatus.OK, 'Sub-campus updated');
+    }
+
+    @Delete('sub-campuses/:subId')
+    @HttpCode(HttpStatus.OK)
+    @CheckPolicies((ability) => ability.can(Action.Update, 'Campus'))
+    @RequireAction('school-setup.campuses#edit')
+    async deleteSubCampus(
+        @Param('subId', ParseIntPipe) subId: number,
+        @Req() req: Request,
+        @CurrentUser() user: IJwtStaffPayload,
+    ) {
+        this.campusesService.assertCampusInScope(user, await this.subCampuses.campusOf(subId));
+        const changedBy = (req.user as any)?.username || (req.user as any)?.id || 'system';
+        await this.subCampuses.remove(subId, changedBy);
+        return createApiResponse(null, HttpStatus.OK, 'Sub-campus removed');
+    }
 
     // Reference data for every campus picker, so any signed-in staff member
     // may list campuses — gating it on `academic.campuses.*` broke every page

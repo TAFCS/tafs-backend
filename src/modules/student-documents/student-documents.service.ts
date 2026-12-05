@@ -399,6 +399,7 @@ export class StudentDocumentsService {
       const or: Prisma.studentsWhereInput[] = [
         { full_name: { contains: q, mode: 'insensitive' } },
         { gr_number: { contains: q, mode: 'insensitive' } },
+        { old_gr_number: { contains: q, mode: 'insensitive' } },
       ];
       if (/^\d+$/.test(q) && Number(q) <= 2147483647) or.push({ cc: Number(q) });
       where.OR = or;
