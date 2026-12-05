@@ -96,6 +96,8 @@ export class EmployeesController {
     'attendance.shift_overrides',
     'attendance.timetables',
     'attendance.teaching_groups',
+    // TAFSD-624: Mark leave on the Leave Requests page picks an employee.
+    'attendance.leave_requests',
   )
   async searchSimple(@Query('q') q: string, @CurrentUser() user: IJwtStaffPayload) {
     const data = await this.employeesService.searchSimple(q || '', user);

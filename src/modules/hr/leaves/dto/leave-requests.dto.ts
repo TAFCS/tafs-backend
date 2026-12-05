@@ -99,3 +99,49 @@ export class RevokeLeaveRequestDto {
   @MaxLength(500)
   reviewReason: string;
 }
+
+/**
+ * TAFSD-624: HR puts an employee on leave without a request from them. Saved
+ * already approved. Used by both the check (warnings, nothing saved) and the
+ * mark route.
+ */
+export class MarkLeaveDto {
+  @ApiProperty()
+  @IsInt()
+  employeeId: number;
+
+  @ApiProperty({ description: 'Leave type code, e.g. SICK | CASUAL | UNPAID' })
+  @IsString()
+  @MinLength(2)
+  @MaxLength(20)
+  leaveTypeCode: string;
+
+  @ApiProperty({ example: '2026-03-01' })
+  @IsDateString()
+  startDate: string;
+
+  @ApiProperty({ example: '2026-03-03' })
+  @IsDateString()
+  endDate: string;
+
+  @ApiProperty({ description: 'Why HR is entering it. Shown to the employee.' })
+  @IsString()
+  @MaxLength(1000)
+  reason: string;
+
+  /** Required for sick leave (TAFSD-462); other types are paid or unpaid by type. */
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  isPaid?: boolean;
+
+  /**
+   * The leave breaks a leave-type rule (TAFSD-621: casual leave is one day,
+   * permanent staff only, once per pay cycle). HR may enter it anyway, but
+   * only after seeing the warning and sending this as true.
+   */
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  overrideRules?: boolean;
+}

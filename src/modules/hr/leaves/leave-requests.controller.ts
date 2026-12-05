@@ -2,10 +2,12 @@ import {
   Body,
   Controller,
   Get,
+  HttpCode,
   HttpStatus,
   Param,
   ParseIntPipe,
   Patch,
+  Post,
   Query,
   UseGuards,
 } from '@nestjs/common';
@@ -16,7 +18,7 @@ import { RequireAction } from '../../../decorators/require-action.decorator';
 import { CurrentUser } from '../../../decorators/current-user.decorator';
 import { createApiResponse } from '../../../utils/serializer.util';
 import type { IJwtStaffPayload } from '../../auth/interfaces/jwt-payload.interface';
-import { ListLeaveRequestsQueryDto, ReviewLeaveRequestDto, RevokeLeaveRequestDto } from './dto/leave-requests.dto';
+import { ListLeaveRequestsQueryDto, MarkLeaveDto, ReviewLeaveRequestDto, RevokeLeaveRequestDto } from './dto/leave-requests.dto';
 import { LeaveRequestsService } from './leave-requests.service';
 
 @ApiTags('Leave Requests (Admin)')
@@ -34,6 +36,37 @@ export class LeaveRequestsController {
   ) {
     const data = await this.leaveService.listForReview(query, user);
     return createApiResponse(data, HttpStatus.OK, 'Leave requests retrieved successfully');
+  }
+
+  /** TAFSD-624: the leave types HR can mark. Declared before :id. */
+  @Get('mark/types')
+  @RequireAction('attendance.leave_requests#mark_leave')
+  async markTypes() {
+    const data = await this.leaveService.markableLeaveTypes();
+    return createApiResponse(data, HttpStatus.OK, 'Leave types retrieved successfully');
+  }
+
+  /** TAFSD-624: what marking this leave would do and what stands in its way. Saves nothing. */
+  @Post('mark/check')
+  @HttpCode(HttpStatus.OK)
+  @RequireAction('attendance.leave_requests#mark_leave')
+  async checkMark(
+    @Body() dto: MarkLeaveDto,
+    @CurrentUser() user: IJwtStaffPayload,
+  ) {
+    const data = await this.leaveService.checkMarkLeave(dto, user);
+    return createApiResponse(data, HttpStatus.OK, 'Leave checked');
+  }
+
+  /** TAFSD-624: put an employee on leave without a request from them, saved already approved. */
+  @Post('mark')
+  @RequireAction('attendance.leave_requests#mark_leave')
+  async mark(
+    @Body() dto: MarkLeaveDto,
+    @CurrentUser() user: IJwtStaffPayload,
+  ) {
+    const data = await this.leaveService.markLeave(dto, user);
+    return createApiResponse(data, HttpStatus.CREATED, 'Leave marked successfully');
   }
 
   @Get(':id')

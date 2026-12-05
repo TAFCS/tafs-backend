@@ -1188,6 +1188,9 @@ const OBJECTIONS_ACTIONS: TileAction[] = [
 const LEAVE_REQUESTS_ACTIONS: TileAction[] = [
   { id: 'view', label: 'View leave requests', description: 'See pending, approved, and rejected leave applications', default: true },
   { id: 'approve', label: 'Approve, reject, or revoke leave', description: 'Review employee leave applications and revoke approved leaves', implies: ['view'] },
+  // TAFSD-624: put an employee on leave without a request from them. Off by
+  // default: the hr.leave.approve bridge does not confer it, only a tick does.
+  { id: 'mark_leave', label: 'Mark leave for an employee', description: 'Put an employee in scope on any leave type for a day or a date range, saved already approved, without a request from them', implies: ['view'], explicitOnly: true },
 ];
 
 // MAINTENANCE: adding a route/feature to this tile? Give it its own action above and @RequireAction it on the route -- new surfaces are not covered automatically. See the `actions` field doc on TileManifestEntry.
