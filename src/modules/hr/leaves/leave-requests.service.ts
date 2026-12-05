@@ -71,6 +71,9 @@ const byLeaveTypeOrder = (a: { code: string }, b: { code: string }) =>
   (LEAVE_TYPE_ORDER.indexOf(a.code) === -1 ? 99 : LEAVE_TYPE_ORDER.indexOf(a.code)) -
   (LEAVE_TYPE_ORDER.indexOf(b.code) === -1 ? 99 : LEAVE_TYPE_ORDER.indexOf(b.code));
 
+/** "Casual Leave" or "Casual" → "Casual Leave", never "Casual Leave leave". */
+const leaveLabel = (name: string) => (/\bleave$/i.test(name.trim()) ? name.trim() : `${name.trim()} leave`);
+
 /** TAFSD-624: the longest range HR can mark in one go. */
 const MAX_MARK_DAYS = 366;
 
@@ -605,7 +608,7 @@ export class LeaveRequestsService {
       new_value: 'APPROVED',
       changed_by: auditActorLabel(user),
       note: [
-        `Entered by HR: ${plan.leaveType.name} leave for ${this.employeeLabel(plan.employee)}, ${this.dateRangeLabel(plan.start, plan.end)}, ${plan.isPaid ? 'paid' : 'unpaid'}.`,
+        `Entered by HR: ${leaveLabel(plan.leaveType.name)} for ${this.employeeLabel(plan.employee)}, ${this.dateRangeLabel(plan.start, plan.end)}, ${plan.isPaid ? 'paid' : 'unpaid'}.`,
         `Reason: "${reason}".`,
         `${attendanceDays} working day${attendanceDays === 1 ? '' : 's'} marked in attendance.`,
         overridden.length ? `Rules overridden: ${overridden.join(' ')}` : null,
@@ -686,8 +689,8 @@ export class LeaveRequestsService {
       const range = this.dateRangeLabel(overlap.start_date, overlap.end_date);
       blocking.push(
         overlap.status === LeaveRequestStatus.PENDING
-          ? `This employee has a pending ${overlap.leave_types.name.toLowerCase()} leave request for ${range}. Approve or reject it instead.`
-          : `This employee is already on ${overlap.leave_types.name.toLowerCase()} leave for ${range}.`,
+          ? `This employee has a pending ${leaveLabel(overlap.leave_types.name).toLowerCase()} request for ${range}. Approve or reject it instead.`
+          : `This employee is already on ${leaveLabel(overlap.leave_types.name).toLowerCase()} for ${range}.`,
       );
     }
 
@@ -729,7 +732,7 @@ export class LeaveRequestsService {
   ): Promise<string[]> {
     const rules = leaveTypeRules(leaveType.code);
     if (!rules) return [];
-    const name = `${leaveType.name} leave`;
+    const name = leaveLabel(leaveType.name);
     const issues: string[] = [];
 
     if (rules.permanentOnly && !this.isPermanentEmployee(employee)) {
@@ -759,7 +762,7 @@ export class LeaveRequestsService {
         if (taken.length >= rules.maxPerPayCycle) {
           const limit = rules.maxPerPayCycle === 1 ? 'once' : `${rules.maxPerPayCycle} times`;
           issues.push(
-            `${name} is limited to ${limit} per pay cycle (26th to 25th); this employee already has an approved ${leaveType.name.toLowerCase()} leave on ${this.formatDate(taken[0].start_date)} in the ${cycle.label} cycle.`,
+            `${name} is limited to ${limit} per pay cycle (26th to 25th); this employee already has an approved ${name.toLowerCase()} on ${this.formatDate(taken[0].start_date)} in the ${cycle.label} cycle.`,
           );
         }
       }
