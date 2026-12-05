@@ -18,6 +18,10 @@ export const SKIP_REASONS = {
     DUES_NOT_CLEARED: 'Dues not cleared',
     NOT_BILLED: 'Fees never put on a voucher',
     ALREADY_ISSUED: 'Already has a document',
+    /** TAFSD-673: an A Level student with no subjects recorded for the year. */
+    NO_SUBJECTS: 'No subjects recorded',
+    /** TAFSD-673: an A Level student none of whose subjects has a paper on the schedule. */
+    NO_SUBJECT_PAPERS: 'No papers for their subjects',
 } as const;
 export type SkipCode = keyof typeof SKIP_REASONS;
 
