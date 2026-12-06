@@ -199,7 +199,7 @@ describe('HR marks leave without a request', () => {
         expect(mine.enterer).toMatchObject({ id: HR.id });
 
         // The notice is written after the response, so give it a moment.
-        let notice = null;
+        let notice: { id: number } | null = null;
         for (let i = 0; i < 20 && !notice; i++) {
             notice = await prisma.staff_notifications.findFirst({ where: { user_id: STAFF.id, kind: 'LEAVE_ENTERED' } });
             if (!notice) await new Promise((r) => setTimeout(r, 100));
