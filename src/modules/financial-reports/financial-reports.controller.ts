@@ -24,6 +24,13 @@ import type { AppAbility } from '../auth/casl/casl-ability.factory';
 import { createApiResponse } from '../../utils/serializer.util';
 import { FinancialReportsService } from './financial-reports.service';
 import { DefaulterNotifyService } from './defaulter-notify.service';
+import { DefaulterHistoryService } from './defaulter-history.service';
+import {
+  DefaulterAsOfQueryDto,
+  DefaulterCompareQueryDto,
+  ExportDefaulterAsOfQueryDto,
+  ExportDefaulterCompareQueryDto,
+} from './dto/defaulter-history.dto';
 import {
   ExportCollectionsQueryDto,
   ExportDefaultersQueryDto,
@@ -55,6 +62,7 @@ export class FinancialReportsController {
   constructor(
     private readonly financialReportsService: FinancialReportsService,
     private readonly defaulterNotify: DefaulterNotifyService,
+    private readonly defaulterHistory: DefaulterHistoryService,
   ) {}
 
   @Get('filter-options')
@@ -235,6 +243,53 @@ export class FinancialReportsController {
   ) {
     const data = await this.financialReportsService.listDefaulters(query, user);
     return createApiResponse(data, HttpStatus.OK, 'Defaulters report retrieved successfully');
+  }
+
+  // TAFSD-675: the list as it stood on a past day, and what changed between two days.
+  @Get('defaulters/snapshot-dates')
+  @CheckPolicies(canReadAnalytics)
+  @RequireAction('finance.financial_reports#defaulters.view')
+  async defaulterSnapshotDates() {
+    const data = await this.defaulterHistory.snapshotDates();
+    return createApiResponse(data, HttpStatus.OK, 'Defaulter snapshot dates retrieved successfully');
+  }
+
+  @Get('defaulters/as-of')
+  @CheckPolicies(canReadAnalytics)
+  @RequireAction('finance.financial_reports#defaulters.view')
+  async defaultersAsOf(@Query() query: DefaulterAsOfQueryDto, @CurrentUser() user: IJwtStaffPayload) {
+    const data = await this.defaulterHistory.asOf(query, user);
+    return createApiResponse(data, HttpStatus.OK, 'Defaulters as of the date retrieved successfully');
+  }
+
+  @Get('defaulters/as-of/export')
+  @CheckPolicies(canReadAnalytics)
+  @RequireAction('finance.financial_reports#defaulters.view', 'finance.financial_reports#export')
+  async exportDefaultersAsOf(
+    @Query() query: ExportDefaulterAsOfQueryDto,
+    @CurrentUser() user: IJwtStaffPayload,
+    @Res() res: Response,
+  ) {
+    this.sendFile(res, await this.defaulterHistory.exportAsOf(query, user));
+  }
+
+  @Get('defaulters/compare')
+  @CheckPolicies(canReadAnalytics)
+  @RequireAction('finance.financial_reports#defaulters.view')
+  async compareDefaulters(@Query() query: DefaulterCompareQueryDto, @CurrentUser() user: IJwtStaffPayload) {
+    const data = await this.defaulterHistory.compare(query, user);
+    return createApiResponse(data, HttpStatus.OK, 'Defaulters comparison retrieved successfully');
+  }
+
+  @Get('defaulters/compare/export')
+  @CheckPolicies(canReadAnalytics)
+  @RequireAction('finance.financial_reports#defaulters.view', 'finance.financial_reports#export')
+  async exportDefaultersComparison(
+    @Query() query: ExportDefaulterCompareQueryDto,
+    @CurrentUser() user: IJwtStaffPayload,
+    @Res() res: Response,
+  ) {
+    this.sendFile(res, await this.defaulterHistory.exportCompare(query, user));
   }
 
   // TAFSD-384: the notice "Notify through app" would send, then send it.
