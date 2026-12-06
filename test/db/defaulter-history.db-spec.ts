@@ -175,7 +175,7 @@ describe('Saved defaulter lists, each with its exact time (TAFSD-675)', () => {
         expect(res.status).toBe(200);
         expect(res.headers['content-disposition']).toContain('defaulters-as-of-2026-11-15-1600.xlsx');
         const wb = new ExcelJS.Workbook();
-        await wb.xlsx.load(res.body as Buffer);
+        await wb.xlsx.load(res.body);
         const ws = wb.worksheets[0];
         expect(String(ws.getCell('A1').value)).toBe('AS OF 15 NOV 2026, 4:00 PM');
         expect(String(ws.getCell('A2').value)).toBe('FROM THE 4:00 PM BACKUP');
@@ -220,7 +220,7 @@ describe('Compare two saved lists (TAFSD-675)', () => {
         expect(res.status).toBe(200);
         expect(res.headers['content-disposition']).toContain('defaulters-compare-2026-11-15-1600-to-2026-11-18-2330.xlsx');
         const wb = new ExcelJS.Workbook();
-        await wb.xlsx.load(res.body as Buffer);
+        await wb.xlsx.load(res.body);
         expect(wb.worksheets.map((w) => w.name)).toEqual(['Became defaulters', 'Cleared', 'Amount changed']);
         const ws = wb.getWorksheet('Became defaulters')!;
         expect(String(ws.getCell('A1').value)).toContain('(1)');

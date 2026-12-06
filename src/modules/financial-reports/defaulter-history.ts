@@ -411,7 +411,7 @@ export function formatPktTime(instant: Date): string {
       year: 'numeric',
       hour: 'numeric',
       minute: '2-digit',
-      hour12: true,
+      hourCycle: 'h12',
     })
       .formatToParts(instant)
       .map((p) => [p.type, p.value]),
