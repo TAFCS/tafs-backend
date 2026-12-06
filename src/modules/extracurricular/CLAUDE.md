@@ -99,3 +99,18 @@ carries `@RequireAction` / `@RequireAnyAction` / `@RequireAnyTile`; a new route
 needs its own action (see the MAINTENANCE note in `tiles.manifest.ts`). Shared
 feeders use `EC_LIVE_TILES` (`ec.constants.ts`), which must list exactly the EC
 tiles in the manifest. Scope: out of scope is 404.
+
+## Parent app (TAFSD-612)
+
+`parent/ec-parent.controller.ts` (`extracurricular/parent/...`) is the only EC
+code a parent login reaches: `JwtParentGuard`, no tiles. Every route checks the
+CC is in the caller's family first (a CC that isn't theirs, is soft-deleted or
+doesn't exist is the same 403), and a voucher id is matched to that CC (404).
+The parent view leaves out staff names, waive reasons, bank-stamp references and
+bulk run ids. EC vouchers have no hold / release step: a family sees a voucher
+as soon as it exists.
+
+Issuing (single, bulk, reissue) calls `EcVoucherNotifyService.issued` after the
+commit, not awaited: one push per student, `type: 'ec_voucher'`, templates
+`notif_ec_fee_issued_title` / `_body` (`_disabled` turns it off). Push only, no
+feed table. A new issuing path must call it too.

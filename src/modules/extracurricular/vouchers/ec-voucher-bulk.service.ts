@@ -9,6 +9,7 @@ import { actorNameOf, actorOf, normalizeEcAcademicYear, normalizeEcMonths } from
 import { addDays, dateKey, ecPeriodLabel, parseDateKey, todayPktKey } from '../ec-dates.util';
 import { createVoucherInTx, resolveEcBank } from '../ec-issue';
 import { EcBulkIssueDto, EcBulkIssueFilterDto } from './dto/ec-bulk.dto';
+import { EcVoucherNotifyService } from './ec-voucher-notify.service';
 
 const CHARGE_SELECT = {
     id: true,
@@ -42,6 +43,7 @@ export class EcVoucherBulkService {
         private readonly prisma: PrismaService,
         private readonly auditLogs: AuditLogsService,
         private readonly charges: EcChargesService,
+        private readonly notify: EcVoucherNotifyService,
     ) {}
 
     private chargeWhere(dto: EcBulkIssueFilterDto, ccs: number[]): Prisma.ec_student_chargesWhereInput {
@@ -195,6 +197,9 @@ export class EcVoucherBulkService {
                 })),
             );
         }
+        // TAFSD-612: one push per student issued in this chunk. Not awaited, so
+        // the page's next chunk isn't held up by FCM.
+        if (issued.length) void this.notify.issued(issued.map((r) => r.voucher_id));
         return {
             run_id: dto.run_id,
             issued: issued.length,

@@ -23,6 +23,7 @@ import {
     ReissueEcVoucherDto,
     WaiveEcVoucherDto,
 } from './dto/ec-vouchers.dto';
+import { EcVoucherNotifyService } from './ec-voucher-notify.service';
 
 export const EC_VOUCHER_LIST_SELECT = {
     id: true,
@@ -189,6 +190,7 @@ export class EcVouchersService {
         private readonly auditLogs: AuditLogsService,
         private readonly charges: EcChargesService,
         private readonly storage: StorageService,
+        private readonly notify: EcVoucherNotifyService,
     ) {}
 
     /** The caller's scope on the voucher's placement (copied at issue). Same shape as the academic vouchers. */
@@ -452,6 +454,8 @@ export class EcVouchersService {
             }),
             changed_by: actorOf(user),
         });
+        // TAFSD-612: the family sees it in the app now; tell them. Not awaited.
+        void this.notify.issued([result.id]);
         return this.detail(user, result.id);
     }
 
@@ -555,6 +559,8 @@ export class EcVouchersService {
             note: `Reissued ${result.old_number} as ${result.voucher_number}`,
             changed_by: actorOf(user),
         });
+        // TAFSD-612: a new challan to pay, so the family hears about it too.
+        void this.notify.issued([result.id]);
         return this.detail(user, result.id);
     }
 
