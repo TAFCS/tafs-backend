@@ -246,12 +246,12 @@ export class FinancialReportsController {
   }
 
   // TAFSD-675: the list as it stood on a past day, and what changed between two days.
-  @Get('defaulters/snapshot-dates')
+  @Get('defaulters/snapshots')
   @CheckPolicies(canReadAnalytics)
   @RequireAction('finance.financial_reports#defaulters.view')
-  async defaulterSnapshotDates() {
-    const data = await this.defaulterHistory.snapshotDates();
-    return createApiResponse(data, HttpStatus.OK, 'Defaulter snapshot dates retrieved successfully');
+  async defaulterSnapshots() {
+    const data = await this.defaulterHistory.snapshots();
+    return createApiResponse(data, HttpStatus.OK, 'Saved defaulter lists retrieved successfully');
   }
 
   @Get('defaulters/as-of')

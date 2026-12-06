@@ -42,7 +42,14 @@ export class DefaulterHistoryFilterDto extends StudentScopeFilterQueryDto {
 }
 
 export class DefaulterAsOfQueryDto extends DefaulterHistoryFilterDto {
-  /** The day. Omitted or today (Pakistan time) = the live list. */
+  /** A saved list (defaulter_snapshot_runs.id). Wins over `date`. */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  snapshot_id?: number;
+
+  /** The day. Omitted or today (Pakistan time) = the live list; a past day = the latest list saved that day. */
   @IsOptional()
   @IsDateString()
   @Matches(DATE_ONLY, { message: 'date must be YYYY-MM-DD' })
@@ -63,14 +70,29 @@ export class ExportDefaulterAsOfQueryDto extends DefaulterAsOfQueryDto {
   format?: 'xlsx' | 'csv' = 'xlsx';
 }
 
+/** Each side is a saved list by id, or a day resolved like as-of (today = live, a past day = its latest list). */
 export class DefaulterCompareQueryDto extends DefaulterHistoryFilterDto {
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  from_id?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  to_id?: number;
+
+  @IsOptional()
   @IsDateString()
   @Matches(DATE_ONLY, { message: 'from must be YYYY-MM-DD' })
-  from: string;
+  from?: string;
 
+  @IsOptional()
   @IsDateString()
   @Matches(DATE_ONLY, { message: 'to must be YYYY-MM-DD' })
-  to: string;
+  to?: string;
 }
 
 export class ExportDefaulterCompareQueryDto extends DefaulterCompareQueryDto {

@@ -8,9 +8,12 @@ import {
   rowToStored,
   snapshotTotals,
   sortSnapshotRows,
-  dateOnly,
+  floorToMinute,
+  formatPktTime,
+  pktDateOf,
   type DefaulterSnapshotRow,
 } from './defaulter-history';
+import { sourceLine } from './defaulter-history.service';
 
 const row = (over: Partial<DefaulterSnapshotRow> & { student_id: number }): DefaulterSnapshotRow => ({
   gr_number: `GR${over.student_id}`,
@@ -144,8 +147,8 @@ describe('compareSnapshots', () => {
 describe('stored row round trip', () => {
   it('rowToStored → rowFromStored keeps every field', () => {
     const r = row({ student_id: 7, arrear_months: ['2026-09', '2026-10'], arrears_outstanding: 1234.5 });
-    const stored = rowToStored(dateOnly('2026-11-15'), r);
-    expect(stored.snapshot_date.toISOString()).toBe('2026-11-15T00:00:00.000Z');
+    const stored = rowToStored(42, r);
+    expect(stored.run_id).toBe(42);
     const back = rowFromStored({
       ...stored,
       arrears_outstanding: new Prisma.Decimal(stored.arrears_outstanding),
@@ -237,5 +240,32 @@ describe('buildDefaulterSnapshotRows', () => {
     const sql = prisma.$queryRaw.mock.calls[0][0] as Prisma.Sql;
     expect(sql.values).toContain('2026-11-15');
     expect(prisma.students.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { deleted_at: null } }));
+  });
+});
+
+describe('exact times (TAFSD-675 v2)', () => {
+  // 19:00:43Z on 5 Dec = 00:00:43 PKT on 6 Dec: the midnight backup that starts 6 Dec.
+  const midnightBackup = new Date('2026-12-05T19:00:43.355Z');
+
+  it('the Pakistan day of an instant, not the UTC one', () => {
+    expect(pktDateOf(midnightBackup)).toBe('2026-12-06');
+    expect(pktDateOf(new Date('2026-11-15T11:00:12Z'))).toBe('2026-11-15');
+  });
+
+  it('prints Pakistan time as "15 Nov 2026, 4:00 PM"', () => {
+    expect(formatPktTime(new Date('2026-11-15T11:00:12Z'))).toBe('15 Nov 2026, 4:00 PM');
+    expect(formatPktTime(floorToMinute(midnightBackup))).toBe('6 Dec 2026, 12:00 AM');
+    expect(formatPktTime(new Date('2026-11-15T18:30:00Z'))).toBe('15 Nov 2026, 11:30 PM');
+  });
+
+  it('floors to the minute', () => {
+    expect(floorToMinute(midnightBackup).toISOString()).toBe('2026-12-05T19:00:00.000Z');
+  });
+
+  it('names where a list came from', () => {
+    const at = new Date('2026-11-15T11:00:00Z');
+    expect(sourceLine({ source: 'backup', taken_at: at })).toBe('FROM THE 4:00 PM BACKUP');
+    expect(sourceLine({ source: 'nightly', taken_at: at })).toBe('SAVED NIGHTLY');
+    expect(sourceLine({ source: 'live', taken_at: at })).toBe('LIVE');
   });
 });

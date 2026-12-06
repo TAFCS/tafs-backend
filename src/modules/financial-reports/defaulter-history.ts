@@ -361,9 +361,9 @@ export function rowFromStored(r: {
 }
 
 /** The API Row → a defaulter_snapshots insert. */
-export function rowToStored(snapshotDate: Date, r: DefaulterSnapshotRow) {
+export function rowToStored(runId: number, r: DefaulterSnapshotRow) {
   return {
-    snapshot_date: snapshotDate,
+    run_id: runId,
     student_id: r.student_id,
     gr_number: r.gr_number,
     student_name: r.student_name,
@@ -394,39 +394,73 @@ export function dateKey(value: Date): string {
   return value.toISOString().slice(0, 10);
 }
 
-export type SnapshotSource = 'nightly' | 'backfill' | 'manual';
+export type SnapshotSource = 'nightly' | 'backup' | 'manual';
+
+/** The Pakistan-time day of an instant, "YYYY-MM-DD". */
+export function pktDateOf(instant: Date): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Karachi' }).format(instant);
+}
+
+/** "15 Nov 2026, 4:00 PM" in Pakistan time. */
+export function formatPktTime(instant: Date): string {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Karachi',
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+    })
+      .formatToParts(instant)
+      .map((p) => [p.type, p.value]),
+  );
+  return `${parts.day} ${parts.month} ${parts.year}, ${parts.hour}:${parts.minute} ${String(parts.dayPeriod).toUpperCase()}`;
+}
+
+/** An instant floored to the whole minute. */
+export function floorToMinute(instant: Date): Date {
+  return new Date(Math.floor(instant.getTime() / 60_000) * 60_000);
+}
 
 type SnapshotWritePrisma = Pick<PrismaClient, '$transaction'>;
 
 /**
- * Replaces one day's list in a single transaction: rows deleted and
- * re-inserted, the runs row upserted. Idempotent, so a re-run (cron retry,
- * resumed backfill) never doubles a day. The advisory lock keeps two app
- * instances' crons from interleaving on the same day.
+ * Saves one list taken at `takenAt` in a single transaction. Idempotent per
+ * taken_at: a re-run (cron retry, resumed backfill) replaces that run's rows
+ * instead of adding a second run. The advisory lock keeps two app instances'
+ * crons from interleaving on the same instant.
  */
 export async function writeDefaulterSnapshot(
   prisma: SnapshotWritePrisma,
-  snapshotDate: string,
+  run: { takenAt: Date; source: SnapshotSource; backupKey?: string | null },
   rows: readonly DefaulterSnapshotRow[],
-  source: SnapshotSource,
-  backupKey: string | null = null,
-): Promise<number> {
-  const day = dateOnly(snapshotDate);
+): Promise<{ runId: number; rowCount: number }> {
+  const takenAt = floorToMinute(run.takenAt);
+  const day = dateOnly(pktDateOf(takenAt));
   return prisma.$transaction(
     async (tx) => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(675, ${Number(snapshotDate.replace(/-/g, ''))}::int)`;
-      await tx.defaulter_snapshots.deleteMany({ where: { snapshot_date: day } });
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(675, ${Math.floor(takenAt.getTime() / 60_000) % 2_000_000_000}::int)`;
+      const saved = await tx.defaulter_snapshot_runs.upsert({
+        where: { taken_at: takenAt },
+        create: {
+          snapshot_date: day,
+          taken_at: takenAt,
+          source: run.source,
+          backup_key: run.backupKey ?? null,
+          row_count: rows.length,
+        },
+        update: { source: run.source, backup_key: run.backupKey ?? null, row_count: rows.length, computed_at: new Date() },
+        select: { id: true },
+      });
+      await tx.defaulter_snapshots.deleteMany({ where: { run_id: saved.id } });
       for (let i = 0; i < rows.length; i += 1000) {
         await tx.defaulter_snapshots.createMany({
-          data: rows.slice(i, i + 1000).map((r) => rowToStored(day, r)),
+          data: rows.slice(i, i + 1000).map((r) => rowToStored(saved.id, r)),
         });
       }
-      await tx.defaulter_snapshot_runs.upsert({
-        where: { snapshot_date: day },
-        create: { snapshot_date: day, row_count: rows.length, source, backup_key: backupKey },
-        update: { row_count: rows.length, source, backup_key: backupKey, computed_at: new Date() },
-      });
-      return rows.length;
+      return { runId: saved.id, rowCount: rows.length };
     },
     { timeout: 120_000 },
   );

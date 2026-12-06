@@ -14,6 +14,8 @@ import {
   dateKey,
   dateOnly,
   filterSnapshotRows,
+  formatPktTime,
+  pktDateOf,
   rowFromStored,
   snapshotTotals,
   sortSnapshotRows,
@@ -44,12 +46,26 @@ export function isMissingTableError(err: unknown): boolean {
   return /relation "?(public\.)?"?defaulter_snapshot/i.test(String((err as Error)?.message ?? ''));
 }
 
-type LoadedDay = { date: string; source: 'snapshot' | 'live'; rows: DefaulterSnapshotRow[] };
+type LoadedList = {
+  snapshot_id: number | null;
+  date: string;
+  taken_at: Date;
+  source: 'live' | SnapshotSource;
+  rows: DefaulterSnapshotRow[];
+};
+
+const listInfo = (l: LoadedList) => ({
+  snapshot_id: l.snapshot_id,
+  date: l.date,
+  taken_at: l.taken_at.toISOString(),
+  source: l.source,
+});
 
 /**
- * TAFSD-675: the Defaulters list as it stood on a past day, and what changed
- * between two days. See defaulter-history.ts for why it is captured rather
- * than rebuilt.
+ * TAFSD-675: the Defaulters list as it stood at a saved moment, and what
+ * changed between two. See defaulter-history.ts for why lists are saved
+ * rather than rebuilt. A day can hold several saved lists (the 00:00 and
+ * 16:00 backups, the 23:30 nightly capture); each carries its exact time.
  */
 @Injectable()
 export class DefaulterHistoryService {
@@ -62,35 +78,37 @@ export class DefaulterHistoryService {
 
   /** Today as YYYY-MM-DD in Pakistan time, whatever the server's timezone. */
   todayPkt(): string {
-    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Karachi' }).format(new Date());
+    return pktDateOf(new Date());
   }
 
-  /** Captured days, oldest first. A day missing from the list was never captured. */
-  async snapshotDates() {
-    const today = this.todayPkt();
+  /** Every saved list, grouped by Pakistan day, oldest first. */
+  async snapshots() {
+    const now = new Date();
+    const base = { today: pktDateOf(now), now: now.toISOString() };
     try {
       const runs = await this.prisma.defaulter_snapshot_runs.findMany({
-        orderBy: { snapshot_date: 'asc' },
-        select: { snapshot_date: true, row_count: true, source: true },
+        orderBy: { taken_at: 'asc' },
+        select: { id: true, snapshot_date: true, taken_at: true, source: true, row_count: true },
       });
-      const dates = runs.map((r) => ({
-        date: dateKey(r.snapshot_date),
-        row_count: r.row_count,
-        source: r.source,
-      }));
-      return { dates, first: dates[0]?.date ?? null, last: dates.at(-1)?.date ?? null, today };
+      const days: Array<{ date: string; snapshots: Array<{ id: number; taken_at: string; source: string; row_count: number }> }> = [];
+      for (const r of runs) {
+        const date = dateKey(r.snapshot_date);
+        if (days.at(-1)?.date !== date) days.push({ date, snapshots: [] });
+        days.at(-1)!.snapshots.push({ id: r.id, taken_at: r.taken_at.toISOString(), source: r.source, row_count: r.row_count });
+      }
+      return { set_up: true, ...base, days };
     } catch (err) {
-      if (isMissingTableError(err)) return { dates: [], first: null, last: null, today, set_up: false };
+      if (isMissingTableError(err)) return { set_up: false, ...base, days: [] };
       throw err;
     }
   }
 
-  /** Builds today's list and stores it. Used by the nightly cron. */
-  async captureToday(source: SnapshotSource = 'nightly'): Promise<number | null> {
-    const today = this.todayPkt();
-    const rows = await buildDefaulterSnapshotRows(this.prisma, today);
+  /** Builds the list as it stands now and saves it. Used by the nightly cron. */
+  async captureNow(source: SnapshotSource = 'nightly') {
+    const takenAt = new Date();
+    const rows = await buildDefaulterSnapshotRows(this.prisma, pktDateOf(takenAt));
     try {
-      return await writeDefaulterSnapshot(this.prisma, today, rows, source);
+      return await writeDefaulterSnapshot(this.prisma, { takenAt, source }, rows);
     } catch (err) {
       if (isMissingTableError(err)) {
         this.logger.warn('defaulter_snapshots does not exist yet; skipping the nightly capture.');
@@ -101,13 +119,12 @@ export class DefaulterHistoryService {
   }
 
   async asOf(query: DefaulterAsOfQueryDto, user: IJwtStaffPayload) {
-    const { day, rows } = await this.filteredDay(query.date, query, user);
+    const { list, rows } = await this.filteredList(query, user);
     const sorted = sortSnapshotRows(rows, query.sort_by, query.sort_dir);
     const page = query.page ?? 1;
     const limit = query.limit ?? 50;
     return {
-      date: day.date,
-      source: day.source,
+      ...listInfo(list),
       items: sorted.slice((page - 1) * limit, page * limit),
       pagination: createPaginationMeta(page, limit, sorted.length),
       totals: snapshotTotals(sorted),
@@ -115,16 +132,15 @@ export class DefaulterHistoryService {
   }
 
   async exportAsOf(query: ExportDefaulterAsOfQueryDto, user: IJwtStaffPayload): Promise<ExportFile> {
-    const { day, rows } = await this.filteredDay(query.date, query, user);
+    const { list, rows } = await this.filteredList(query, user);
     const sorted = sortSnapshotRows(rows, query.sort_by, query.sort_dir);
-    const base = `defaulters-as-of-${day.date}`;
-    const title = `Defaulters as of ${formatDay(day.date)}`;
+    const base = `defaulters-as-of-${fileStamp(list.taken_at)}`;
     if (query.format === 'csv') {
       return csvFile(`${base}.csv`, [ROW_HEADERS, ...sorted.map((r, i) => rowCells(r, i + 1))]);
     }
     const wb = new ExcelJS.Workbook();
     const ws = wb.addWorksheet('Defaulters');
-    writeHeading(ws, title, day.source === 'live' ? 'Live list' : 'As captured at the end of that day', ROW_HEADERS.length);
+    writeHeading(ws, `AS OF ${formatPktTime(list.taken_at).toUpperCase()}`, sourceLine(list), ROW_HEADERS.length);
     writeTable(ws, ROW_HEADERS, sorted.map((r, i) => rowCells(r, i + 1)), ROW_WIDTHS, ROW_MONEY_COLUMNS);
     const totals = snapshotTotals(sorted);
     ws.addRow([]);
@@ -133,13 +149,13 @@ export class DefaulterHistoryService {
   }
 
   async compare(query: DefaulterCompareQueryDto, user: IJwtStaffPayload) {
-    const { from, to, result } = await this.compareDays(query, user);
-    return { from: from.date, to: to.date, from_source: from.source, to_source: to.source, ...result };
+    const { from, to, result } = await this.compareLists(query, user);
+    return { from: listInfo(from), to: listInfo(to), ...result };
   }
 
   async exportCompare(query: ExportDefaulterCompareQueryDto, user: IJwtStaffPayload): Promise<ExportFile> {
-    const { from, to, result } = await this.compareDays(query, user);
-    const base = `defaulters-compare-${from.date}-to-${to.date}`;
+    const { from, to, result } = await this.compareLists(query, user);
+    const base = `defaulters-compare-${fileStamp(from.taken_at)}-to-${fileStamp(to.taken_at)}`;
     const groups: Array<{ label: string; sheet: string; items: DefaulterChange[] }> = [
       { label: 'Became defaulter', sheet: 'Became defaulters', items: result.became },
       { label: 'Cleared', sheet: 'Cleared', items: result.cleared },
@@ -151,10 +167,12 @@ export class DefaulterHistoryService {
       return csvFile(`${base}.csv`, lines);
     }
     const wb = new ExcelJS.Workbook();
-    const subtitle = `${formatDay(from.date)} compared with ${formatDay(to.date)}`;
+    const subtitle =
+      `${formatPktTime(from.taken_at).toUpperCase()} (${sourceLine(from)}) COMPARED WITH ` +
+      `${formatPktTime(to.taken_at).toUpperCase()} (${sourceLine(to)})`;
     for (const g of groups) {
       const ws = wb.addWorksheet(g.sheet);
-      writeHeading(ws, `Defaulters — ${g.sheet.toLowerCase()} (${g.items.length})`, subtitle, CHANGE_HEADERS.length);
+      writeHeading(ws, `DEFAULTERS — ${g.sheet.toUpperCase()} (${g.items.length})`, subtitle, CHANGE_HEADERS.length);
       writeTable(ws, CHANGE_HEADERS, g.items.map((c, i) => changeCells(c, i + 1)), CHANGE_WIDTHS, CHANGE_MONEY_COLUMNS);
     }
     return xlsxFile(`${base}.xlsx`, wb);
@@ -162,37 +180,67 @@ export class DefaulterHistoryService {
 
   // ---------------------------------------------------------------------------
 
-  private async compareDays(query: DefaulterCompareQueryDto, user: IJwtStaffPayload) {
-    if (query.from > query.to) throw new BadRequestException('The first date must be on or before the second.');
+  private async compareLists(query: DefaulterCompareQueryDto, user: IJwtStaffPayload) {
+    if (query.from_id == null && !query.from) throw new BadRequestException('Pick the first list (from_id or from).');
+    if (query.to_id == null && !query.to) throw new BadRequestException('Pick the second list (to_id or to).');
     const filters = await this.rowFilters(query, user);
-    const [from, to] = await Promise.all([this.loadDay(query.from), this.loadDay(query.to)]);
+    const [from, to] = await Promise.all([
+      this.loadList(query.from_id, query.from),
+      this.loadList(query.to_id, query.to),
+    ]);
+    if (from.taken_at.getTime() > to.taken_at.getTime()) {
+      throw new BadRequestException('The first list must be the earlier one.');
+    }
     return { from, to, result: compareSnapshots(from.rows, to.rows, filters) };
   }
 
-  private async filteredDay(date: string | undefined, query: DefaulterHistoryFilterDto, user: IJwtStaffPayload) {
+  private async filteredList(query: DefaulterAsOfQueryDto, user: IJwtStaffPayload) {
     const filters = await this.rowFilters(query, user);
-    const day = await this.loadDay(date);
-    return { day, rows: filterSnapshotRows(day.rows, filters) };
+    const list = await this.loadList(query.snapshot_id, query.date);
+    return { list, rows: filterSnapshotRows(list.rows, filters) };
   }
 
-  /** Today (or no date) is computed live; a past day is read from the snapshot. */
-  private async loadDay(date: string | undefined): Promise<LoadedDay> {
-    const today = this.todayPkt();
-    const day = date ?? today;
-    if (day > today) throw new BadRequestException('That date is in the future.');
-    if (day === today) {
-      return { date: day, source: 'live', rows: await buildDefaulterSnapshotRows(this.prisma, today) };
+  /**
+   * A saved list by id; else by day — today (or no day) is computed live, a
+   * past day is the latest list saved that day.
+   */
+  private async loadList(snapshotId: number | undefined, date: string | undefined): Promise<LoadedList> {
+    const now = new Date();
+    const today = pktDateOf(now);
+    if (snapshotId == null) {
+      const day = date ?? today;
+      if (day > today) throw new BadRequestException('That date is in the future.');
+      if (day === today) {
+        return {
+          snapshot_id: null,
+          date: today,
+          taken_at: now,
+          source: 'live',
+          rows: await buildDefaulterSnapshotRows(this.prisma, today),
+        };
+      }
     }
     try {
-      const run = await this.prisma.defaulter_snapshot_runs.findUnique({
-        where: { snapshot_date: dateOnly(day) },
-        select: { snapshot_date: true },
+      const run = await this.prisma.defaulter_snapshot_runs.findFirst({
+        where: snapshotId != null ? { id: snapshotId } : { snapshot_date: dateOnly(date!) },
+        orderBy: { taken_at: 'desc' },
+        select: { id: true, snapshot_date: true, taken_at: true, source: true },
       });
       if (!run) {
-        throw new NotFoundException(`No defaulter list was saved for ${formatDay(day)}. Pick another date.`);
+        throw new NotFoundException(
+          snapshotId != null
+            ? 'That saved defaulter list does not exist. Pick another one.'
+            : `No defaulter list was saved for ${formatDay(date!)}. Pick another date.`,
+        );
       }
-      const stored = await this.prisma.defaulter_snapshots.findMany({ where: { snapshot_date: dateOnly(day) } });
-      return { date: day, source: 'snapshot', rows: stored.map(rowFromStored) };
+      const stored = await this.prisma.defaulter_snapshots.findMany({ where: { run_id: run.id } });
+      return {
+        snapshot_id: run.id,
+        date: dateKey(run.snapshot_date),
+        taken_at: run.taken_at,
+        source: run.source as SnapshotSource,
+        rows: stored.map(rowFromStored),
+      };
     } catch (err) {
       if (isMissingTableError(err)) throw new BadRequestException(NOT_SET_UP);
       throw err;
@@ -235,6 +283,31 @@ export class DefaulterHistoryService {
       allowed_student_ids: allowed,
     };
   }
+}
+
+/** "FROM THE 4:00 PM BACKUP" / "SAVED NIGHTLY" / "LIVE". */
+export function sourceLine(l: { source: string; taken_at: Date }): string {
+  switch (l.source) {
+    case 'live':
+      return 'LIVE';
+    case 'nightly':
+      return 'SAVED NIGHTLY';
+    case 'backup':
+      return `FROM THE ${formatPktTime(l.taken_at).split(', ')[1]} BACKUP`;
+    default:
+      return 'SAVED BY HAND';
+  }
+}
+
+/** 2026-11-15-1600 (Pakistan time) for file names. */
+function fileStamp(instant: Date): string {
+  const t = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Karachi',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).format(instant);
+  return `${pktDateOf(instant)}-${t.replace(':', '')}`;
 }
 
 // --- export helpers -----------------------------------------------------------
