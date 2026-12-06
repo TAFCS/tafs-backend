@@ -8,6 +8,7 @@ import {
     IsEnum,
     IsIn,
     IsInt,
+    IsObject,
     IsOptional,
     IsString,
     Max,
@@ -77,6 +78,14 @@ export class CreateEcFeeHeadDto {
     @Min(0)
     @Max(9999)
     sort_order?: number;
+
+    @ApiPropertyOptional({
+        description: 'TAFSD-687: day of the month (1-31) a new charge falls due, keyed by calendar month, e.g. {"8": 10}. A month left out falls on the 1st.',
+        example: { '8': 10, '9': 10 },
+    })
+    @IsOptional()
+    @IsObject()
+    collection_days?: Record<string, number>;
 }
 
 export class UpdateEcFeeHeadDto {
@@ -115,4 +124,12 @@ export class UpdateEcFeeHeadDto {
     @IsOptional()
     @IsBoolean()
     is_active?: boolean;
+
+    @ApiPropertyOptional({
+        description: 'TAFSD-687: day of the month (1-31) a new charge falls due, keyed by calendar month, e.g. {"8": 10}. A month left out falls on the 1st.',
+        example: { '8': 10, '9': 10 },
+    })
+    @IsOptional()
+    @IsObject()
+    collection_days?: Record<string, number>;
 }

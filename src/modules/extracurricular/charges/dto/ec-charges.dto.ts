@@ -9,6 +9,7 @@ import {
     IsOptional,
     IsString,
     Max,
+    Matches,
     MaxLength,
     Min,
     ValidateIf,
@@ -44,6 +45,12 @@ export class EcClassAmountsQueryDto {
 }
 
 export class EcChargeCellDto {
+    @ApiPropertyOptional({ description: 'TAFSD-687: the charge being changed or removed. Leave out for a new charge.' })
+    @IsOptional()
+    @Type(() => Number)
+    @IsInt()
+    id?: number;
+
     @ApiProperty()
     @Type(() => Number)
     @IsInt()
@@ -63,6 +70,15 @@ export class EcChargeCellDto {
     @Min(1)
     @Max(10_000_000)
     amount: number | null;
+
+    @ApiPropertyOptional({
+        example: '2026-09-10',
+        description: "TAFSD-687: YYYY-MM-DD. Leave out on a new charge for the head's collection day; on an existing one to keep its date.",
+    })
+    @IsOptional()
+    @IsString()
+    @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'fee_date must be YYYY-MM-DD' })
+    fee_date?: string;
 
     @ApiPropertyOptional({ enum: EC_AMOUNT_SOURCES, description: 'Where a new charge\'s amount came from. Default CUSTOM.' })
     @IsOptional()

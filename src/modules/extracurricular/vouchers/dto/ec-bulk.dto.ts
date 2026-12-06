@@ -36,6 +36,16 @@ export class EcBulkIssueFilterDto extends EcBulkTargetDto {
     @IsString({ each: true })
     @MaxLength(10, { each: true })
     academic_years?: string[];
+
+    @ApiPropertyOptional({ example: '2026-09-01', description: 'TAFSD-687: only charges with a fee date on or after this day' })
+    @IsOptional()
+    @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'fee_date_from must be YYYY-MM-DD' })
+    fee_date_from?: string;
+
+    @ApiPropertyOptional({ example: '2026-09-30', description: 'TAFSD-687: only charges with a fee date on or before this day (due by)' })
+    @IsOptional()
+    @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'fee_date_to must be YYYY-MM-DD' })
+    fee_date_to?: string;
 }
 
 /**

@@ -15,7 +15,7 @@ tables, and these rules do not apply to the academic ones.
 |---|---|---|
 | `ec_fee_heads` | `fee_types` | name, frequency (MONTHLY / ONE_TIME), months 1–12 |
 | `ec_class_fee_schedule` | `class_fee_schedule` | amount per class, head, campus (null = all) and year |
-| `ec_student_charges` | `student_fees` | what one student owes for one head in one month |
+| `ec_student_charges` | `student_fees` | what one student owes for one head in one month, due on a fee date |
 | `ec_vouchers` | `vouchers` | the challan: issue date, expiry date, status, totals |
 | `ec_voucher_lines` | `voucher_heads` | one charge on one voucher |
 | `ec_deposits` | `deposits` | money received against exactly one voucher |
@@ -70,6 +70,14 @@ tables, and these rules do not apply to the academic ones.
     every path (single, bulk, reissue, pages) goes through; never only in the UI.
 14. **Whole rupees.** Every EC amount is a whole number.
 15. **Academic year** is stored as `YYYY-YYYY` (`normalizeEcAcademicYear`).
+16. **Fee date (TAFSD-687).** Every charge has a `fee_date`, and a head may be
+    charged more than once in a month on different fee dates (unique: student,
+    head, year, month, fee date). A new charge's fee date is the head's
+    `collection_days` day for that month, clamped to the month's end, else the
+    1st (`ecDefaultFeeDate`, used by save and bulk assign alike). Voucher issue
+    (single and bulk) selects by fee date (`fee_date_from` / `fee_date_to`),
+    like academic bulk vouchers. Lines are ordered head, then fee date
+    (`ecLineOrder`) and labelled by `ecLineDescriptions`.
 
 ## Where the rules live
 

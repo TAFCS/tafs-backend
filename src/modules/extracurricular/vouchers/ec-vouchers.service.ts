@@ -10,7 +10,7 @@ import { findStudentSearchHits } from '../../students/student-search-match';
 import { EcChargesService } from '../charges/ec-charges.service';
 import { EC_ALLOW_REISSUE_BEFORE_EXPIRY, EC_DEFAULT_VALIDITY_DAYS, EC_SEARCH_LIMIT } from '../ec.constants';
 import { actorNameOf, actorOf, normalizeEcAcademicYear } from '../ec-common.util';
-import { addDays, dateKey, ecPeriodLabel, parseDateKey, todayPktDate, todayPktKey } from '../ec-dates.util';
+import { addDays, dateKey, ecFeeDateLabel, ecLineDescriptions, ecLineOrder, ecPeriodLabel, parseDateKey, todayPktDate, todayPktKey } from '../ec-dates.util';
 import { createVoucherInTx, resolveEcBank } from '../ec-issue';
 import { remainingOf } from '../ec-money.util';
 import { lockEcVoucher, recomputeVoucherInTx } from '../ec-recompute';
@@ -69,7 +69,7 @@ const DETAIL_SELECT = {
             amount_paid: true,
             waived_amount: true,
             sort_order: true,
-            ec_student_charges: { select: { fee_head_id: true, target_month: true, period: true, ec_fee_heads: { select: { name: true } } } },
+            ec_student_charges: { select: { fee_head_id: true, target_month: true, period: true, fee_date: true, ec_fee_heads: { select: { name: true } } } },
         },
         orderBy: { sort_order: 'asc' as const },
     },
@@ -97,6 +97,7 @@ const ISSUABLE_CHARGE_SELECT = {
     academic_year: true,
     target_month: true,
     period: true,
+    fee_date: true,
     amount: true,
     status: true,
     current_voucher_id: true,
@@ -155,6 +156,7 @@ function detailView(v: DetailRow, today: string) {
                 fee_head_name: l.ec_student_charges.ec_fee_heads.name,
                 period: dateKey(l.ec_student_charges.period),
                 period_label: ecPeriodLabel(l.ec_student_charges.period),
+                fee_date: dateKey(l.ec_student_charges.fee_date),
                 description: l.description,
                 ...x,
                 remaining: remainingOf(x),
@@ -317,7 +319,7 @@ export class EcVouchersService {
             this.prisma.ec_student_charges.findMany({
                 where: { student_id: cc, current_voucher_id: null, status: 'NOT_ISSUED' },
                 select: ISSUABLE_CHARGE_SELECT,
-                orderBy: [{ academic_year: 'desc' }, { period: 'asc' }],
+                orderBy: [{ academic_year: 'desc' }, { fee_date: 'asc' }, { id: 'asc' }],
             }),
         ]);
         const today = todayPktKey();
@@ -342,6 +344,7 @@ export class EcVouchersService {
                 target_month: c.target_month,
                 period: dateKey(c.period),
                 period_label: ecPeriodLabel(c.period),
+                fee_date: dateKey(c.fee_date),
                 amount: Number(c.amount),
             })),
             stats: {
@@ -363,7 +366,7 @@ export class EcVouchersService {
             this.prisma.ec_student_charges.findMany({
                 where: { student_id: cc, current_voucher_id: null, status: 'NOT_ISSUED' },
                 select: ISSUABLE_CHARGE_SELECT,
-                orderBy: [{ academic_year: 'desc' }, { ec_fee_heads: { sort_order: 'asc' } }, { period: 'asc' }],
+                orderBy: [{ academic_year: 'desc' }, { fee_date: 'asc' }, { ec_fee_heads: { sort_order: 'asc' } }, { id: 'asc' }],
             }),
             this.prisma.ec_vouchers.findMany({
                 where: { student_id: cc, status: { in: ['UNPAID', 'PARTIALLY_PAID'] }, reissued_to: { is: null } },
@@ -392,6 +395,7 @@ export class EcVouchersService {
                 target_month: c.target_month,
                 period: dateKey(c.period),
                 period_label: ecPeriodLabel(c.period),
+                fee_date: dateKey(c.fee_date),
                 amount: Number(c.amount),
             })),
             open_vouchers: open.map((v) => ecVoucherListView(v, today)),
@@ -415,14 +419,13 @@ export class EcVouchersService {
         const charges = await this.prisma.ec_student_charges.findMany({ where: { id: { in: ids }, student_id: student.cc }, select: ISSUABLE_CHARGE_SELECT });
         if (charges.length !== ids.length) throw new BadRequestException("Some of those charges aren't this student's");
         const taken = charges.find((c) => c.status !== 'NOT_ISSUED' || c.current_voucher_id != null);
-        if (taken) throw new ConflictException(`${taken.ec_fee_heads.name} (${ecPeriodLabel(taken.period)}) is already on a voucher`);
+        if (taken) throw new ConflictException(`${taken.ec_fee_heads.name} (${ecFeeDateLabel(taken.fee_date)}) is already on a voucher`);
         const years = [...new Set(charges.map((c) => c.academic_year))];
         if (years.length > 1) throw new BadRequestException('Put one academic year on a voucher at a time');
 
         const bank = await resolveEcBank(this.prisma, dto.bank_account_id);
-        const ordered = [...charges].sort(
-            (a, b) => a.ec_fee_heads.sort_order - b.ec_fee_heads.sort_order || a.period.getTime() - b.period.getTime() || a.id - b.id,
-        );
+        const ordered = [...charges].sort(ecLineOrder);
+        const labels = ecLineDescriptions(ordered);
         const result = await this.prisma.$transaction(
             (tx) =>
                 createVoucherInTx(tx, {
@@ -431,7 +434,7 @@ export class EcVouchersService {
                     issueDate,
                     expiryDate,
                     bank,
-                    lines: ordered.map((c, i) => ({ charge_id: c.id, description: `${c.ec_fee_heads.name} (${ecPeriodLabel(c.period)})`, amount: Number(c.amount), sort_order: i })),
+                    lines: ordered.map((c, i) => ({ charge_id: c.id, description: labels.get(c.id)!, amount: Number(c.amount), sort_order: i })),
                     expectCurrentVoucherId: null,
                     createdBy: actorOf(user),
                     generatedByName: actorNameOf(user),

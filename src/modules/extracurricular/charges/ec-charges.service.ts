@@ -7,7 +7,7 @@ import { AuditLogsService } from '../../audit-logs/audit-logs.service';
 import type { IJwtStaffPayload } from '../../auth/interfaces/jwt-payload.interface';
 import { loadClassAmounts } from '../ec-class-amounts';
 import { actorOf, normalizeEcAcademicYear, normalizeEcMonths } from '../ec-common.util';
-import { dateKey, ecPeriodLabel, ecPeriodOf } from '../ec-dates.util';
+import { dateKey, ecDefaultFeeDate, ecFeeDateLabel, ecPeriodLabel, ecPeriodOf, parseDateKey } from '../ec-dates.util';
 import {
     EC_BULK_CHARGE_MAX_STUDENTS,
     EcBulkAssignDto,
@@ -38,6 +38,7 @@ const CHARGE_SELECT = {
     academic_year: true,
     target_month: true,
     period: true,
+    fee_date: true,
     amount: true,
     amount_paid: true,
     waived_amount: true,
@@ -99,6 +100,7 @@ const chargeView = (c: ChargeRow) => {
         target_month: c.target_month,
         period: dateKey(c.period),
         period_label: ecPeriodLabel(c.period),
+        fee_date: dateKey(c.fee_date),
         amount,
         amount_paid: paid,
         waived_amount: waived,
@@ -181,7 +183,7 @@ export class EcChargesService {
         const charges = await this.prisma.ec_student_charges.findMany({
             where: { student_id: cc, ...(years.length ? { academic_year: { in: years } } : {}) },
             select: CHARGE_SELECT,
-            orderBy: [{ academic_year: 'desc' }, { ec_fee_heads: { sort_order: 'asc' } }, { fee_head_id: 'asc' }, { period: 'asc' }],
+            orderBy: [{ academic_year: 'desc' }, { fee_date: 'asc' }, { ec_fee_heads: { sort_order: 'asc' } }, { id: 'asc' }],
         });
         return { student: studentView(student), charges: charges.map(chargeView) };
     }
@@ -192,89 +194,145 @@ export class EcChargesService {
         const year = normalizeEcAcademicYear(academicYear);
         const heads = await this.prisma.ec_fee_heads.findMany({
             where: { is_active: true },
-            select: { id: true, name: true, frequency: true, months: true, sort_order: true },
+            select: { id: true, name: true, frequency: true, months: true, collection_days: true, sort_order: true },
             orderBy: [{ sort_order: 'asc' }, { name: 'asc' }],
         });
+        const classTerms = await getClassTermMap(this.prisma);
         const lookup = await loadClassAmounts(this.prisma, year, heads.map((h) => h.id), student.class_id ? [student.class_id] : []);
         return heads.map((h) => ({
             fee_head_id: h.id,
             name: h.name,
             frequency: h.frequency,
             months: h.months,
+            collection_days: h.collection_days,
             amount: lookup(student.campus_id, student.class_id, h.id),
+            /** TAFSD-687: the fee date a new charge in each month would get, YYYY-MM-DD. */
+            default_fee_dates: Object.fromEntries(
+                h.months.map((m) => [String(m), dateKey(ecDefaultFeeDate(ecPeriodOf(m, year, student.class_id, classTerms), h.collection_days, m))]),
+            ),
         }));
     }
 
     /**
-     * Save a student's grid for one academic year. A number sets the charge (a
-     * new one is created for that head and month); null removes it. A charge
-     * already on a voucher, paid or waived refuses any change, and the whole
-     * save rolls back.
+     * Save a student's grid for one academic year (TAFSD-687). A cell with an
+     * id is that charge: a number sets its amount, head, month and fee date;
+     * null removes it. A cell without an id is a new charge; its fee date
+     * defaults to the head's collection day. A head may be charged more than
+     * once in a month on different fee dates. A charge already on a voucher,
+     * paid or waived refuses any change, and the whole save rolls back.
      */
     async save(user: IJwtStaffPayload, cc: number, dto: SaveEcStudentChargesDto) {
         const student = await this.loadVisibleStudent(user, cc);
         const year = normalizeEcAcademicYear(dto.academic_year);
-        const seen = new Set<string>();
-        for (const c of dto.cells) {
-            const key = `${c.fee_head_id}|${c.target_month}`;
-            if (seen.has(key)) throw new BadRequestException('The same head and month appears twice in one save');
-            seen.add(key);
-        }
+        const ids = dto.cells.map((c) => c.id).filter((id): id is number => id != null);
+        if (new Set(ids).size !== ids.length) throw new BadRequestException('The same charge appears twice in one save');
         const headIds = [...new Set(dto.cells.map((c) => c.fee_head_id))];
-        const heads = await this.prisma.ec_fee_heads.findMany({ where: { id: { in: headIds } }, select: { id: true, name: true, months: true, is_active: true } });
+        const heads = await this.prisma.ec_fee_heads.findMany({
+            where: { id: { in: headIds } },
+            select: { id: true, name: true, months: true, is_active: true, collection_days: true },
+        });
         if (heads.length !== headIds.length) throw new BadRequestException('A head in this save no longer exists');
         const headById = new Map(heads.map((h) => [h.id, h]));
         const classTerms = await getClassTermMap(this.prisma);
         const by = actorOf(user);
 
         const changes: { action: 'CREATED' | 'UPDATED' | 'DELETED'; note: string }[] = [];
-        await this.prisma.$transaction(async (tx) => {
-            const existing = await tx.ec_student_charges.findMany({
-                where: { student_id: cc, academic_year: year, fee_head_id: { in: headIds } },
-                select: { id: true, fee_head_id: true, target_month: true, amount: true, status: true, amount_paid: true, waived_amount: true, current_voucher_id: true },
-            });
-            const byKey = new Map(existing.map((e) => [`${e.fee_head_id}|${e.target_month}`, e]));
+        let clashLabel = '';
+        await this.prisma
+            .$transaction(async (tx) => {
+                const existing = ids.length
+                    ? await tx.ec_student_charges.findMany({
+                          where: { id: { in: ids } },
+                          select: {
+                              id: true,
+                              student_id: true,
+                              academic_year: true,
+                              fee_head_id: true,
+                              target_month: true,
+                              fee_date: true,
+                              amount: true,
+                              status: true,
+                              amount_paid: true,
+                              waived_amount: true,
+                              current_voucher_id: true,
+                              ec_fee_heads: { select: { name: true } },
+                          },
+                      })
+                    : [];
+                const byId = new Map(existing.map((e) => [e.id, e]));
 
-            for (const cell of dto.cells) {
-                const head = headById.get(cell.fee_head_id)!;
-                const label = `${head.name} ${ecPeriodLabel(ecPeriodOf(cell.target_month, year, student.class_id, classTerms))}`;
-                const ex = byKey.get(`${cell.fee_head_id}|${cell.target_month}`);
-                if (ex) {
-                    if (cell.amount != null && Number(ex.amount) === cell.amount) continue;
-                    const lock = chargeLockReason(ex);
-                    if (lock) throw new ConflictException(`${label} is ${LOCK_TEXT[lock]}; change it through its voucher`);
-                    const guard = { id: ex.id, status: 'NOT_ISSUED' as const, current_voucher_id: null, amount_paid: 0 };
-                    if (cell.amount == null) {
-                        const res = await tx.ec_student_charges.deleteMany({ where: guard });
+                for (const cell of dto.cells) {
+                    const head = headById.get(cell.fee_head_id)!;
+                    const period = ecPeriodOf(cell.target_month, year, student.class_id, classTerms);
+                    const asked = cell.fee_date ? parseDateKey(cell.fee_date, 'Fee date') : null;
+
+                    if (cell.id != null) {
+                        const ex = byId.get(cell.id);
+                        if (!ex || ex.student_id !== cc || ex.academic_year !== year) {
+                            throw new NotFoundException(`Charge #${cell.id} is not one of this student's ${year} charges`);
+                        }
+                        const label = `${ex.ec_fee_heads.name} ${ecFeeDateLabel(ex.fee_date)}`;
+                        const moved = ex.fee_head_id !== cell.fee_head_id || ex.target_month !== cell.target_month;
+                        const feeDate = asked ?? (moved ? ecDefaultFeeDate(period, head.collection_days, cell.target_month) : ex.fee_date);
+                        const unchanged =
+                            cell.amount != null && Number(ex.amount) === cell.amount && !moved && dateKey(ex.fee_date) === dateKey(feeDate);
+                        if (unchanged) continue;
+                        const lock = chargeLockReason(ex);
+                        if (lock) throw new ConflictException(`${label} is ${LOCK_TEXT[lock]}; change it through its voucher`);
+                        const guard = { id: ex.id, status: 'NOT_ISSUED' as const, current_voucher_id: null, amount_paid: 0 };
+                        if (cell.amount == null) {
+                            const res = await tx.ec_student_charges.deleteMany({ where: guard });
+                            if (res.count !== 1) throw new ConflictException(`${label} was just issued; reload and try again`);
+                            changes.push({ action: 'DELETED', note: `${label}: removed (was ${Number(ex.amount)})` });
+                            continue;
+                        }
+                        if (moved) {
+                            if (ex.fee_head_id !== cell.fee_head_id && !head.is_active) throw new BadRequestException(`${head.name} is inactive and can't be charged`);
+                            if (!head.months.includes(cell.target_month)) throw new BadRequestException(`${head.name} isn't charged in month ${cell.target_month}`);
+                        }
+                        clashLabel = `${head.name} on ${ecFeeDateLabel(feeDate)}`;
+                        const res = await tx.ec_student_charges.updateMany({
+                            where: guard,
+                            data: { fee_head_id: head.id, target_month: cell.target_month, period, fee_date: feeDate, amount: cell.amount },
+                        });
                         if (res.count !== 1) throw new ConflictException(`${label} was just issued; reload and try again`);
-                        changes.push({ action: 'DELETED', note: `${label}: removed (was ${Number(ex.amount)})` });
-                    } else {
-                        const res = await tx.ec_student_charges.updateMany({ where: guard, data: { amount: cell.amount } });
-                        if (res.count !== 1) throw new ConflictException(`${label} was just issued; reload and try again`);
-                        changes.push({ action: 'UPDATED', note: `${label}: ${Number(ex.amount)} → ${cell.amount}` });
+                        const after = `${head.name} ${ecFeeDateLabel(feeDate)}`;
+                        changes.push({
+                            action: 'UPDATED',
+                            note: `${label}: ${Number(ex.amount)}${after !== label ? ` → ${after}` : ''} → ${cell.amount}`,
+                        });
+                    } else if (cell.amount != null) {
+                        if (student.status !== 'ENROLLED' || student.deleted_at) {
+                            throw new BadRequestException('Only enrolled students can be given new extracurricular charges');
+                        }
+                        if (!head.is_active) throw new BadRequestException(`${head.name} is inactive and can't be charged`);
+                        if (!head.months.includes(cell.target_month)) throw new BadRequestException(`${head.name} isn't charged in month ${cell.target_month}`);
+                        const feeDate = asked ?? ecDefaultFeeDate(period, head.collection_days, cell.target_month);
+                        clashLabel = `${head.name} on ${ecFeeDateLabel(feeDate)}`;
+                        await tx.ec_student_charges.create({
+                            data: {
+                                student_id: cc,
+                                fee_head_id: head.id,
+                                academic_year: year,
+                                target_month: cell.target_month,
+                                period,
+                                fee_date: feeDate,
+                                amount: cell.amount,
+                                source: cell.source ?? 'CUSTOM',
+                                created_by: by,
+                            },
+                        });
+                        changes.push({ action: 'CREATED', note: `${head.name} ${ecFeeDateLabel(feeDate)}: ${cell.amount}` });
                     }
-                } else if (cell.amount != null) {
-                    if (student.status !== 'ENROLLED' || student.deleted_at) {
-                        throw new BadRequestException('Only enrolled students can be given new extracurricular charges');
-                    }
-                    if (!head.is_active) throw new BadRequestException(`${head.name} is inactive and can't be charged`);
-                    if (!head.months.includes(cell.target_month)) throw new BadRequestException(`${head.name} isn't charged in month ${cell.target_month}`);
-                    await tx.ec_student_charges.create({
-                        data: {
-                            student_id: cc,
-                            fee_head_id: head.id,
-                            academic_year: year,
-                            target_month: cell.target_month,
-                            period: ecPeriodOf(cell.target_month, year, student.class_id, classTerms),
-                            amount: cell.amount,
-                            source: cell.source ?? 'CUSTOM',
-                            created_by: by,
-                        },
-                    });
-                    changes.push({ action: 'CREATED', note: `${label}: ${cell.amount}` });
                 }
-            }
-        });
+            })
+            .catch((err) => {
+                // The unique (student, head, year, month, fee date): the same head twice on one date.
+                if ((err as { code?: string })?.code === 'P2002') {
+                    throw new ConflictException(`${clashLabel || 'That head'} is already charged; pick another fee date`);
+                }
+                throw err;
+            });
 
         if (changes.length) {
             await this.auditLogs.logGroup(
@@ -300,7 +358,10 @@ export class EcChargesService {
     // ─── Bulk assign ──────────────────────────────────────────────────────
 
     private async planAssign(user: IJwtStaffPayload, dto: EcBulkAssignDto) {
-        const head = await this.prisma.ec_fee_heads.findUnique({ where: { id: dto.fee_head_id }, select: { id: true, name: true, frequency: true, months: true, is_active: true } });
+        const head = await this.prisma.ec_fee_heads.findUnique({
+            where: { id: dto.fee_head_id },
+            select: { id: true, name: true, frequency: true, months: true, is_active: true, collection_days: true },
+        });
         if (!head) throw new NotFoundException(`Extracurricular head #${dto.fee_head_id} not found`);
         if (!head.is_active) throw new BadRequestException(`${head.name} is inactive and can't be charged`);
         const year = normalizeEcAcademicYear(dto.academic_year);
@@ -376,12 +437,15 @@ export class EcChargesService {
         const data: Prisma.ec_student_chargesCreateManyInput[] = [];
         for (const r of plan.rows) {
             for (const m of r.months_to_create) {
+                const period = ecPeriodOf(m, plan.year, r.student.class_id, plan.classTerms);
                 data.push({
                     student_id: r.cc,
                     fee_head_id: plan.head.id,
                     academic_year: plan.year,
                     target_month: m,
-                    period: ecPeriodOf(m, plan.year, r.student.class_id, plan.classTerms),
+                    period,
+                    // TAFSD-687: the head's collection day for the month, else the 1st.
+                    fee_date: ecDefaultFeeDate(period, plan.head.collection_days, m),
                     amount: r.amount!,
                     source: dto.amount_source,
                     created_by: by,
@@ -389,7 +453,8 @@ export class EcChargesService {
             }
         }
         let created = 0;
-        // The unique (student, head, year, month) makes a re-run or a race harmless.
+        // A month already charged is skipped above, and the unique (student,
+        // head, year, month, fee date) makes a re-run or a race harmless.
         for (let i = 0; i < data.length; i += 2000) {
             created += (await this.prisma.ec_student_charges.createMany({ data: data.slice(i, i + 2000), skipDuplicates: true })).count;
         }

@@ -59,3 +59,72 @@ export function ecPeriodLabel(period: Date | string): string {
     const d = typeof period === 'string' ? new Date(period) : period;
     return `${MONTH_ABBR[d.getUTCMonth()]} ${String(d.getUTCFullYear()).slice(-2)}`;
 }
+
+/** "12 SEP 26" for a fee date. */
+export function ecFeeDateLabel(feeDate: Date | string): string {
+    const d = typeof feeDate === 'string' ? new Date(feeDate) : feeDate;
+    return `${String(d.getUTCDate()).padStart(2, '0')} ${ecPeriodLabel(d)}`;
+}
+
+/**
+ * TAFSD-687: a head's collection days, as stored ({"8": 10}), checked and
+ * cleaned: only months the head is charged in, days 1-31. Anything else is a
+ * 400 so a typo never silently moves fee dates.
+ */
+export function normalizeCollectionDays(value: unknown, months: number[]): Record<string, number> {
+    if (value == null) return {};
+    if (typeof value !== 'object' || Array.isArray(value)) throw new BadRequestException('Collection days must be a month → day map');
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        const month = Number(k);
+        if (!Number.isInteger(month) || month < 1 || month > 12) throw new BadRequestException(`Collection day month ${k} is not a month (1-12)`);
+        if (v == null || v === '') continue;
+        const day = Number(v);
+        if (!Number.isInteger(day) || day < 1 || day > 31) throw new BadRequestException(`Collection day for month ${month} must be 1-31`);
+        if (!months.includes(month)) continue;
+        out[String(month)] = day;
+    }
+    return out;
+}
+
+/**
+ * TAFSD-687: the default fee date of a new charge: the head's collection day
+ * in the charge's period, clamped to the month's last day (31 → 30 Sep, 28/29
+ * Feb). No collection day set for the month: the 1st.
+ */
+export function ecDefaultFeeDate(period: Date, collectionDays: unknown, month: number): Date {
+    const raw = collectionDays && typeof collectionDays === 'object' ? (collectionDays as Record<string, unknown>)[String(month)] : undefined;
+    const day = Number(raw);
+    if (!Number.isInteger(day) || day < 1) return period;
+    const lastDay = new Date(Date.UTC(period.getUTCFullYear(), period.getUTCMonth() + 1, 0)).getUTCDate();
+    return new Date(Date.UTC(period.getUTCFullYear(), period.getUTCMonth(), Math.min(day, lastDay)));
+}
+
+/**
+ * TAFSD-687: voucher line text for each charge, "SCOUTS (SEP 26)". When the
+ * same head falls twice in one month on the voucher, those lines carry the
+ * fee date instead, "SCOUTS (05 SEP 26)", so the two can be told apart.
+ */
+export function ecLineDescriptions(
+    charges: { id: number; fee_head_id: number; period: Date; fee_date: Date; ec_fee_heads: { name: string } }[],
+): Map<number, string> {
+    const perMonth = new Map<string, number>();
+    for (const c of charges) {
+        const k = `${c.fee_head_id}|${dateKey(c.period)}`;
+        perMonth.set(k, (perMonth.get(k) ?? 0) + 1);
+    }
+    return new Map(
+        charges.map((c) => {
+            const twice = (perMonth.get(`${c.fee_head_id}|${dateKey(c.period)}`) ?? 0) > 1;
+            return [c.id, `${c.ec_fee_heads.name} (${twice ? ecFeeDateLabel(c.fee_date) : ecPeriodLabel(c.period)})`];
+        }),
+    );
+}
+
+/** Line order on a voucher: head order, then fee date, then id. */
+export function ecLineOrder(
+    a: { id: number; fee_date: Date; ec_fee_heads: { sort_order: number } },
+    b: { id: number; fee_date: Date; ec_fee_heads: { sort_order: number } },
+): number {
+    return a.ec_fee_heads.sort_order - b.ec_fee_heads.sort_order || a.fee_date.getTime() - b.fee_date.getTime() || a.id - b.id;
+}

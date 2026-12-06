@@ -6,7 +6,7 @@ import type { IJwtStaffPayload } from '../../auth/interfaces/jwt-payload.interfa
 import { EcChargesService } from '../charges/ec-charges.service';
 import { EC_DEFAULT_VALIDITY_DAYS } from '../ec.constants';
 import { actorNameOf, actorOf, normalizeEcAcademicYear, normalizeEcMonths } from '../ec-common.util';
-import { addDays, dateKey, ecPeriodLabel, parseDateKey, todayPktKey } from '../ec-dates.util';
+import { addDays, dateKey, ecLineDescriptions, ecLineOrder, parseDateKey, todayPktKey } from '../ec-dates.util';
 import { createVoucherInTx, resolveEcBank } from '../ec-issue';
 import { EcBulkIssueDto, EcBulkIssueFilterDto } from './dto/ec-bulk.dto';
 import { EcVoucherNotifyService } from './ec-voucher-notify.service';
@@ -14,8 +14,10 @@ import { EcVoucherNotifyService } from './ec-voucher-notify.service';
 const CHARGE_SELECT = {
     id: true,
     student_id: true,
+    fee_head_id: true,
     academic_year: true,
     period: true,
+    fee_date: true,
     amount: true,
     ec_fee_heads: { select: { name: true, sort_order: true } },
 } as const;
@@ -25,8 +27,9 @@ const PREVIEW_ROWS = 300;
 
 /**
  * TAFSD-605: bulk extracurricular vouchers. One voucher per (student, academic
- * year) holding that student's unissued charges for the chosen heads and
- * months; pick one month to get monthly vouchers. Nothing is folded into an
+ * year) holding that student's unissued charges for the chosen heads,
+ * months and fee dates (TAFSD-687: "due by" a date, like academic bulk
+ * vouchers); pick one month or one fee-date range to get monthly vouchers. Nothing is folded into an
  * older voucher and nothing is voided.
  *
  * No background job: the client sends the eligible students in chunks of up
@@ -47,6 +50,9 @@ export class EcVoucherBulkService {
     ) {}
 
     private chargeWhere(dto: EcBulkIssueFilterDto, ccs: number[]): Prisma.ec_student_chargesWhereInput {
+        const from = dto.fee_date_from ? parseDateKey(dto.fee_date_from, 'Fee date from') : null;
+        const to = dto.fee_date_to ? parseDateKey(dto.fee_date_to, 'Fee date to') : null;
+        if (from && to && from > to) throw new BadRequestException('The fee date "from" is after the fee date "to"');
         return {
             student_id: { in: ccs },
             status: 'NOT_ISSUED',
@@ -55,6 +61,7 @@ export class EcVoucherBulkService {
             ...(dto.fee_head_ids?.length ? { fee_head_id: { in: dto.fee_head_ids } } : {}),
             ...(dto.months?.length ? { target_month: { in: normalizeEcMonths(dto.months) } } : {}),
             ...(dto.academic_years?.length ? { academic_year: { in: dto.academic_years.map(normalizeEcAcademicYear) } } : {}),
+            ...(from || to ? { fee_date: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } } : {}),
         };
     }
 
@@ -72,7 +79,7 @@ export class EcVoucherBulkService {
         const students = await this.charges.targetStudents(user, dto);
         const byCc = new Map(students.map((s) => [s.cc, s]));
         const charges = students.length
-            ? await this.prisma.ec_student_charges.findMany({ where: this.chargeWhere(dto, students.map((s) => s.cc)), select: CHARGE_SELECT, orderBy: [{ student_id: 'asc' }, { period: 'asc' }] })
+            ? await this.prisma.ec_student_charges.findMany({ where: this.chargeWhere(dto, students.map((s) => s.cc)), select: CHARGE_SELECT, orderBy: [{ student_id: 'asc' }, { fee_date: 'asc' }] })
             : [];
         const groups = this.groups(charges);
         const rows = [...groups.entries()].map(([key, list]) => {
@@ -88,7 +95,10 @@ export class EcVoucherBulkService {
                 academic_year: year,
                 charges: list.length,
                 total: list.reduce((n, c) => n + Number(c.amount), 0),
-                description: list.map((c) => `${c.ec_fee_heads.name} (${ecPeriodLabel(c.period)})`).join(', '),
+                description: (() => {
+                    const labels = ecLineDescriptions(list);
+                    return [...list].sort(ecLineOrder).map((c) => labels.get(c.id)).join(', ');
+                })(),
             };
         });
         const eligible = [...new Set(rows.map((r) => r.cc))];
@@ -119,7 +129,7 @@ export class EcVoucherBulkService {
         const students = allowed.length ? await this.charges.targetStudents(user, { ...dto, student_ids: allowed }) : [];
         const byCc = new Map(students.map((s) => [s.cc, s]));
         const charges = students.length
-            ? await this.prisma.ec_student_charges.findMany({ where: this.chargeWhere(dto, students.map((s) => s.cc)), select: CHARGE_SELECT, orderBy: [{ student_id: 'asc' }, { period: 'asc' }] })
+            ? await this.prisma.ec_student_charges.findMany({ where: this.chargeWhere(dto, students.map((s) => s.cc)), select: CHARGE_SELECT, orderBy: [{ student_id: 'asc' }, { fee_date: 'asc' }] })
             : [];
         const groups = this.groups(charges);
 
@@ -147,9 +157,8 @@ export class EcVoucherBulkService {
             }
             for (const [key, list] of mine) {
                 const year = key.split('|')[1];
-                const ordered = [...list].sort(
-                    (a, b) => a.ec_fee_heads.sort_order - b.ec_fee_heads.sort_order || a.period.getTime() - b.period.getTime() || a.id - b.id,
-                );
+                const ordered = [...list].sort(ecLineOrder);
+                const labels = ecLineDescriptions(ordered);
                 try {
                     const v = await this.prisma.$transaction(
                         (tx) =>
@@ -159,7 +168,7 @@ export class EcVoucherBulkService {
                                 issueDate,
                                 expiryDate,
                                 bank,
-                                lines: ordered.map((c, i) => ({ charge_id: c.id, description: `${c.ec_fee_heads.name} (${ecPeriodLabel(c.period)})`, amount: Number(c.amount), sort_order: i })),
+                                lines: ordered.map((c, i) => ({ charge_id: c.id, description: labels.get(c.id)!, amount: Number(c.amount), sort_order: i })),
                                 expectCurrentVoucherId: null,
                                 createdBy: by,
                                 generatedByName: byName,

@@ -4011,6 +4011,9 @@ model ec_fee_heads {
   frequency             ec_fee_frequency
   /// Calendar months (1-12) it is charged in. A ONE_TIME head holds exactly one.
   months                Int[]                   @default([])
+  /// TAFSD-687: day of the month a new charge's fee date falls on, keyed by
+  /// calendar month ("8": 10). A month left out falls on the 1st.
+  collection_days       Json                    @default("{}")
   sort_order            Int                     @default(0)
   is_active             Boolean                 @default(true)
   created_by            String?                 @db.VarChar(100)
@@ -4051,6 +4054,9 @@ model ec_student_charges {
   target_month           Int
   /// The 1st of the month the charge falls in, fixed when the charge is made.
   period                 DateTime                 @db.Date
+  /// TAFSD-687: the date the charge is due, which voucher issue selects by.
+  /// A head may be charged more than once in a month on different fee dates.
+  fee_date               DateTime                 @db.Date
   amount                 Decimal                  @db.Decimal(12, 2)
   amount_paid            Decimal                  @default(0) @db.Decimal(12, 2)
   waived_amount          Decimal                  @default(0) @db.Decimal(12, 2)
@@ -4068,10 +4074,11 @@ model ec_student_charges {
   ec_voucher_lines       ec_voucher_lines[]
   ec_deposit_allocations ec_deposit_allocations[]
 
-  @@unique([student_id, fee_head_id, academic_year, target_month])
+  @@unique([student_id, fee_head_id, academic_year, target_month, fee_date])
   @@index([current_voucher_id])
   @@index([student_id, status])
   @@index([fee_head_id, period])
+  @@index([status, fee_date])
 }
 
 /// TAFSD-605: an extracurricular voucher (challan). Never voided and never

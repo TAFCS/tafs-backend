@@ -5,6 +5,7 @@ import { AuditLogsService } from '../../audit-logs/audit-logs.service';
 import type { IJwtStaffPayload } from '../../auth/interfaces/jwt-payload.interface';
 import { EC_SEARCH_LIMIT } from '../ec.constants';
 import { actorOf, normalizeEcMonths, normalizeEcName } from '../ec-common.util';
+import { normalizeCollectionDays } from '../ec-dates.util';
 import { CreateEcFeeHeadDto, EcFeeHeadListQueryDto, UpdateEcFeeHeadDto } from './dto/ec-fee-heads.dto';
 
 const HEAD_SELECT = {
@@ -12,6 +13,7 @@ const HEAD_SELECT = {
     name: true,
     frequency: true,
     months: true,
+    collection_days: true,
     sort_order: true,
     is_active: true,
     created_by: true,
@@ -72,7 +74,7 @@ export class EcFeeHeadsService {
     async options() {
         return this.prisma.ec_fee_heads.findMany({
             where: { is_active: true },
-            select: { id: true, name: true, frequency: true, months: true, sort_order: true },
+            select: { id: true, name: true, frequency: true, months: true, collection_days: true, sort_order: true },
             orderBy: [{ sort_order: 'asc' }, { name: 'asc' }],
         });
     }
@@ -93,12 +95,14 @@ export class EcFeeHeadsService {
         const name = normalizeEcName(dto.name);
         if (name.length < 2) throw new BadRequestException('Give the head a name');
         const months = this.checkMonths(dto.frequency, dto.months);
+        const collectionDays = normalizeCollectionDays(dto.collection_days, months);
         const head = await this.prisma.ec_fee_heads
             .create({
                 data: {
                     name,
                     frequency: dto.frequency,
                     months,
+                    collection_days: collectionDays,
                     sort_order: dto.sort_order ?? 0,
                     created_by: actorOf(user),
                 },
@@ -110,7 +114,7 @@ export class EcFeeHeadsService {
             entity_id: String(head.id),
             action: 'CREATED',
             section: 'finance',
-            new_value: JSON.stringify({ name, frequency: dto.frequency, months }),
+            new_value: JSON.stringify({ name, frequency: dto.frequency, months, collection_days: collectionDays }),
             changed_by: actorOf(user),
         });
         return head;
@@ -131,6 +135,8 @@ export class EcFeeHeadsService {
             dto.months !== undefined || dto.frequency !== undefined
                 ? this.checkMonths(frequency, dto.months ?? existing.months)
                 : existing.months;
+        // Days for months the head no longer has are dropped with the months.
+        const collectionDays = normalizeCollectionDays(dto.collection_days ?? existing.collection_days, months);
 
         const head = await this.prisma.ec_fee_heads
             .update({
@@ -139,6 +145,7 @@ export class EcFeeHeadsService {
                     name,
                     frequency,
                     months,
+                    collection_days: collectionDays,
                     ...(dto.sort_order !== undefined ? { sort_order: dto.sort_order } : {}),
                     ...(dto.is_active !== undefined ? { is_active: dto.is_active } : {}),
                 },
@@ -146,8 +153,8 @@ export class EcFeeHeadsService {
             })
             .catch((err) => this.nameTaken(err, name));
 
-        const before = { name: existing.name, frequency: existing.frequency, months: existing.months, sort_order: existing.sort_order, is_active: existing.is_active };
-        const after = { name: head.name, frequency: head.frequency, months: head.months, sort_order: head.sort_order, is_active: head.is_active };
+        const before = { name: existing.name, frequency: existing.frequency, months: existing.months, collection_days: existing.collection_days, sort_order: existing.sort_order, is_active: existing.is_active };
+        const after = { name: head.name, frequency: head.frequency, months: head.months, collection_days: head.collection_days, sort_order: head.sort_order, is_active: head.is_active };
         if (JSON.stringify(before) !== JSON.stringify(after)) {
             await this.auditLogs.log({
                 entity_type: 'EC_FEE_HEAD',
