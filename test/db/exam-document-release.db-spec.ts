@@ -8,6 +8,7 @@
  * when the parent opened it; a family sees only its own cards, reads them and
  * opens the PDF; another family cannot; release needs its own action.
  */
+import { DEFAULT_APP_TEXTS } from '../../src/modules/exam-documents/exam-app-texts';
 import type { INestApplication } from '@nestjs/common';
 import type { JwtService } from '@nestjs/jwt';
 import type { PrismaService } from '../../prisma/prisma.service';
@@ -111,7 +112,35 @@ describe('releasing to the parent app', () => {
             student: { cc: STUDENT.A1, full_name: 'Test Student One', class_name: 'Class VI', section_name: 'A' },
             document: { serial: '0001', assessment: 'FIRST SEMESTER ASSESSMENTS', academic_year: YEAR, first_paper_date: '2026-12-11', campus_name: 'Test Campus A' },
         });
-        expect(feed.body.data[0].body).toMatch(/^Test Student One's First Semester Assessments .* is in the app\. Bring this every day\.$/);
+        expect(feed.body.data[0].body).toMatch(/^Test Student One's First Semester Assessments (SOE|Admit Card) is in the app\.$/);
+    });
+
+    it("TAFSD-676: sends the schedule's own words, filled in for the student", async () => {
+        await prisma.exam_schedules.update({
+            where: { id: scheduleId },
+            data: {
+                app_push_title: '{STUDENT}: {DOC} out',
+                app_push_body: '{STUDENT_FULL} ({CLASS}) sits {ASSESSMENT} from {FIRST_PAPER}.',
+                app_card_message: 'Dear parent of {STUDENT}, bring this {DOC}.',
+            },
+        });
+        expect((await release({ student_ids: [STUDENT.A1] })).status).toBe(200);
+        const card = await prisma.exam_document_notifications.findFirstOrThrow();
+        const doc = card.doc_type === 'ADMIT_CARD' ? 'Admit Card' : 'SOE';
+        expect(card).toMatchObject({
+            title: `Test: ${doc} out`,
+            body: 'Test Student One (Class VI) sits First Semester Assessments from Fri 11 Dec.',
+            message: `Dear parent of Test, bring this ${doc}.`,
+        });
+        expect((await prisma.exam_documents.findFirstOrThrow({ where: { student_id: STUDENT.A1 } })).release_message).toBe(card.message);
+        const { app_push_title, app_push_body, app_card_message } = DEFAULT_APP_TEXTS;
+        await prisma.exam_schedules.update({ where: { id: scheduleId }, data: { app_push_title, app_push_body, app_card_message } });
+    });
+
+    it('refuses a release message with an unknown placeholder', async () => {
+        const res = await release({ student_ids: [STUDENT.A1], message: 'Hello {PARENT}' });
+        expect(res.status).toBe(400);
+        expect(res.body.message).toMatch(/\{PARENT\} isn't a placeholder/);
     });
 
     it('does nothing the second time', async () => {
@@ -119,7 +148,8 @@ describe('releasing to the parent app', () => {
         const again = await release({ student_ids: [STUDENT.A1], message: 'A different message' });
         expect(again.body.data).toMatchObject({ released: 0, already_released: 1 });
         expect(await prisma.exam_document_notifications.count()).toBe(1);
-        expect((await prisma.exam_documents.findFirstOrThrow({ where: { student_id: STUDENT.A1 } })).release_message).toBeNull();
+        // TAFSD-676: with no message of its own, the release carries the schedule's card message.
+        expect((await prisma.exam_documents.findFirstOrThrow({ where: { student_id: STUDENT.A1 } })).release_message).toBe('Please check the papers, dates and timings.');
     });
 
     it('shows the release on the roster, and when the parent opened it', async () => {

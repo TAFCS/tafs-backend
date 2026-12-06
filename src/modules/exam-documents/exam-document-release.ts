@@ -1,16 +1,9 @@
-import type { ExamDocType } from './exam-document-rules';
-
 /**
  * TAFSD-544: the words a parent sees when a document is released to the app.
  * Pure, so the service and the specs share one definition.
  */
 
 export const RELEASE_MESSAGE_MAX = 300;
-
-const DOC_NOUN: Record<ExamDocType, string> = {
-    STATEMENT_OF_ENTRY: 'SOE',
-    ADMIT_CARD: 'admit card',
-};
 
 /** Words kept as written: roman numerals and codes such as "IX", "AS", "A2", "2026". */
 const KEEP_WORD = /^(?:[IVX]+|AS|A2|O-?[IVX]+|\d[\w-]*|[A-Z]+\d[\w-]*)$/;
@@ -28,21 +21,6 @@ export function titleCaseAssessment(title: string): string {
 export function cleanReleaseMessage(message: string | null | undefined): string | null {
     const m = (message ?? '').replace(/\r\n/g, '\n').trim();
     return m ? m.slice(0, RELEASE_MESSAGE_MAX) : null;
-}
-
-/** Push title: "SOE ready" / "Admit Card ready" (TAFSD-670: parents know it as the SOE). */
-export function releaseTitle(docType: ExamDocType): string {
-    return docType === 'ADMIT_CARD' ? 'Admit Card ready' : 'SOE ready';
-}
-
-/**
- * Push body: "Hamza Arif's First Semester Assessments SOE is in
- * the app." then the first line of the school's message, if there is one.
- */
-export function releaseBody(studentName: string, assessment: string, docType: ExamDocType, message: string | null): string {
-    const base = `${studentName.trim()}'s ${titleCaseAssessment(assessment)} ${DOC_NOUN[docType]} is in the app.`;
-    const first = message?.split('\n')[0]?.trim();
-    return first ? `${base} ${first}` : base;
 }
 
 export type ReleaseOutcome = 'RELEASED' | 'ALREADY_RELEASED' | 'NOT_ISSUED' | 'NO_FAMILY' | 'NOT_FOUND';

@@ -6,6 +6,7 @@
  * "SCHEDULE OF " + the title; set, the sheet prints it while issued documents
  * still print only the assessment name; a preset carries it; an over-long one is refused.
  */
+import { DEFAULT_APP_TEXTS } from '../../src/modules/exam-documents/exam-app-texts';
 import type { INestApplication } from '@nestjs/common';
 import type { JwtService } from '@nestjs/jwt';
 import * as ExcelJS from 'exceljs';
@@ -19,6 +20,7 @@ let prisma: PrismaService;
 let admin: ReturnType<typeof client>;
 
 const body = (over: object = {}) => ({
+    ...DEFAULT_APP_TEXTS,
     campus_ids: [CAMPUS_A],
     academic_year: YEAR,
     title: 'FIRST SEMESTER ASSESSMENTS',
@@ -118,5 +120,26 @@ describe('the schedule heading', () => {
 
     it('refuses a heading over 200 characters', async () => {
         expect((await admin.post('/exam-documents/schedules').send(body({ schedule_heading: 'X'.repeat(201) }))).status).toBe(400);
+    });
+
+    it('TAFSD-676: requires every parent-app text and saves them as written', async () => {
+        const blank = await admin.post('/exam-documents/schedules').send(body({ app_held_button: '   ' }));
+        expect(blank.status).toBe(400);
+        expect(blank.body.message).toMatch(/On-hold card: pay button can't be empty/);
+        const missing: Record<string, unknown> = body();
+        delete missing.app_push_title;
+        expect((await admin.post('/exam-documents/schedules').send(missing)).status).toBe(400);
+        const wrong = await admin.post('/exam-documents/schedules').send(body({ app_push_body: 'Pay {AMOUNT_DUE}' }));
+        expect(wrong.status).toBe(400);
+        expect(wrong.body.message).toMatch(/can't use \{AMOUNT_DUE\}/);
+
+        const created = await admin.post('/exam-documents/schedules').send(body({ app_held_button: '  Pay now ', app_held_title: '{DOC} waiting' }));
+        expect(created.status).toBe(201);
+        expect(created.body.data).toMatchObject({ app_held_button: 'Pay now', app_held_title: '{DOC} waiting', app_push_title: '{DOC} ready' });
+        const id = created.body.data.id;
+        const edited = await admin.put(`/exam-documents/schedules/${id}`).send(body({ app_held_button: 'Clear dues' }));
+        expect(edited.body.data.app_held_button).toBe('Clear dues');
+        const log = await prisma.audit_logs.findFirst({ where: { entity_type: 'EXAM_SCHEDULE', entity_id: String(id), field: 'app_held_button' } });
+        expect(log).toMatchObject({ old_value: 'Pay now', new_value: 'Clear dues' });
     });
 });

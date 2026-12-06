@@ -10,6 +10,7 @@
  * override can't hand a student without subjects the whole schedule; a class that
  * isn't A Level still gets every paper.
  */
+import { DEFAULT_APP_TEXTS } from '../../src/modules/exam-documents/exam-app-texts';
 import type { INestApplication } from '@nestjs/common';
 import type { JwtService } from '@nestjs/jwt';
 import { Prisma } from '@prisma/client';
@@ -201,6 +202,7 @@ const issue = (student_ids: number[]) =>
 
 describe('saving an A Level schedule', () => {
   const body = (papers: object[]) => ({
+    ...DEFAULT_APP_TEXTS,
     campus_ids: [CAMPUS_A],
     academic_year: YEAR,
     title: 'PRE - MOCK ASSESSMENTS',

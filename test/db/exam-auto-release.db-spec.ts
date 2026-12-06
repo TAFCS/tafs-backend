@@ -63,6 +63,8 @@ beforeEach(async () => {
             title: 'FIRST SEMESTER ASSESSMENTS',
             fee_date: new Date('2026-12-01'),
             status: 'PUBLISHED',
+            // TAFSD-676: automatic releases send the schedule's card message.
+            app_card_message: 'Bring it on the first day.',
             exam_schedule_classes: { create: [{ class_id: CLASS_AUG }] },
             exam_schedule_papers: {
                 create: [{ class_id: CLASS_AUG, paper_date: new Date('2099-12-14'), time_text: '8:00 – 11:30', subject: 'ENGLISH' }],
@@ -109,7 +111,7 @@ const headId = async () => (await prisma.voucher_heads.findFirstOrThrow({ where:
 const deposit = async (amount: number, extra: object = {}) =>
     admin.post(`/vouchers/${voucherId}/deposit`).send({ amount, distributions: { [await headId()]: amount }, payment_method: 'cash', ...extra });
 const parentOf = (familyId: number) => client(app, jwt.sign({ sub: familyId, familyId, userType: 'PARENT' }));
-const switchOn = (body: object = { enabled: true, message: 'Bring it on the first day.' }) =>
+const switchOn = (body: object = { enabled: true }) =>
     admin.patch(`/exam-documents/schedules/${scheduleId}/auto-release`).send(body);
 /** Staff issue and release A2 by hand: the gate opens. */
 const releaseByHand = async () => {
@@ -129,11 +131,11 @@ const waitFor = async (check: () => Promise<boolean>) => {
 };
 
 describe('the switch', () => {
-    it('needs the release grant and saves the message', async () => {
+    it('needs the release grant', async () => {
         expect((await clerk.patch(`/exam-documents/schedules/${scheduleId}/auto-release`).send({ enabled: true })).status).toBe(403);
         const res = await switchOn();
         expect(res.status).toBe(200);
-        expect(res.body.data).toMatchObject({ auto_release: true, auto_release_message: 'Bring it on the first day.' });
+        expect(res.body.data).toMatchObject({ auto_release: true, app_card_message: 'Bring it on the first day.' });
     });
 });
 
@@ -351,8 +353,18 @@ describe('the held card in the parent app', () => {
                 amount_due: MTF,
                 not_billed: 0,
                 months: [FEE_DATE],
+                // TAFSD-676: the schedule's words, filled in for the student.
+                texts: {
+                    title: expect.stringMatching(/^(SOE|Admit Card) on hold$/),
+                    message: expect.stringContaining(`is on hold: Rs ${MTF.toLocaleString('en-US')} is due. Pay it and the`),
+                    first_paper_line: 'First paper: Mon 14 Dec',
+                    button: 'Pay fees',
+                },
             }),
         ]);
+        await prisma.exam_schedules.update({ where: { id: scheduleId }, data: { app_held_button: 'Clear {AMOUNT_DUE}', app_held_title: '{STUDENT} waits' } });
+        const [custom] = await held();
+        expect(custom.texts).toMatchObject({ title: expect.stringMatching(/ waits$/), button: `Clear Rs ${MTF.toLocaleString('en-US')}` });
         // A2's family has its document, and no held card.
         expect((await parentOf(FAMILY + 1).get('/exam-document-notifications/held')).body.data).toEqual([]);
 

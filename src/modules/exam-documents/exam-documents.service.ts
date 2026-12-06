@@ -56,10 +56,9 @@ import {
     RELEASE_OUTCOME_LABEL,
     ReleaseOutcome,
     cleanReleaseMessage,
-    releaseBody,
     releaseOutcome,
-    releaseTitle,
 } from './exam-document-release';
+import { APP_TEXT_FIELDS, APP_TEXT_LABEL, appTextError, appTextsError, appTextsOf, pickAppTexts, renderAppText, renderHeldTexts } from './exam-app-texts';
 import { BackPageDocument, ExamDocPage, ExamDocumentsPDF, pdfPageCount } from './ExamDocumentPDF';
 import { CAMBRIDGE_CENTRE, ExamDocPageInput, buildExamDocPage, dmy, examFooterLines } from './exam-document-page';
 import { cleanBackNoticeItems, noticeKind, standardBackNoticeText } from './exam-notices';
@@ -73,7 +72,6 @@ import {
     autoIssuedReason,
     autoRunLabel,
     classStillOpen,
-    cleanAutoReleaseMessage,
     lastPaperByClass,
     mergeAutoRows,
     owedAfterPayment,
@@ -222,6 +220,8 @@ export interface FamilyHeldDocument extends HeldDues {
     fee_date: string;
     /** The class's first paper, 'YYYY-MM-DD'. */
     first_paper_date: string | null;
+    /** TAFSD-676: the card's words as the school wrote them, filled in for this student. */
+    texts: { title: string; message: string; first_paper_line: string | null; button: string | null };
 }
 
 const SCHEDULE_INCLUDE = {
@@ -334,7 +334,8 @@ export class ExamDocumentsService {
             reporting_time: row.reporting_time,
             /** TAFSD-630: auto-release when a payment clears the student, and its message. */
             auto_release: row.auto_release,
-            auto_release_message: row.auto_release_message,
+            /** TAFSD-676: every parent-app text, as the school wrote it. */
+            ...appTextsOf(row),
             /** TAFSD-525: the sheet the export copies; `layout_chosen` false when it was taken from the classes. */
             layout: isScheduleLayout(row.layout) ? row.layout : inferScheduleLayout(classes.map((c) => c.id)),
             layout_chosen: isScheduleLayout(row.layout),
@@ -552,6 +553,10 @@ export class ExamDocumentsService {
     }
 
     private async validateUpsert(dto: ExamScheduleUpsertDto, user: Staff) {
+        // TAFSD-676: every parent-app text is required and may use only its own placeholders.
+        const textError = appTextsError(dto);
+        if (textError) throw new BadRequestException(textError);
+        const appTexts = pickAppTexts(dto);
         const { campusIds, campuses } = await this.draftCampuses(dto.campus_ids, user);
         // Front and back pages are checked on the campus with the longest footer: what fits there fits everywhere.
         const campus = tightestCampus(campuses);
@@ -623,7 +628,7 @@ export class ExamDocumentsService {
                 );
             }
         }
-        return { campusIds, classIds, feeDate, notes, documentNotes, backNoticeItems, backNoticeSubtitle };
+        return { campusIds, classIds, feeDate, notes, documentNotes, backNoticeItems, backNoticeSubtitle, appTexts };
     }
 
     /**
@@ -776,7 +781,7 @@ export class ExamDocumentsService {
     }
 
     async createSchedule(dto: ExamScheduleUpsertDto, user: Staff) {
-        const { campusIds, classIds, feeDate, notes, documentNotes, backNoticeItems, backNoticeSubtitle } = await this.validateUpsert(dto, user);
+        const { campusIds, classIds, feeDate, notes, documentNotes, backNoticeItems, backNoticeSubtitle, appTexts } = await this.validateUpsert(dto, user);
         const created = await this.prisma.exam_schedules.create({
             data: {
                 exam_schedule_campuses: { create: campusIds.map((campus_id) => ({ campus_id })) },
@@ -793,6 +798,7 @@ export class ExamDocumentsService {
                 back_notice_items: backNoticeItems,
                 back_notice_subtitle: backNoticeSubtitle,
                 reporting_time: cleanReportingTime(dto.reporting_time),
+                ...appTexts,
                 status: 'DRAFT',
                 created_by: this.by(user),
                 updated_by: this.by(user),
@@ -813,7 +819,7 @@ export class ExamDocumentsService {
 
     async updateSchedule(id: number, dto: ExamScheduleUpsertDto, user: Staff) {
         const existing = await this.loadSchedule(id, user, 'write');
-        const { campusIds, classIds, feeDate, notes, documentNotes, backNoticeItems, backNoticeSubtitle } = await this.validateUpsert(dto, user);
+        const { campusIds, classIds, feeDate, notes, documentNotes, backNoticeItems, backNoticeSubtitle, appTexts } = await this.validateUpsert(dto, user);
 
         if (existing._count.exam_documents > 0) {
             // TAFSD-657: a campus whose students hold documents from this schedule stays on it.
@@ -858,6 +864,7 @@ export class ExamDocumentsService {
                     back_notice_items: backNoticeItems,
                     back_notice_subtitle: backNoticeSubtitle,
                     reporting_time: cleanReportingTime(dto.reporting_time),
+                    ...appTexts,
                     updated_by: this.by(user),
                     exam_schedule_classes: { create: classIds.map((class_id) => ({ class_id })) },
                     exam_schedule_papers: { create: this.paperRows(dto) },
@@ -874,6 +881,21 @@ export class ExamDocumentsService {
             changed_by: this.by(user),
             note: existing._count.exam_documents > 0 ? `${existing._count.exam_documents} documents already issued` : undefined,
         });
+        // TAFSD-676: each parent-app text the school changed, word for word.
+        const before = appTextsOf(existing);
+        for (const f of APP_TEXT_FIELDS) {
+            if (before[f] === appTexts[f]) continue;
+            await this.auditLogs.log({
+                entity_type: 'EXAM_SCHEDULE',
+                entity_id: String(id),
+                action: 'UPDATED',
+                field: f,
+                old_value: before[f],
+                new_value: appTexts[f],
+                changed_by: this.by(user),
+                note: APP_TEXT_LABEL[f],
+            });
+        }
         return this.getSchedule(id, user);
     }
 
@@ -904,12 +926,12 @@ export class ExamDocumentsService {
      * TAFSD-630: switch automatic release on or off and set its message. Turning it on
      * after staff have already released documents starts the catch-up straight away.
      */
-    async setAutoRelease(id: number, dto: { enabled: boolean; message?: string | null }, user: Staff) {
+    async setAutoRelease(id: number, dto: { enabled: boolean }, user: Staff) {
+        // TAFSD-676: automatic releases send the schedule's own push and card message.
         const existing = await this.loadSchedule(id, user, 'write');
-        const message = cleanAutoReleaseMessage(dto.message);
         await this.prisma.exam_schedules.update({
             where: { id },
-            data: { auto_release: dto.enabled, auto_release_message: message, updated_by: this.by(user) },
+            data: { auto_release: dto.enabled, updated_by: this.by(user) },
         });
         if (existing.auto_release !== dto.enabled) {
             await this.auditLogs.log({
@@ -919,17 +941,6 @@ export class ExamDocumentsService {
                 field: 'auto_release',
                 old_value: existing.auto_release ? 'On' : 'Off',
                 new_value: dto.enabled ? 'On' : 'Off',
-                changed_by: this.by(user),
-            });
-        }
-        if ((existing.auto_release_message ?? null) !== message) {
-            await this.auditLogs.log({
-                entity_type: 'EXAM_SCHEDULE',
-                entity_id: String(id),
-                action: 'UPDATED',
-                field: 'auto_release_message',
-                old_value: existing.auto_release_message,
-                new_value: message,
                 changed_by: this.by(user),
             });
         }
@@ -1851,6 +1862,8 @@ export class ExamDocumentsService {
     async release(id: number, dto: ExamReleaseDto, user: Staff) {
         const schedule = await this.loadSchedule(id, user);
         const message = cleanReleaseMessage(dto.message);
+        const messageError = message ? appTextError('app_card_message', message) : null;
+        if (messageError) throw new BadRequestException(messageError.replace(APP_TEXT_LABEL.app_card_message, 'The message'));
         const ccs = [...new Set(dto.student_ids)];
         const students = await this.loadStudents(ccs, user);
         const docs = await this.prisma.exam_documents.findMany({ where: { schedule_id: id, student_id: { in: ccs } } });
@@ -1904,28 +1917,45 @@ export class ExamDocumentsService {
      * who released it: a person, or the system for an automatic release (TAFSD-630).
      */
     private async pushRelease(
-        schedule: { title: string },
-        items: { cc: number; name: string; familyId: number; doc: { id: number; doc_type: string }; by: string }[],
+        schedule: ScheduleRow,
+        items: { cc: number; name: string; familyId: number; doc: { id: number; doc_type: string; class_id: number }; by: string }[],
+        /** This release's own message; null sends the schedule's card message (TAFSD-676). */
         message: string | null,
     ): Promise<Set<number>> {
+        const texts = appTextsOf(schedule);
+        const classNames = new Map(schedule.exam_schedule_classes.map((c) => [c.class_id, c.classes.description]));
+        const firstPapers = new Map<number, string>();
+        for (const p of schedule.exam_schedule_papers) {
+            const d = iso(p.paper_date)!;
+            if (!firstPapers.has(p.class_id) || firstPapers.get(p.class_id)! > d) firstPapers.set(p.class_id, d);
+        }
         const now = new Date();
         const created = await this.prisma.$transaction(async (tx) => {
-            const out: { cc: number; by: string; familyId: number; notificationId: number; documentId: number; title: string; body: string }[] = [];
+            const out: { cc: number; by: string; familyId: number; notificationId: number; documentId: number; title: string; body: string; cardMessage: string }[] = [];
             for (const r of items) {
                 // Another release may have landed between the read and here.
+                const docType = r.doc.doc_type as ExamDocType;
+                // TAFSD-676: the school's words, filled in for this student.
+                const facts = {
+                    studentName: r.name,
+                    className: classNames.get(r.doc.class_id) ?? null,
+                    docType,
+                    assessment: schedule.title,
+                    firstPaper: firstPapers.get(r.doc.class_id) ?? null,
+                };
+                const title = renderAppText(texts.app_push_title, facts).slice(0, 255);
+                const body = renderAppText(texts.app_push_body, facts);
+                const cardMessage = renderAppText(message ?? texts.app_card_message, facts).slice(0, 500);
                 const claimed = await tx.exam_documents.updateMany({
                     where: { id: r.doc.id, released_at: null },
-                    data: { released_at: now, released_by: r.by, release_message: message },
+                    data: { released_at: now, released_by: r.by, release_message: cardMessage },
                 });
                 if (!claimed.count) continue;
-                const docType = r.doc.doc_type as ExamDocType;
-                const title = releaseTitle(docType);
-                const body = releaseBody(r.name, schedule.title, docType, message);
                 const n = await tx.exam_document_notifications.create({
-                    data: { family_id: r.familyId, student_cc: r.cc, exam_document_id: r.doc.id, doc_type: docType, title, body, message },
+                    data: { family_id: r.familyId, student_cc: r.cc, exam_document_id: r.doc.id, doc_type: docType, title, body, message: cardMessage },
                     select: { id: true },
                 });
-                out.push({ cc: r.cc, by: r.by, familyId: r.familyId, notificationId: n.id, documentId: r.doc.id, title, body });
+                out.push({ cc: r.cc, by: r.by, familyId: r.familyId, notificationId: n.id, documentId: r.doc.id, title, body, cardMessage });
             }
             return out;
         });
@@ -1936,7 +1966,7 @@ export class ExamDocumentsService {
                 entity_id: String(c.documentId),
                 action: 'UPDATED',
                 field: 'RELEASED_TO_APP',
-                new_value: `Released to the parent app${message ? ` with the message: ${message}` : ''}`,
+                new_value: `Released to the parent app. Push: ${c.title} / ${c.body}. Card: ${c.cardMessage}`,
                 changed_by: c.by,
                 student_id: c.cc,
             });
@@ -2266,7 +2296,7 @@ export class ExamDocumentsService {
                     issued
                         .filter((i) => families.get(i.s.cc))
                         .map((i) => ({ cc: i.s.cc, name: i.s.full_name, familyId: families.get(i.s.cc)!, doc: i.doc, by: i.by })),
-                    cleanAutoReleaseMessage(schedule.auto_release_message),
+                    null,
                 );
             } catch (e) {
                 // Issued, not released: the roster shows it, and staff release it from there.
@@ -2647,6 +2677,17 @@ export class ExamDocumentsService {
                 const held = heldDues(dues.get(s.cc) ?? NO_DUES);
                 if (!held) continue;
                 const firstPaper = schedule.exam_schedule_papers.find((p) => p.class_id === s.class_id);
+                const texts = renderHeldTexts(appTextsOf(schedule), {
+                    studentName: s.full_name,
+                    className: s.classes?.description ?? null,
+                    docType: docTypeForClass(s.class_id!),
+                    assessment: schedule.title,
+                    firstPaper: firstPaper ? iso(firstPaper.paper_date) : null,
+                    reason: held.reason,
+                    amountDue: held.amount_due,
+                    notBilled: held.not_billed,
+                    totalDue: held.total_owed,
+                });
                 out.push({
                     schedule_id: schedule.id,
                     assessment: schedule.title,
@@ -2656,6 +2697,7 @@ export class ExamDocumentsService {
                     fee_date: feeDateOf.get(s.cc)!,
                     first_paper_date: firstPaper ? iso(firstPaper.paper_date) : null,
                     ...held,
+                    texts,
                 });
             }
         }
