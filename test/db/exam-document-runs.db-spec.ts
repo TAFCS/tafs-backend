@@ -15,6 +15,7 @@ import type { INestApplication } from '@nestjs/common';
 import type { JwtService } from '@nestjs/jwt';
 import * as ExcelJS from 'exceljs';
 import type { PrismaService } from '../../prisma/prisma.service';
+import { ExamDocumentsService } from '../../src/modules/exam-documents/exam-documents.service';
 import { bootApp, client, tokenFor } from './helpers/app';
 import { CAMPUS_A, CAMPUS_B, CLASS_AUG, FEE, SECTION, STUDENT, USERS, YEAR, seedSchool } from './helpers/fixtures';
 
@@ -142,6 +143,36 @@ describe('an issue run', () => {
         const held = report.body.data.students.find((s: any) => s.cc === STUDENT.A2);
         expect(held).toMatchObject({ outcome: 'SKIPPED', reason_code: 'ALREADY_ISSUED', serial: '0001' });
         expect(held.reason).toMatch(/^Already has #0001, issued /);
+    });
+
+    it('TAFSD-677: prints as issued, with the first issue time and issuer, not now', async () => {
+        await issue({ student_ids: [STUDENT.A2] });
+        const issuedAt = new Date('2026-12-02T04:30:00Z');
+        await prisma.exam_documents.updateMany({ data: { issued_at: issuedAt, issued_by: USERS.clerk.username } });
+        // The stamp each page is drawn with: argument 8 of page().
+        const spy = jest.spyOn(app.get(ExamDocumentsService) as any, 'page');
+
+        const res = await as.admin
+            .post(`/exam-documents/schedules/${scheduleId}/documents/print`)
+            .send({ student_ids: [STUDENT.A2, STUDENT.A1] })
+            .buffer(true)
+            .parse(binary);
+        expect(res.status).toBe(200);
+        expect(res.headers['content-type']).toContain('application/pdf');
+        expect(res.headers['x-printed-count']).toBe('1');
+        const stamp = spy.mock.calls[0][7] as { at: Date; by: string };
+        expect(stamp.at.toISOString()).toBe(issuedAt.toISOString());
+        expect(stamp.by).not.toBe(USERS.admin.username);
+        spy.mockRestore();
+
+        const doc = await prisma.exam_documents.findFirstOrThrow();
+        expect(doc.print_count).toBe(2);
+        expect(doc.issued_at.toISOString()).toBe(issuedAt.toISOString());
+        expect(await prisma.audit_logs.count({ where: { field: 'PRINTED_AS_ISSUED', entity_id: String(doc.id) } })).toBe(1);
+
+        const none = await as.admin.post(`/exam-documents/schedules/${scheduleId}/documents/print`).send({ student_ids: [STUDENT.A1] });
+        expect(none.status).toBe(404);
+        expect((await as.clerk.post(`/exam-documents/schedules/${scheduleId}/documents/print`).send({ student_ids: [STUDENT.A2] })).status).toBe(403);
     });
 });
 
