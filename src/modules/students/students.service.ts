@@ -91,6 +91,7 @@ import { ALLOCATION_ERROR_CODES } from '../student-allocation/student-allocation
 import { ProgressionHistoryService, type PrismaTx } from './progression-history.service';
 import { invalidateUnpaidVoucherPdfs } from '../vouchers/invalidate-unpaid-pdfs';
 import { EnrollmentService } from '../enrollments/enrollment.service';
+import { depositAmountInYear, paymentHistoryTotals } from './payment-history-totals';
 
 /** Largest value a Postgres INT4 column can hold. */
 const INT4_MAX = 2_147_483_647;
@@ -3723,39 +3724,25 @@ export class StudentsService {
     `;
     const totalArrearsEver = Number(arrearsResult[0]?.total || 0);
 
-    // Stats calculation logic
-    let totalDue = new Prisma.Decimal(0);
-    let totalPaid = new Prisma.Decimal(0);
+    // Stats calculation logic (TAFSD-668: net of discount rows, signed
+    // outstanding; see payment-history-totals.ts).
     let paidOnTime = new Prisma.Decimal(0);
     let paidLate = new Prisma.Decimal(0);
-    let stillOutstanding = new Prisma.Decimal(0);
     const paymentDays: number[] = [];
 
-    fees.forEach((f) => {
-      // A discount isn't something the student owes — it reduces what's owed. Without
-      // this it inflated total_due with no consistent offset (amount_paid on a
-      // discount row only starts moving once it's actually applied to close a real
-      // head's balance — see VouchersService.applyDiscountCreditInTx).
-      if ((f as any).is_discount) return;
-
-      // Rule: total dues should only calculate the fees of challans with status NOT void
-      // This ensures we exclude "NOT_ISSUED" fees and "VOID" vouchers from the collection rate denominator.
-      const hasValidVoucher = f.voucher_heads.some((vh) => vh.vouchers.status !== 'VOID');
-
-      if (hasValidVoucher) {
-        const amountPaid = new Prisma.Decimal(f.amount_paid || 0);
-        // A waived head is written off: only what was actually paid on it
-        // before the waiver counts as due, and nothing is outstanding.
-        const amount = f.status === 'WAIVED' ? amountPaid : new Prisma.Decimal(f.amount || 0);
-        totalDue = totalDue.add(amount);
-        totalPaid = totalPaid.add(amountPaid);
-
-        // For heads with no deposit at all and fee_date < today: outstanding += student_fees.amount - amount_paid
-        if (amountPaid.lt(amount) && f.fee_date && f.fee_date < new Date()) {
-          stillOutstanding = stillOutstanding.add(amount.sub(amountPaid));
-        }
-      }
-    });
+    // Total dues only count fees on a voucher that is not VOID, so
+    // NOT_ISSUED fees and VOID vouchers stay out of the collection rate.
+    const totals = paymentHistoryTotals(
+      fees.map((f) => ({
+        is_discount: f.is_discount,
+        status: f.status,
+        amount: f.amount,
+        amount_paid: f.amount_paid,
+        fee_date: f.fee_date,
+        on_live_voucher: f.voucher_heads.some((vh) => vh.vouchers.status !== 'VOID'),
+      })),
+      new Date(),
+    );
 
     // On-time vs Late logic from all deposits allocations
     allDeposits.forEach((d) => {
@@ -3842,7 +3829,7 @@ export class StudentsService {
     // Format Fee Heads Tab
     const monthMap = new Map<number, any>();
     fees.forEach((f) => {
-      // Same rationale as the totalDue/totalPaid loop above — a discount isn't a
+      // A discount isn't a
       // fee the student owes, and showing its amount_paid grow as it's applied
       // would confusingly read as "the discount is now being paid".
       if ((f as any).is_discount) return;
@@ -3901,6 +3888,8 @@ export class StudentsService {
       is_latest: idx === 0,
       total_amount: Number(d.total_amount),
       excess_amount: Number(d.excess_amount ?? 0),
+      // TAFSD-668: the part of this deposit that paid the selected year's fees.
+      amount_in_year: depositAmountInYear(d.deposit_allocations as any, academicYear),
       allocations: d.deposit_allocations.map((a) => {
         const sf = a.student_fees as any;
         let feeTypeDescription: string;
@@ -3937,12 +3926,12 @@ export class StudentsService {
     return {
       student,
       stats: {
-        total_due: totalDue.toNumber(),
-        total_paid: totalPaid.toNumber(),
-        collection_rate: totalDue.gt(0) ? totalPaid.div(totalDue).mul(100).toNumber() : 0,
+        total_due: totals.total_due,
+        total_paid: totals.total_paid,
+        collection_rate: totals.total_due > 0 ? (totals.total_paid / totals.total_due) * 100 : 0,
         paid_on_time: paidOnTime.toNumber(),
         paid_late: paidLate.toNumber(),
-        still_outstanding: stillOutstanding.toNumber(),
+        still_outstanding: totals.still_outstanding,
         total_arrears_ever: totalArrearsEver,
         total_surcharges_charged: totalSurchargesCharged.toNumber(),
         total_surcharges_waived: totalSurchargesWaived.toNumber(),
@@ -3955,9 +3944,12 @@ export class StudentsService {
       deposits: formattedDeposits,
       // TAFSD-421: what reached this student's fees; an excess went to family credit.
       total_deposited_all_time: allDeposits.reduce((s, d) => s + Number(d.total_amount) - Number(d.excess_amount ?? 0), 0),
-      total_deposited_current_year: allDeposits
-        .filter(d => d.deposit_allocations.some(a => a.student_fees?.academic_year === academicYear || a.vouchers?.academic_year === academicYear))
-        .reduce((s, d) => s + Number(d.total_amount) - Number(d.excess_amount ?? 0), 0)
+      // TAFSD-668: by allocation, so a deposit is counted in the year whose
+      // fees it paid (and only that part of it).
+      total_deposited_current_year: allDeposits.reduce(
+        (s, d) => s + depositAmountInYear(d.deposit_allocations as any, academicYear),
+        0,
+      )
     };
   }
 

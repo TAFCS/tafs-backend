@@ -13,7 +13,7 @@ describe('FeesService.getFeeSummaryForParent', () => {
   let service: FeesService;
   let prisma: {
     students: { findFirst: jest.Mock };
-    student_fees: { aggregate: jest.Mock };
+    student_fees: { groupBy: jest.Mock };
   };
   let vouchersService: { findByStudentCC: jest.Mock };
 
@@ -27,7 +27,9 @@ describe('FeesService.getFeeSummaryForParent', () => {
         }),
       },
       student_fees: {
-        aggregate: jest.fn().mockResolvedValue({ _sum: { amount: 21000 } }),
+        groupBy: jest.fn().mockResolvedValue([
+          { is_discount: false, status: 'ISSUED', _sum: { amount: 21000, amount_paid: 0 } },
+        ]),
       },
     };
 
@@ -90,7 +92,43 @@ describe('FeesService.getFeeSummaryForParent', () => {
     const result = await service.getFeeSummaryForParent(12345, 1);
 
     expect(result.outstandingBalance).toBe(21000);
-    expect(result.totalPaid).toBe(21000);
+  });
+
+  // TAFSD-668 (CC 7165, voucher #14176): a whole-year voucher with a separate
+  // advance discount row, paid at the challan amount. Charged nets the
+  // discount; paid is heads' amount_paid minus the discount consumed, not
+  // vouchers' total_deposited (which a PAID voucher never carries).
+  it('nets a discount row out of charged and paid', async () => {
+    prisma.student_fees.groupBy.mockResolvedValue([
+      { is_discount: false, status: 'PAID', _sum: { amount: '286594.00', amount_paid: '286594.00' } },
+      { is_discount: true, status: 'DISCOUNT', _sum: { amount: '39656.00', amount_paid: '39656.00' } },
+    ]);
+    vouchersService.findByStudentCC.mockResolvedValue([
+      { id: 14176, status: 'PAID', total_balance: '0.00' },
+    ]);
+
+    const result = await service.getFeeSummaryForParent(12345, 1);
+
+    expect(result.totalCharged).toBe(246938);
+    expect(result.totalPaid).toBe(246938);
+    expect(result.outstandingBalance).toBe(0);
+    expect(prisma.student_fees.groupBy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ student_id: 12345, is_arrear_surcharge: false, academic_year: '2025-26' }),
+      }),
+    );
+  });
+
+  it('counts only the paid part of a WAIVED head as charged', async () => {
+    prisma.student_fees.groupBy.mockResolvedValue([
+      { is_discount: false, status: 'ISSUED', _sum: { amount: 20000, amount_paid: 0 } },
+      { is_discount: false, status: 'WAIVED', _sum: { amount: 15000, amount_paid: 5000 } },
+    ]);
+
+    const result = await service.getFeeSummaryForParent(12345, 1);
+
+    expect(result.totalCharged).toBe(25000);
+    expect(result.totalPaid).toBe(5000);
   });
 
   it('throws when student not linked to family', async () => {

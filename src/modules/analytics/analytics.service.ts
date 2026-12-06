@@ -45,10 +45,11 @@ export class AnalyticsService {
     //     student_fees.amount + amount_paid, plus voucher_arrear_surcharges
     //     (the late-payment penalties — a real, predictable line item from
     //     the moment a voucher carrying an arrear is generated). Legacy
-    //     is_arrear_surcharge rows and is_discount memo rows are excluded —
-    //     surcharges now live in their own table, and a discount row's
-    //     amount is already netted into the real fee head's `amount`, so
-    //     counting both would double the bill.
+    //     is_arrear_surcharge rows are excluded — surcharges now live in
+    //     their own table. A discount is its own row (stored positive) and
+    //     is NOT netted into the fee head's `amount`, so it is aggregated
+    //     separately and subtracted from billed, and its consumed
+    //     amount_paid from collected (backend CLAUDE.md rule 6, TAFSD-668).
     //   • CASH (what was actually banked): deposits.total_amount, keyed on
     //     deposit_date — the only timestamped ledger in the system. Reversed
     //     deposits are hard-deleted (see reverseDeposit/clearDeposit), so
@@ -66,9 +67,13 @@ export class AnalyticsService {
       ...feeFilter,
     };
 
-    const [feeAgg, surchargeAgg, cashAgg] = await Promise.all([
+    const [feeAgg, discountAgg, surchargeAgg, cashAgg] = await Promise.all([
       this.prisma.student_fees.aggregate({
         where: regularFeeWhere,
+        _sum: { amount: true, amount_paid: true },
+      }),
+      this.prisma.student_fees.aggregate({
+        where: { academic_year: currentYear, is_discount: true, ...feeFilter },
         _sum: { amount: true, amount_paid: true },
       }),
       // Surcharges are attributed by the *carrying voucher's* billing period
@@ -99,8 +104,14 @@ export class AnalyticsService {
       }),
     ]);
 
-    const expected = Number(feeAgg._sum?.amount || 0) + Number(surchargeAgg._sum?.amount || 0);
-    const collectedToDate = Number(feeAgg._sum?.amount_paid || 0) + Number(surchargeAgg._sum?.amount_paid || 0);
+    const expected =
+      Number(feeAgg._sum?.amount || 0) -
+      Number(discountAgg._sum?.amount || 0) +
+      Number(surchargeAgg._sum?.amount || 0);
+    const collectedToDate =
+      Number(feeAgg._sum?.amount_paid || 0) -
+      Number(discountAgg._sum?.amount_paid || 0) +
+      Number(surchargeAgg._sum?.amount_paid || 0);
     const outstanding = expected - collectedToDate;
     const collected = Number(cashAgg._sum?.total_amount || 0);
     const collectionRate = expected > 0 ? (collected / expected) * 100 : 0;
@@ -494,9 +505,14 @@ export class AnalyticsService {
     ]);
 
     // 2. Finance stats
-    const [feeAgg, surchargeAgg, cashAgg, vouchersIssued] = await Promise.all([
+    const [feeAgg, discountAgg, surchargeAgg, cashAgg, vouchersIssued] = await Promise.all([
       this.prisma.student_fees.aggregate({
         where: regularFeeWhere,
+        _sum: { amount: true, amount_paid: true },
+      }),
+      // TAFSD-668: a discount is its own row; subtracted below (rule 6).
+      this.prisma.student_fees.aggregate({
+        where: { academic_year: currentYear, is_discount: true, ...feeFilter },
         _sum: { amount: true, amount_paid: true },
       }),
       this.prisma.voucher_arrear_surcharges.aggregate({
@@ -528,8 +544,14 @@ export class AnalyticsService {
       }),
     ]);
 
-    const expected = Number(feeAgg._sum?.amount || 0) + Number(surchargeAgg._sum?.amount || 0);
-    const collectedToDate = Number(feeAgg._sum?.amount_paid || 0) + Number(surchargeAgg._sum?.amount_paid || 0);
+    const expected =
+      Number(feeAgg._sum?.amount || 0) -
+      Number(discountAgg._sum?.amount || 0) +
+      Number(surchargeAgg._sum?.amount || 0);
+    const collectedToDate =
+      Number(feeAgg._sum?.amount_paid || 0) -
+      Number(discountAgg._sum?.amount_paid || 0) +
+      Number(surchargeAgg._sum?.amount_paid || 0);
     const outstanding = expected - collectedToDate;
     const collected = Number(cashAgg._sum?.total_amount || 0);
     const collectionRate = expected > 0 ? (collected / expected) * 100 : 0;
