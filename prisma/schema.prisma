@@ -3600,7 +3600,22 @@ model exam_schedules {
   /// holder of the release grant turns it on. Starts only after a manual release.
   auto_release            Boolean                   @default(false)
   /// TAFSD-630: the message every automatic release on this schedule sends. Null: none.
+  /// TAFSD-630, superseded by app_card_message (TAFSD-676). Kept, no longer read.
   auto_release_message    String?                   @db.VarChar(500)
+  /// TAFSD-676: every word the parent app shows for this schedule, written by the
+  /// school and required. {PLACEHOLDERS} are filled per student (exam-app-texts.ts).
+  /// The push sent when a document is released, by hand or automatically.
+  app_push_title          String                    @default("{DOC} ready") @db.VarChar(80)
+  app_push_body           String                    @default("{STUDENT_FULL}'s {ASSESSMENT} {DOC} is in the app.") @db.VarChar(300)
+  /// On the released document's card and above the document.
+  app_card_message        String                    @default("Please check the papers, dates and timings.") @db.VarChar(500)
+  /// The card shown in a held document's place (TAFSD-664).
+  app_held_title          String                    @default("{DOC} on hold") @db.VarChar(80)
+  app_held_due            String                    @default("{STUDENT}'s {DOC} for {ASSESSMENT} is on hold: {AMOUNT_DUE} is due. Pay it and the {DOC} appears here automatically.") @db.VarChar(400)
+  app_held_due_unbilled   String                    @default("{STUDENT}'s {DOC} for {ASSESSMENT} is on hold: {AMOUNT_DUE} is due. A further {NOT_BILLED} has not been billed yet; please contact the school office about it.") @db.VarChar(400)
+  app_held_unbilled       String                    @default("{STUDENT}'s {DOC} for {ASSESSMENT} is on hold: {NOT_BILLED} in fees has not been billed yet. Please contact the school office.") @db.VarChar(400)
+  app_held_first_paper    String                    @default("First paper: {FIRST_PAPER}") @db.VarChar(80)
+  app_held_button         String                    @default("Pay fees") @db.VarChar(30)
   created_by              String?                   @db.VarChar(100)
   updated_by              String?                   @db.VarChar(100)
   created_at              DateTime                  @default(now()) @db.Timestamp(6)

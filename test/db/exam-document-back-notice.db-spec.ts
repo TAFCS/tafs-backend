@@ -8,6 +8,7 @@
  * returns the standard text per notice sheet. (react-pdf is stubbed here, so whether
  * a page spills onto a second sheet is checked by scripts/exam-back-notice-fit.ts.)
  */
+import { DEFAULT_APP_TEXTS } from '../../src/modules/exam-documents/exam-app-texts';
 import type { INestApplication } from '@nestjs/common';
 import type { JwtService } from '@nestjs/jwt';
 import type { PrismaService } from '../../prisma/prisma.service';
@@ -20,6 +21,7 @@ let jwt: JwtService;
 let admin: ReturnType<typeof client>;
 
 const body = (over: object = {}) => ({
+    ...DEFAULT_APP_TEXTS,
     campus_ids: [CAMPUS_A],
     academic_year: YEAR,
     title: 'FIRST SEMESTER ASSESSMENTS',

@@ -186,6 +186,69 @@ export class ExamScheduleUpsertDto {
     @MaxLength(200)
     back_notice_subtitle?: string;
 
+    /** TAFSD-676: required; {PLACEHOLDERS} are filled per student (exam-app-texts.ts). */
+    @ApiProperty({ description: 'Push title when a document is released', example: '{DOC} ready' })
+    @IsString()
+    @MinLength(1)
+    @MaxLength(80)
+    app_push_title!: string;
+
+    /** TAFSD-676: required; {PLACEHOLDERS} are filled per student (exam-app-texts.ts). */
+    @ApiProperty({ description: 'Push text when a document is released', example: "{STUDENT_FULL}'s {ASSESSMENT} {DOC} is in the app." })
+    @IsString()
+    @MinLength(1)
+    @MaxLength(300)
+    app_push_body!: string;
+
+    /** TAFSD-676: required; {PLACEHOLDERS} are filled per student (exam-app-texts.ts). */
+    @ApiProperty({ description: 'Message on the released document card and above the document', example: 'Please check the papers, dates and timings.' })
+    @IsString()
+    @MinLength(1)
+    @MaxLength(500)
+    app_card_message!: string;
+
+    /** TAFSD-676: required; {PLACEHOLDERS} are filled per student (exam-app-texts.ts). */
+    @ApiProperty({ description: 'On-hold card title', example: '{DOC} on hold' })
+    @IsString()
+    @MinLength(1)
+    @MaxLength(80)
+    app_held_title!: string;
+
+    /** TAFSD-676: required; {PLACEHOLDERS} are filled per student (exam-app-texts.ts). */
+    @ApiProperty({ description: 'On-hold card text when billed fees are due' })
+    @IsString()
+    @MinLength(1)
+    @MaxLength(400)
+    app_held_due!: string;
+
+    /** TAFSD-676: required; {PLACEHOLDERS} are filled per student (exam-app-texts.ts). */
+    @ApiProperty({ description: 'On-hold card text when billed fees are due and more are not billed yet' })
+    @IsString()
+    @MinLength(1)
+    @MaxLength(400)
+    app_held_due_unbilled!: string;
+
+    /** TAFSD-676: required; {PLACEHOLDERS} are filled per student (exam-app-texts.ts). */
+    @ApiProperty({ description: 'On-hold card text when only fees not billed yet are owed' })
+    @IsString()
+    @MinLength(1)
+    @MaxLength(400)
+    app_held_unbilled!: string;
+
+    /** TAFSD-676: required; {PLACEHOLDERS} are filled per student (exam-app-texts.ts). */
+    @ApiProperty({ description: 'On-hold card first-paper line', example: 'First paper: {FIRST_PAPER}' })
+    @IsString()
+    @MinLength(1)
+    @MaxLength(80)
+    app_held_first_paper!: string;
+
+    /** TAFSD-676: required; {PLACEHOLDERS} are filled per student (exam-app-texts.ts). */
+    @ApiProperty({ description: 'On-hold card pay button', example: 'Pay fees' })
+    @IsString()
+    @MinLength(1)
+    @MaxLength(30)
+    app_held_button!: string;
+
     @ApiPropertyOptional({ example: '7:45 AM', description: 'TAFSD-632: when students must report, printed as REPORT BY on every statement of entry. Empty: a dash.' })
     @IsOptional()
     @IsString()
