@@ -27,8 +27,15 @@ export function buildGraduationFilterWhere(
   if (graduatedFromClassIds?.length) {
     conditions.push({ graduated_from_class_id: { in: graduatedFromClassIds } });
   }
-  if (yearRange) {
-    conditions.push({ graduated_academic_year: yearRange });
+  // TAFSD-674: Financial Reports send several years comma-joined.
+  const years = (yearRange ?? '')
+    .split(',')
+    .map((y) => y.trim())
+    .filter(Boolean);
+  if (years.length === 1) {
+    conditions.push({ graduated_academic_year: years[0] });
+  } else if (years.length > 1) {
+    conditions.push({ graduated_academic_year: { in: years } });
   }
   if (conditions.length) conditions.push({ status: student_status.GRADUATED });
   return conditions;

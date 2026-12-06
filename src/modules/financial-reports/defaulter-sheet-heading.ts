@@ -181,7 +181,8 @@ export function defaulterFilterLines(
     lines.push(query.is_complementary ? 'COMPLEMENTARY STUDENTS ONLY' : 'EXCLUDING COMPLEMENTARY STUDENTS');
   if (query.graduated_from_class_id?.length)
     lines.push(`GRADUATED FROM: ${named(query.graduated_from_class_id, names.classes)}`);
-  if (query.graduated_year_range) lines.push(`GRADUATED ${query.graduated_year_range.replace('-', '–')}`);
+  if (query.graduated_year_range)
+    lines.push(`GRADUATED ${query.graduated_year_range.split(',').map((y) => y.replace('-', '–')).join(', ')}`);
   if (query.cc != null) lines.push(`C.C. ${query.cc}`);
   lines.push(...extraLines);
 

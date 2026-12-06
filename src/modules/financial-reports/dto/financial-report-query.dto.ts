@@ -94,10 +94,13 @@ export class FinancialReportQueryDto {
   @IsInt({ each: true })
   graduated_from_class_id?: number[];
 
-  /** Graduation academic-year range, "YYYY-YYYY" — see buildGraduationFilterWhere. */
+  /** Graduation academic-year ranges, "YYYY-YYYY", comma-joined for several
+   *  (TAFSD-674: every filter is multi-select) — see buildGraduationFilterWhere. */
   @IsOptional()
   @IsString()
-  @Matches(/^\d{4}-\d{4}$/, { message: 'graduated_year_range must be in YYYY-YYYY format' })
+  @Matches(/^\d{4}-\d{4}(,\d{4}-\d{4})*$/, {
+    message: 'graduated_year_range must be YYYY-YYYY, comma-joined for several years',
+  })
   graduated_year_range?: string;
 
   @IsOptional()
@@ -198,10 +201,13 @@ export class ListFeeMatrixQueryDto {
   @IsInt({ each: true })
   graduated_from_class_id?: number[];
 
-  /** Graduation academic-year range, "YYYY-YYYY" — see buildGraduationFilterWhere. */
+  /** Graduation academic-year ranges, "YYYY-YYYY", comma-joined for several
+   *  (TAFSD-674: every filter is multi-select) — see buildGraduationFilterWhere. */
   @IsOptional()
   @IsString()
-  @Matches(/^\d{4}-\d{4}$/, { message: 'graduated_year_range must be in YYYY-YYYY format' })
+  @Matches(/^\d{4}-\d{4}(,\d{4}-\d{4})*$/, {
+    message: 'graduated_year_range must be YYYY-YYYY, comma-joined for several years',
+  })
   graduated_year_range?: string;
 
   @IsOptional()
@@ -293,10 +299,13 @@ export class StudentScopeFilterQueryDto {
   @IsInt({ each: true })
   graduated_from_class_id?: number[];
 
-  /** Graduation academic-year range, "YYYY-YYYY" — see buildGraduationFilterWhere. */
+  /** Graduation academic-year ranges, "YYYY-YYYY", comma-joined for several
+   *  (TAFSD-674: every filter is multi-select) — see buildGraduationFilterWhere. */
   @IsOptional()
   @IsString()
-  @Matches(/^\d{4}-\d{4}$/, { message: 'graduated_year_range must be in YYYY-YYYY format' })
+  @Matches(/^\d{4}-\d{4}(,\d{4}-\d{4})*$/, {
+    message: 'graduated_year_range must be YYYY-YYYY, comma-joined for several years',
+  })
   graduated_year_range?: string;
 
   @IsOptional()
