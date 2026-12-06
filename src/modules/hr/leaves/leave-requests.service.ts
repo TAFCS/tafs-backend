@@ -16,6 +16,7 @@ import { EmployeeProfileResolverService } from '../employee-profile-resolver.ser
 import {
   CreateLeaveRequestDto,
   ListLeaveRequestsQueryDto,
+  MarkLeaveDto,
   ReviewLeaveRequestDto,
   RevokeLeaveRequestDto,
 } from './dto/leave-requests.dto';
@@ -24,6 +25,7 @@ import { ScopeService } from '../../../common/scope/scope.service';
 import { isPermanentForLeave, monthsUntilPermanent } from '../employees/employment-permanence.util';
 import { leaveTypeRules, payCycleOf, payCyclesBetween, type LeaveTypeRules, type PayCycle } from './leave-type-rules';
 import { assertMayChangeEmployee } from '../../../common/auth/super-admin';
+import { cycleLabel } from '../installment-cycles.util';
 
 /**
  * TAFSD-461: leave types no longer offered. Existing requests and attendance
@@ -59,7 +61,21 @@ const LEAVE_INCLUDE = {
     },
   },
   reviewer: { select: { id: true, full_name: true } },
+  // TAFSD-624: who entered it, when HR put the employee on leave themselves.
+  enterer: { select: { id: true, full_name: true } },
 } satisfies Prisma.leave_requestsInclude;
+
+/** TAFSD-624: the order leave types are offered in. */
+const LEAVE_TYPE_ORDER = ['SICK', 'CASUAL', 'UNPAID'];
+const byLeaveTypeOrder = (a: { code: string }, b: { code: string }) =>
+  (LEAVE_TYPE_ORDER.indexOf(a.code) === -1 ? 99 : LEAVE_TYPE_ORDER.indexOf(a.code)) -
+  (LEAVE_TYPE_ORDER.indexOf(b.code) === -1 ? 99 : LEAVE_TYPE_ORDER.indexOf(b.code));
+
+/** "Casual Leave" or "Casual" → "Casual Leave", never "Casual Leave leave". */
+const leaveLabel = (name: string) => (/\bleave$/i.test(name.trim()) ? name.trim() : `${name.trim()} leave`);
+
+/** TAFSD-624: the longest range HR can mark in one go. */
+const MAX_MARK_DAYS = 366;
 
 @Injectable()
 export class LeaveRequestsService {
@@ -195,12 +211,7 @@ export class LeaveRequestsService {
         };
       }),
     );
-    const typeOrder = ['SICK', 'CASUAL', 'UNPAID'];
-    leaveTypes.sort(
-      (a, b) =>
-        (typeOrder.indexOf(a.code) === -1 ? 99 : typeOrder.indexOf(a.code)) -
-        (typeOrder.indexOf(b.code) === -1 ? 99 : typeOrder.indexOf(b.code)),
-    );
+    leaveTypes.sort(byLeaveTypeOrder);
     return {
       employeeId: profile.id,
       isPermanentEmployee,
@@ -497,6 +508,274 @@ export class LeaveRequestsService {
     return updated;
   }
 
+  // ── TAFSD-624: HR puts an employee on leave without a request ──────────
+
+  /** Every leave type HR can mark: all but the retired ones, with their rules for the form. */
+  async markableLeaveTypes() {
+    const types = await this.prisma.leave_types.findMany({
+      select: { id: true, code: true, name: true, is_paid: true },
+    });
+    return types
+      .filter((t) => !RETIRED_LEAVE_CODES.has(t.code))
+      .map((t) => {
+        const rules = leaveTypeRules(t.code);
+        return {
+          ...t,
+          // Sick leave is paid or unpaid by HR's choice (TAFSD-462).
+          paid_choice: t.code === 'SICK',
+          single_day: rules?.singleDay ?? false,
+          max_per_pay_cycle: rules?.maxPerPayCycle ?? null,
+          permanent_only: rules?.permanentOnly ?? false,
+        };
+      })
+      .sort(byLeaveTypeOrder);
+  }
+
+  /** What marking this leave would do, and what stands in its way. Saves nothing. */
+  async checkMarkLeave(dto: MarkLeaveDto, user: IJwtStaffPayload) {
+    const plan = await this.planMarkLeave(dto, user);
+    return {
+      employee: {
+        id: plan.employee.id,
+        full_name: plan.employee.full_name,
+        employee_code: plan.employee.employee_code,
+      },
+      leave_type: { code: plan.leaveType.code, name: plan.leaveType.name },
+      start_date: this.formatDate(plan.start),
+      end_date: this.formatDate(plan.end),
+      is_paid: plan.isPaid,
+      working_days: plan.days.working,
+      manual_days: plan.days.manual,
+      /** Refused outright: nothing HR ticks gets past these. */
+      blocking: plan.blocking,
+      /** Leave-type rules it breaks: HR may enter it anyway with overrideRules. */
+      rule_issues: plan.ruleIssues,
+    };
+  }
+
+  /**
+   * Saves the leave already approved, with HR recorded as who entered and
+   * approved it, then writes attendance exactly as approving a request does.
+   * The employee is notified, and HR can revoke it like any approved leave.
+   */
+  async markLeave(dto: MarkLeaveDto, user: IJwtStaffPayload) {
+    const plan = await this.planMarkLeave(dto, user);
+    const reason = dto.reason?.trim();
+    if (!reason) throw new BadRequestException('Reason is required');
+    if (plan.blocking.length) throw new BadRequestException(plan.blocking.join(' '));
+    if (plan.isPaid === null) {
+      throw new BadRequestException('Choose Paid or Unpaid for sick leave');
+    }
+    if (plan.ruleIssues.length && dto.overrideRules !== true) {
+      throw new BadRequestException(
+        `${plan.ruleIssues.join(' ')} Confirm the override to enter it anyway.`,
+      );
+    }
+
+    const now = new Date();
+    const created = await this.prisma.leave_requests.create({
+      data: {
+        employee_id: plan.employee.id,
+        leave_type_id: plan.leaveType.id,
+        start_date: plan.start,
+        end_date: plan.end,
+        reason,
+        status: LeaveRequestStatus.APPROVED,
+        is_paid: plan.isPaid,
+        reviewed_by: user.sub,
+        reviewed_at: now,
+        entered_by: user.sub,
+      },
+      include: LEAVE_INCLUDE,
+    });
+
+    let attendanceDays: number;
+    try {
+      attendanceDays = await this.attendanceSync.syncApprovedLeaveToAttendance(created.id);
+    } catch (err) {
+      // Undo any day already written, then the leave itself.
+      await this.attendanceSync.revertLeaveAttendance(created.id);
+      await this.prisma.leave_requests.delete({ where: { id: created.id } });
+      throw err;
+    }
+
+    const overridden = plan.ruleIssues.length ? plan.ruleIssues : [];
+    void this.auditLogs.log({
+      entity_type: 'LEAVE_REQUEST',
+      entity_id: String(created.id),
+      action: 'CREATED',
+      field: 'status',
+      new_value: 'APPROVED',
+      changed_by: auditActorLabel(user),
+      note: [
+        `Entered by HR: ${leaveLabel(plan.leaveType.name)} for ${this.employeeLabel(plan.employee)}, ${this.dateRangeLabel(plan.start, plan.end)}, ${plan.isPaid ? 'paid' : 'unpaid'}.`,
+        `Reason: "${reason}".`,
+        `${attendanceDays} working day${attendanceDays === 1 ? '' : 's'} marked in attendance.`,
+        overridden.length ? `Rules overridden: ${overridden.join(' ')}` : null,
+      ]
+        .filter(Boolean)
+        .join(' '),
+    });
+
+    void this.notifyEmployeeReview(
+      created,
+      'entered',
+      created.id,
+      reason,
+      plan.leaveType.code === 'SICK' ? `${plan.isPaid ? 'paid' : 'unpaid'}` : undefined,
+    );
+
+    return { ...created, attendance_days: attendanceDays, overridden_rules: overridden };
+  }
+
+  private async planMarkLeave(dto: MarkLeaveDto, user: IJwtStaffPayload) {
+    const employee = await this.prisma.employee_profiles.findUnique({
+      where: { id: dto.employeeId },
+      select: {
+        id: true,
+        full_name: true,
+        employee_code: true,
+        campus_id: true,
+        segment_id: true,
+        department_id: true,
+        staff_category_id: true,
+        is_permanent_employee: true,
+        employment_subtype: true,
+        join_date: true,
+        departments: { select: { name: true } },
+      },
+    });
+    if (!employee) throw new NotFoundException('Employee not found');
+    this.assertCampusAccess(user, employee.campus_id);
+    this.scope.assertEmployee(user, employee);
+    // Nobody marks their own leave, and only a super admin marks a super admin's.
+    await assertMayChangeEmployee(this.prisma, user, employee.id, 'leave');
+
+    const leaveType = await this.prisma.leave_types.findUnique({
+      where: { code: dto.leaveTypeCode.trim().toUpperCase() },
+      select: { id: true, code: true, name: true, is_paid: true },
+    });
+    if (!leaveType) throw new BadRequestException('Invalid leave type');
+    if (RETIRED_LEAVE_CODES.has(leaveType.code)) {
+      throw new BadRequestException(`${leaveType.name} leave is no longer offered`);
+    }
+
+    const start = this.parseDate(dto.startDate);
+    const end = this.parseDate(dto.endDate);
+    if (end < start) throw new BadRequestException('End date must be on or after start date');
+    if ((end.getTime() - start.getTime()) / 86_400_000 + 1 > MAX_MARK_DAYS) {
+      throw new BadRequestException(`A leave can cover at most ${MAX_MARK_DAYS} days`);
+    }
+
+    const isPaid =
+      leaveType.code === 'SICK' ? (dto.isPaid === undefined ? null : dto.isPaid) : leaveType.is_paid;
+
+    const blocking: string[] = [];
+    if (!employee.campus_id) {
+      blocking.push('This employee has no campus assigned, so attendance cannot be marked.');
+    }
+
+    const overlap = await this.prisma.leave_requests.findFirst({
+      where: {
+        employee_id: employee.id,
+        status: { in: [LeaveRequestStatus.PENDING, LeaveRequestStatus.APPROVED] },
+        start_date: { lte: end },
+        end_date: { gte: start },
+      },
+      select: { start_date: true, end_date: true, status: true, leave_types: { select: { name: true } } },
+      orderBy: { start_date: 'asc' },
+    });
+    if (overlap) {
+      const range = this.dateRangeLabel(overlap.start_date, overlap.end_date);
+      blocking.push(
+        overlap.status === LeaveRequestStatus.PENDING
+          ? `This employee has a pending ${leaveLabel(overlap.leave_types.name).toLowerCase()} request for ${range}. Approve or reject it instead.`
+          : `This employee is already on ${leaveLabel(overlap.leave_types.name).toLowerCase()} for ${range}.`,
+      );
+    }
+
+    // Past dates are fine until that cycle's payroll is finalised for this employee.
+    const finalized = await this.prisma.payroll_run_lines.findFirst({
+      where: {
+        employee_id: employee.id,
+        finalized_at: { not: null },
+        payroll_runs: { is_test: false, period_start: { lte: end }, period_end: { gte: start } },
+      },
+      select: { payroll_runs: { select: { period_start: true } } },
+      orderBy: { payroll_runs: { period_start: 'desc' } },
+    });
+    if (finalized) {
+      blocking.push(
+        `Payroll for the ${cycleLabel(finalized.payroll_runs.period_start)} cycle is already finalised for this employee. Un-finalise it first, or choose later dates.`,
+      );
+    }
+
+    const days = employee.campus_id
+      ? await this.attendanceSync.previewLeaveDays(employee.id, employee.campus_id, start, end)
+      : { working: [], manual: [] };
+
+    const ruleIssues = await this.markRuleIssues(leaveType, employee, start, end);
+    return { employee, leaveType, start, end, isPaid, blocking, ruleIssues, days };
+  }
+
+  /**
+   * TAFSD-624: the leave-type rules (leave-type-rules.ts) an HR-entered leave
+   * breaks. HR may override them (Aawaiz, 6 Dec 2026), so they are listed for
+   * a warning rather than thrown like assertTypeLimits does. Only approved
+   * leaves count toward the pay-cycle limit, as on approval.
+   */
+  async markRuleIssues(
+    leaveType: { id: number; code: string; name: string },
+    employee: PermanenceProfile & { id: number },
+    start: Date,
+    end: Date,
+  ): Promise<string[]> {
+    const rules = leaveTypeRules(leaveType.code);
+    if (!rules) return [];
+    const name = leaveLabel(leaveType.name);
+    const issues: string[] = [];
+
+    if (rules.permanentOnly && !this.isPermanentEmployee(employee)) {
+      issues.push(
+        employee.employment_subtype === EmploymentSubtype.CONTRACTUAL
+          ? `${name} is only for permanent staff, and this employee is on contract.`
+          : `${name} is only for permanent staff, and this employee is not marked permanent.`,
+      );
+    }
+    if (rules.singleDay && start.getTime() !== end.getTime()) {
+      issues.push(`${name} is for one day only; this covers ${this.dateRangeLabel(start, end)}.`);
+    }
+    if (rules.maxPerPayCycle) {
+      for (const cycle of payCyclesBetween(start, end)) {
+        const taken = await this.prisma.leave_requests.findMany({
+          where: {
+            employee_id: employee.id,
+            leave_type_id: leaveType.id,
+            status: LeaveRequestStatus.APPROVED,
+            start_date: { lte: cycle.end },
+            end_date: { gte: cycle.start },
+          },
+          select: { start_date: true },
+          orderBy: { start_date: 'asc' },
+          take: rules.maxPerPayCycle,
+        });
+        if (taken.length >= rules.maxPerPayCycle) {
+          const limit = rules.maxPerPayCycle === 1 ? 'once' : `${rules.maxPerPayCycle} times`;
+          issues.push(
+            `${name} is limited to ${limit} per pay cycle (26th to 25th); this employee already has an approved ${name.toLowerCase()} on ${this.formatDate(taken[0].start_date)} in the ${cycle.label} cycle.`,
+          );
+        }
+      }
+    }
+    return issues;
+  }
+
+  private dateRangeLabel(start: Date, end: Date): string {
+    return start.getTime() === end.getTime()
+      ? this.formatDate(start)
+      : `${this.formatDate(start)} to ${this.formatDate(end)}`;
+  }
+
   private validateTypeRules(
     code: string,
     dto: CreateLeaveRequestDto,
@@ -734,7 +1013,7 @@ export class LeaveRequestsService {
    */
   private async notifyEmployeeReview(
     existing: Prisma.leave_requestsGetPayload<{ include: typeof LEAVE_INCLUDE }>,
-    outcome: 'approved' | 'rejected' | 'revoked',
+    outcome: 'approved' | 'rejected' | 'revoked' | 'entered',
     id: number,
     reason?: string | null,
     decisionLabel?: string,
@@ -749,6 +1028,9 @@ export class LeaveRequestsService {
       approved: { title: 'Leave request approved', body: 'Your {leave_type} request for {dates} was {decision}.' },
       rejected: { title: 'Leave request rejected', body: 'Your {leave_type} request for {dates} was rejected.{reason_clause}' },
       revoked: { title: 'Leave request revoked', body: 'Your approved {leave_type} for {dates} was revoked.{reason_clause}' },
+      // TAFSD-624: HR put the employee on leave without a request from them.
+      // {decision} is "paid" / "unpaid" for sick leave, else "entered".
+      entered: { title: 'Leave marked by HR', body: 'HR marked {leave_type} for you for {dates}.{reason_clause}' },
     }[outcome];
     const day = (d: Date) => d.toISOString().slice(0, 10);
     const start = day(existing.start_date);

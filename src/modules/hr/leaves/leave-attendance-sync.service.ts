@@ -77,6 +77,39 @@ export class LeaveAttendanceSyncService {
     return synced;
   }
 
+  /**
+   * TAFSD-624: the days a leave over start..end would mark, without writing
+   * anything: the same calendar check and MANUAL skip as
+   * syncApprovedLeaveToAttendance. `manual` lists working days HR already set
+   * by hand, which the leave leaves alone.
+   */
+  async previewLeaveDays(
+    employeeId: number,
+    campusId: number,
+    start: Date,
+    end: Date,
+  ): Promise<{ working: string[]; manual: string[] }> {
+    const dates = this.expandDateRange(start, end);
+    const manualRows = await this.prisma.attendance_staff_daily.findMany({
+      where: {
+        employee_id: employeeId,
+        date: { gte: dates[0], lte: dates[dates.length - 1] },
+        source: AttendanceSource.MANUAL,
+      },
+      select: { date: true },
+    });
+    const manualSet = new Set(manualRows.map((r) => r.date.toISOString().slice(0, 10)));
+    const working: string[] = [];
+    const manual: string[] = [];
+    for (const date of dates) {
+      const resolved = await this.calendarResolver.resolveStaffDay(employeeId, campusId, date);
+      if (!resolved.isWorkingDay) continue;
+      const key = date.toISOString().slice(0, 10);
+      (manualSet.has(key) ? manual : working).push(key);
+    }
+    return { working, manual };
+  }
+
   async revertLeaveAttendance(requestId: number): Promise<number> {
     const notes = this.leaveNote(requestId);
     const deleted = await this.prisma.attendance_staff_daily.deleteMany({

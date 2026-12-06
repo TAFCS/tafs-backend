@@ -37,7 +37,7 @@ const tile = (id: string) => TILES_MANIFEST.find((t) => t.id === id)!;
 const effectiveTiles: EffectiveTile[] = TILES_MANIFEST.map((t) => ({
   id: t.id,
   capabilities: t.capabilities,
-  actions: t.actions?.map((a) => ({ id: a.id, default: !!a.default, implies: a.implies ?? [] })),
+  actions: t.actions?.map((a) => ({ id: a.id, default: !!a.default, implies: a.implies ?? [], explicitOnly: a.explicitOnly })),
   legacyFullAccessCapabilities: t.legacyFullAccessCapabilities,
 }));
 const base = {
@@ -716,9 +716,28 @@ describe('Scope on the policy tiles', () => {
         role: StaffRole.CAMPUS_ADMIN,
         roleKeys: ['hr.leave.approve'],
       });
-      for (const a of leaveTile.actions!) {
+      for (const a of leaveTile.actions!.filter((x) => !x.explicitOnly)) {
         expect(r.actionIds).toContain(actionKey('attendance.leave_requests', a.id));
       }
+    });
+
+    it('TAFSD-624: mark_leave is default-deny, only an explicit tick confers it', () => {
+      expect(leaveTile.actions!.find((a) => a.id === 'mark_leave')?.explicitOnly).toBe(true);
+      const bridged = computeEffectiveAccess({
+        ...base,
+        role: StaffRole.CAMPUS_ADMIN,
+        roleKeys: ['hr.leave.approve'],
+      });
+      expect(bridged.actionIds).toContain(actionKey('attendance.leave_requests', 'approve'));
+      expect(bridged.actionIds).not.toContain(actionKey('attendance.leave_requests', 'mark_leave'));
+
+      const ticked = computeEffectiveAccess({
+        ...base,
+        role: StaffRole.CAMPUS_ADMIN,
+        roleKeys: ['hr.leave.approve'],
+        userActionGrants: [{ tileId: 'attendance.leave_requests', actionId: 'mark_leave', allow: true }],
+      });
+      expect(ticked.actionIds).toContain(actionKey('attendance.leave_requests', 'mark_leave'));
     });
 
     it('gates review and revoke routes on their respective actions', () => {
@@ -735,12 +754,18 @@ describe('Scope on the policy tiles', () => {
       expect(meta(p, 'revoke')?.actionKeys).toEqual([
         actionKey('attendance.leave_requests', 'approve'),
       ]);
+      for (const route of ['markTypes', 'checkMark', 'mark']) {
+        expect(meta(p, route)?.actionKeys).toEqual([
+          actionKey('attendance.leave_requests', 'mark_leave'),
+        ]);
+      }
 
       const guards: unknown[] = Reflect.getMetadata('__guards__', LeaveRequestsController) ?? [];
       expect(guards).toContain(TileActionGuard);
       keysExist([
         'attendance.leave_requests#view',
         'attendance.leave_requests#approve',
+        'attendance.leave_requests#mark_leave',
       ]);
     });
 
