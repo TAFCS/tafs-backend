@@ -394,6 +394,12 @@ export class ExamRosterQueryDto {
     @IsOptional()
     @Transform(toIntArray)
     @IsInt({ each: true })
+    campus_ids?: number[];
+
+    @ApiPropertyOptional({ type: [Number] })
+    @IsOptional()
+    @Transform(toIntArray)
+    @IsInt({ each: true })
     class_ids?: number[];
 
     @ApiPropertyOptional({ type: [Number] })

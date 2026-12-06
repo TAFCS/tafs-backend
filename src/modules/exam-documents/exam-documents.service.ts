@@ -1261,6 +1261,7 @@ export class ExamDocumentsService {
                             { cc: { in: docs.filter((d) => classIds.includes(d.class_id)).map((d) => d.student_id) } },
                         ],
                     },
+                    ...(query.campus_ids?.length ? [{ campus_id: { in: query.campus_ids } }] : []),
                     ...(query.section_ids?.length ? [{ section_id: { in: query.section_ids } }] : []),
                     ...(searchCcs ? [{ cc: { in: searchCcs } }] : []),
                 ],
