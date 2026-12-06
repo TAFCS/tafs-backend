@@ -239,6 +239,30 @@ export class ExamDocumentsController {
         );
     }
 
+    /** TAFSD-677: before ':id'-style routes below, like the issue route above it. */
+    @Post('schedules/:id/documents/print')
+    @HttpCode(HttpStatus.OK)
+    @ApiOperation({
+        summary: 'Print issued documents exactly as they were issued: the original ISSUED BY name and time, not now. Counts as a print',
+    })
+    @RequireAction('student.exam_documents#issue')
+    async printAsIssued(
+        @Param('id', ParseIntPipe) id: number,
+        @Body() dto: ExamUnissueDto,
+        @CurrentUser() user: IJwtStaffPayload,
+        @Res() res: Response,
+    ) {
+        const out = await this.service.printAsIssued(id, dto, user);
+        res.set({
+            'Content-Type': 'application/pdf',
+            'Content-Disposition': `attachment; filename="${out.filename}"`,
+            'Content-Length': out.buffer.length,
+            'X-Printed-Count': String(out.printed),
+            'Access-Control-Expose-Headers': 'Content-Disposition, X-Printed-Count',
+        });
+        res.status(HttpStatus.OK).end(out.buffer);
+    }
+
     // TAFSD-543: the report of each Issue run. Read-only, so it sits under #view
     // like the roster, which already shows the same dues.
     @Get('schedules/:id/runs')

@@ -2484,6 +2484,44 @@ export class ExamDocumentsService {
     }
 
     /**
+     * TAFSD-677: print documents exactly as they were issued: the same papers and
+     * serial, and the ISSUED BY name and time of their first issue, not of this
+     * print (a reprint stamps now and whoever reprints). Only students holding a
+     * document from this schedule are printed; it counts as a print.
+     */
+    async printAsIssued(id: number, dto: ExamUnissueDto, user: Staff): Promise<{ buffer: Buffer; filename: string; printed: number }> {
+        const schedule = await this.loadSchedule(id, user);
+        const ccs = [...new Set(dto.student_ids)];
+        const students = await this.loadStudents(ccs, user);
+        const docs = await this.prisma.exam_documents.findMany({
+            where: { schedule_id: id, student_id: { in: [...students.keys()] } },
+        });
+        if (!docs.length) throw new NotFoundException('None of these students holds a document from this schedule');
+        const names = new Map<string, string>();
+        for (const by of new Set(docs.map((d) => d.issued_by))) names.set(by, await this.issuerName(by));
+        const stamps = new Map(docs.map((d) => [d.student_id, { at: d.issued_at, by: names.get(d.issued_by)! }]));
+        const { buffer } = await this.render(schedule, docs, students, this.by(user), stamps);
+        const now = new Date();
+        await this.prisma.exam_documents.updateMany({
+            where: { id: { in: docs.map((d) => d.id) } },
+            data: { print_count: { increment: 1 }, last_printed_at: now },
+        });
+        for (const d of docs) {
+            await this.auditLogs.log({
+                entity_type: 'EXAM_DOCUMENT',
+                entity_id: String(d.id),
+                action: 'UPDATED',
+                field: 'PRINTED_AS_ISSUED',
+                new_value: `Printed as issued (${d.issued_by}, ${d.issued_at.toISOString()})`,
+                changed_by: this.by(user),
+                student_id: d.student_id,
+            });
+        }
+        const single = docs.length === 1 ? students.get(docs[0].student_id) : undefined;
+        return { buffer, filename: this.filename(schedule, single), printed: docs.length };
+    }
+
+    /**
      * TAFSD-630: print a document a deposit just issued with "Don't release yet", at
      * the counter. Only a held one (issued by a payment, not released): anything else
      * is printed from Exam Documents, under its own grant.
@@ -2779,6 +2817,8 @@ export class ExamDocumentsService {
         docs: { student_id: number; class_id: number; section_id: number | null; campus_id: number; serial_no: number; issued_at: Date; doc_type: string }[],
         students: Map<number, StudentRow>,
         issuedBy: string,
+        /** TAFSD-677: per student, the time and name to print instead of now and issuedBy. */
+        stamps?: Map<number, { at: Date; by: string }>,
     ): Promise<{ buffer: Buffer; photos: Map<number, string | null> }> {
         const generatedAt = new Date();
         // TAFSD-657: each document prints the campus it was issued for. Those are the schedule's own
@@ -2817,7 +2857,7 @@ export class ExamDocumentsService {
                 classNames,
                 sections,
                 photos,
-                { at: generatedAt, by: issuedBy },
+                stamps?.get(d.student_id) ?? { at: generatedAt, by: issuedBy },
                 papersForStudent(
                     schedule.exam_schedule_papers,
                     d.class_id,
