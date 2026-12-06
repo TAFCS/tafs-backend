@@ -5,6 +5,7 @@ import { VouchersService } from '../vouchers/vouchers.service';
 import { ScopeService } from '../../common/scope/scope.service';
 import type { IJwtStaffPayload } from '../auth/interfaces/jwt-payload.interface';
 import { SubmitStudentFeesDto } from './dto/submit-student-fees.dto';
+import { parentFeeTotals } from './parent-fee-summary';
 
 @Injectable()
 export class FeesService {
@@ -68,24 +69,24 @@ export class FeesService {
 
     const academicYear = student.academic_year;
 
-    // 2. Total fees charged this academic year
-    const totalCharged = await this.prisma.student_fees.aggregate({
+    // 2. Charged and paid this academic year, net of discount rows
+    // (TAFSD-668, parent-fee-summary.ts). Legacy arrear-surcharge rows stay
+    // out, as on the Fee Heads report.
+    const groups = await this.prisma.student_fees.groupBy({
+      by: ['is_discount', 'status'],
       where: {
         student_id: studentCc,
+        is_arrear_surcharge: false,
         ...(academicYear ? { academic_year: academicYear } : {}),
       },
-      _sum: { amount: true },
+      _sum: { amount: true, amount_paid: true },
     });
+    const { totalCharged, totalPaid } = parentFeeTotals(groups);
 
     // 3. Normalized vouchers (includes arrear surcharge in total_balance)
     const vouchers = await this.vouchersService.findByStudentCC(
       studentCc,
       familyId,
-    );
-
-    const totalPaid = vouchers.reduce(
-      (sum, v) => sum + Number((v as any).total_deposited ?? 0),
-      0,
     );
 
     const unpaidVouchers = vouchers.filter(
@@ -98,7 +99,7 @@ export class FeesService {
 
     return {
       academicYear,
-      totalCharged: Number(totalCharged._sum.amount ?? 0),
+      totalCharged,
       totalPaid,
       outstandingBalance,
       hasOverdue: outstandingBalance > 0,
