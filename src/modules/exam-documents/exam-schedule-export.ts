@@ -125,25 +125,38 @@ export function sessionHeading(academicYear: string, layout: ScheduleLayout = 'S
 /**
  * Papers into printed rows. Normally a row is one date and time; on a layout
  * with a timing column per class (O Levels) a row is one date and each class
- * keeps its own time. Two papers of a class in one row are joined with " / ".
+ * keeps its own time. TAFSD-686: a class's second paper in the same slot opens
+ * another row under the first, never " / " in one cell (an A Level schedule has
+ * several papers per class on one day).
  */
 export function scheduleRows(papers: ScheduleSheetPaper[], timingPerClass: boolean): ScheduleSheetRow[] {
-    const rows = new Map<string, ScheduleSheetRow>();
+    const slots = new Map<string, ScheduleSheetRow[]>();
+    const out: ScheduleSheetRow[] = [];
     for (const p of papers) {
         const date = p.date.slice(0, 10);
         const time = p.time.trim();
         const key = timingPerClass ? date : `${date}|${time}`;
-        let row = rows.get(key);
+        const slot = slots.get(key) ?? slots.set(key, []).get(key)!;
+        let row = slot.find((r) => !r.cells[p.class_id]);
         if (!row) {
             row = { date, time, cells: {} };
-            rows.set(key, row);
+            slot.push(row);
+            out.push(row);
         }
-        const prev = row.cells[p.class_id];
-        row.cells[p.class_id] = prev
-            ? { subject: `${prev.subject} / ${p.subject.trim()}`, time: prev.time === time ? time : `${prev.time} / ${time}` }
-            : { subject: p.subject.trim(), time };
+        row.cells[p.class_id] = { subject: p.subject.trim(), time };
     }
-    return [...rows.values()].sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time));
+    return out.sort((a, b) => a.date.localeCompare(b.date) || startMinutes(a.time) - startMinutes(b.time));
+}
+
+/**
+ * When a time like "11:15 - 12:30" starts, in minutes, for ordering a day's rows. School times carry no
+ * AM / PM, so 1:00 to 6:59 is the afternoon. A time with no clock reading sorts last, in its saved order.
+ */
+export function startMinutes(time: string): number {
+    const m = /(\d{1,2})[:.](\d{2})/.exec(time);
+    if (!m) return 24 * 60;
+    const h = Number(m[1]);
+    return (h >= 1 && h < 7 ? h + 12 : h) * 60 + Number(m[2]);
 }
 
 /** Rough row height for wrapped text across `widthChars` characters of column. */

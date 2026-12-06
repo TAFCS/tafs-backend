@@ -6,6 +6,7 @@ import {
     ScheduleSheetInput,
     scheduleHeading,
     scheduleRows,
+    startMinutes,
     segmentHeading,
     sessionHeading,
     sheetNames,
@@ -60,11 +61,37 @@ describe('TAFSD-524 exam schedule export', () => {
             { class_id: 14, date: '2026-12-11', time: '12:00 - 1:30', subject: 'CHEMISTRY P1' },
             { class_id: 12, date: '2026-12-11', time: '8:00 – 11:30', subject: 'URDU' },
         ];
+        // TAFSD-686: a class's second paper on the day opens a second row, never " / " in one cell.
         const perClass = scheduleRows(papers, true);
-        expect(perClass).toHaveLength(1);
-        expect(perClass[0].cells[14]).toEqual({ subject: 'ECONOMICS P2 / CHEMISTRY P1', time: '8:00 - 11:30 / 12:00 - 1:30' });
+        expect(perClass).toHaveLength(2);
+        expect(perClass[0].cells[14]).toEqual({ subject: 'ECONOMICS P2', time: '8:00 - 11:30' });
         expect(perClass[0].cells[12]).toEqual({ subject: 'URDU', time: '8:00 – 11:30' });
+        expect(perClass[1].cells).toEqual({ 14: { subject: 'CHEMISTRY P1', time: '12:00 - 1:30' } });
         expect(scheduleRows(papers, false)).toHaveLength(3);
+    });
+
+    it('TAFSD-686: two papers of a class in the same date and time get a row each', () => {
+        const rows = scheduleRows(
+            [
+                { class_id: 21, date: '2026-12-15', time: '10:00 - 12:00', subject: 'BIOLOGY' },
+                { class_id: 21, date: '2026-12-15', time: '10:00 - 12:00', subject: 'ECONOMICS' },
+                { class_id: 20, date: '2026-12-15', time: '10:00 - 12:00', subject: 'CHEMISTRY' },
+                { class_id: 20, date: '2026-12-15', time: '11:15 - 12:30', subject: 'BIOLOGY' },
+            ],
+            false,
+        );
+        expect(rows.map((r) => [r.time, r.cells[20]?.subject ?? '-', r.cells[21]?.subject ?? '-'])).toEqual([
+            ['10:00 - 12:00', 'CHEMISTRY', 'BIOLOGY'],
+            ['10:00 - 12:00', '-', 'ECONOMICS'],
+            ['11:15 - 12:30', 'BIOLOGY', '-'],
+        ]);
+        // School times have no AM / PM: 9:00 comes before 10:00, 1:00 after 12:00.
+        expect(['1:00 - 2:00', '12:00 - 12:45', '10:00 - 11:00', '9:00 - 11:30'].sort((a, b) => startMinutes(a) - startMinutes(b))).toEqual([
+            '9:00 - 11:30',
+            '10:00 - 11:00',
+            '12:00 - 12:45',
+            '1:00 - 2:00',
+        ]);
     });
 
     it('Secondary: logos, letter heading, campus, grid, notes, signature and footer', async () => {
