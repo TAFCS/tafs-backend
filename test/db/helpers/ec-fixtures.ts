@@ -16,10 +16,11 @@ export const EC_USERS = {
     ecViewer: { id: 'db-suite-ec-viewer', username: 'dbsuite.ec.viewer', role: StaffRole.FINANCE_CLERK },
 } satisfies Record<string, SeededUser>;
 
-export const EC_TILE_IDS = TILES_MANIFEST.filter((t) => t.module === 'extracurricular').map((t) => t.id);
+// EC tiles sit in the Finance module (TAFSD-689); their ids still say extracurricular.
+export const EC_TILE_IDS = TILES_MANIFEST.filter((t) => t.id.startsWith('extracurricular.')).map((t) => t.id);
 
 export async function seedEcUsers(prisma: PrismaClient) {
-    const ecTiles = TILES_MANIFEST.filter((t) => t.module === 'extracurricular');
+    const ecTiles = TILES_MANIFEST.filter((t) => t.id.startsWith('extracurricular.'));
     for (const u of Object.values(EC_USERS)) {
         await prisma.users.create({
             data: { id: u.id, username: u.username, full_name: u.username, role: u.role, password_hash: 'x', is_active: true },
