@@ -39,8 +39,8 @@ export const EC_LIVE_TILES: string[] = [
 /**
  * How an EC payment can be recorded: by hand only (desk or bank counter).
  * Matches the webapp's MANUAL_PAYMENT_METHODS. EC vouchers are never paid
- * through 1Bill, Meezan or family credit. UBL's CC payments (TAFSD-697) are
- * recorded as 'ubl' (EC_UBL_PAYMENT_METHOD), never chosen by hand.
+ * through Meezan or family credit. UBL's payments, by CC or 1Bill (TAFSD-697),
+ * are recorded as 'ubl' (EC_UBL_PAYMENT_METHOD), never chosen by hand.
  */
 export const EC_PAYMENT_METHODS = ['cash', 'bank_transfer', 'cheque', 'online', 'pos', 'pay_order'] as const;
 export type EcPaymentMethod = (typeof EC_PAYMENT_METHODS)[number];

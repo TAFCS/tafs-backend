@@ -471,7 +471,7 @@ describe('UblService', () => {
                 voucher_type: 'EXTRACURRICULAR',
                 voucher_number: 'EC-1026-31',
                 billing_month: 'SCOUTS (OCT 26)',
-                onebill_consumer_number: null,
+                onebill_consumer_number: '100000000008088',
                 amount_within_due_date: 3000,
                 amount_after_due_date: 3000,
                 amount_payable: 3000,
@@ -495,11 +495,35 @@ describe('UblService', () => {
             expect(ecUbl.next).not.toHaveBeenCalled();
         });
 
-        it('never takes a 1Bill number to EC', async () => {
-            const { svc, ecUbl } = build(voucher({ status: 'PAID' }), null, null, ec());
+        it('takes a 1Bill number to EC too, quoting the voucher + the 1Bill charge', async () => {
+            const { svc } = build(voucher({ status: 'PAID' }), null, null, ec());
             const res: any = await svc.billInquiry({ consumer_number: '100000000008088' });
-            expect(res.response_code).toBe('03');
+            expect(res).toMatchObject({
+                response_code: '00',
+                voucher_type: 'EXTRACURRICULAR',
+                amount_within_due_date: 3017,
+                amount_after_due_date: 3017,
+                channel_fee: 17,
+                amount_payable: 3017,
+            });
+        });
+
+        it('keeps a 1Bill number on a pending school-fee voucher', async () => {
+            const { svc, ecUbl } = build(voucher(), null, null, ec());
+            const res: any = await svc.billInquiry({ consumer_number: '100000000008088' });
+            expect(res.voucher_type).toBe('SCHOOL_FEE');
             expect(ecUbl.next).not.toHaveBeenCalled();
+        });
+
+        it('books a 1Bill EC payment for the voucher amount only, noting the 1Bill fee', async () => {
+            const { svc, prisma, ecUbl } = build(voucher({ status: 'PAID' }), null, null, ec());
+            const res: any = await svc.billPayment(pay({ amount: 3017 }));
+            expect(res).toMatchObject({ response_code: '00', amount_booked: 3000, channel_fee: 17 });
+            expect(ecUbl.book).toHaveBeenCalledWith(expect.objectContaining({ amount: 3000, bankName: null }));
+            expect(ecUbl.book.mock.calls[0][0].remarks).toContain('1Bill fee PKR 17 (not booked)');
+            expect(prisma.ubl_transactions.create.mock.calls[0][0].data).toMatchObject({ fee_kind: 'EC', channel: 'ONEBILL', payment_method: 'ACCOUNT_TRANSFER' });
+            const logged = prisma.ubl_transactions.create.mock.calls[0][0].data;
+            expect([Number(logged.amount_received), Number(logged.amount_booked), Number(logged.channel_fee)]).toEqual([3017, 3000, 17]);
         });
 
         it('says expired when the only EC voucher left has lapsed', async () => {
@@ -522,6 +546,12 @@ describe('UblService', () => {
             expect(ecUbl.book).toHaveBeenCalledWith(expect.objectContaining({ voucherId: 31, amount: 3000, paidOnKey: '2026-10-05', transactionId: 'T1' }));
             expect(prisma.ubl_transactions.create.mock.calls[0][0].data).toMatchObject({ fee_kind: 'EC', voucher_id: 31, voucher_number: 'EC-1026-31', deposit_id: null });
             expect(prisma.ubl_transactions.update).toHaveBeenCalledWith({ where: { id: 600 }, data: { deposit_id: 88 } });
+        });
+
+        it('refuses a 1Bill EC payment without the 1Bill charge', async () => {
+            const { svc, ecUbl } = build(voucher({ status: 'PAID' }), null, null, ec());
+            expect(await svc.billPayment(pay({ amount: 3000 }))).toMatchObject({ response_code: '06', amount_payable: 3017 });
+            expect(ecUbl.book).not.toHaveBeenCalled();
         });
 
         it('takes only the EC voucher\'s whole remainder', async () => {

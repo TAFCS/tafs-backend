@@ -3,8 +3,8 @@
  * order a super admin set. Over HTTP against the throwaway database:
  *
  *   - a pending school-fee voucher is shown first and EC never is;
- *   - once it is paid, a CC (never a 1Bill number) reaches the student's next
- *     open EC voucher: oldest first until a super admin ranks them;
+ *   - once it is paid, a CC or 1Bill number reaches the student's next open
+ *     EC voucher (1Bill with its charge): oldest first until a super admin ranks them;
  *   - only a SUPER_ADMIN reads or sets the order, and a stale order is refused;
  *   - a UBL payment books an EC deposit through the desk's rules, is logged as
  *     fee_kind EC, a retry answers 08, and the next voucher comes up.
@@ -128,7 +128,7 @@ describe('UBL by CC: school fees first, then EC (TAFSD-697)', () => {
         expect(await prisma.ec_deposits.count()).toBe(0);
     });
 
-    it('moves on to the oldest EC voucher once school fees are paid, but never by 1Bill', async () => {
+    it('moves on to the oldest EC voucher once school fees are paid, by CC or 1Bill', async () => {
         await prisma.vouchers.update({ where: { id: academicId }, data: { status: 'PAID' } });
         const res = await inquire();
         expect(res).toMatchObject({
@@ -137,9 +137,10 @@ describe('UBL by CC: school fees first, then EC (TAFSD-697)', () => {
             voucher_number: sep.voucher_number,
             amount_payable: 2500,
             late_fee: 0,
-            onebill_consumer_number: null,
+            onebill_consumer_number: ubl1BillConsumerNumber(CC),
         });
-        expect((await inquire(ubl1BillConsumerNumber(CC))).response_code).toBe('03');
+        // A 1Bill number reaches it too, with the 1Bill charge on top.
+        expect(await inquire(ubl1BillConsumerNumber(CC))).toMatchObject({ voucher_type: 'EXTRACURRICULAR', voucher_number: sep.voucher_number, amount_payable: 2517, channel_fee: 17 });
     });
 
     it('lets only a super admin read or set the order, and refuses a stale one', async () => {

@@ -147,9 +147,9 @@ export class UblService {
      * TAFSD-697: school fees come first. The latest academic voucher is
      * resolved exactly as before, and its answer stands while any academic
      * voucher is pending (payable, expired unpaid, or still held for release).
-     * Only a CC (never a 1Bill number) whose academics are clear (no voucher,
-     * paid, written off) moves on to the student's EC vouchers, in the order a
-     * super admin set (EcUblService).
+     * Once academics are clear (no voucher, paid, written off), a CC or a 1Bill
+     * number moves on to the student's EC vouchers, in the order a super admin
+     * set (EcUblService).
      */
     private async resolve(consumerNumber: string, onDate: string): Promise<Resolved> {
         const cc = ccFromUblConsumerNumber(consumerNumber);
@@ -165,7 +165,7 @@ export class UblService {
             ? ACADEMIC_CLEAR.includes(academic.error.response_code)
             : this.payable(academic.voucher, onDate).payableNow.lte(0);
         const asAcademic = (): Resolved => ('error' in academic ? academic : { kind: 'ACADEMIC', cc, student, voucher: academic.voucher });
-        if (!clear || isUbl1BillConsumerNumber(consumerNumber) || (await this.academicHeld(cc))) return asAcademic();
+        if (!clear || (await this.academicHeld(cc))) return asAcademic();
 
         const ec = await this.ecUbl.next(cc, onDate);
         if (ec && 'voucher' in ec) return { kind: 'EC', cc, student, ec: ec.voucher };
@@ -197,11 +197,18 @@ export class UblService {
         return held > 0;
     }
 
+    /** What UBL collects for an EC voucher: its whole remainder, plus the 1Bill charge for a 1Bill number. */
+    private ecAmounts(consumerNumber: string, ec: EcUblVoucher) {
+        const charge = isUbl1BillConsumerNumber(consumerNumber) ? ubl1BillCharge(ec.remaining) : 0;
+        return { charge, total: ec.remaining + charge };
+    }
+
     /** The inquiry reply for an EC voucher: no due date and no late fee, so one amount throughout. */
     private ecInquiryReply(consumerNumber: string, cc: number, student: UblStudent, ec: EcUblVoucher) {
+        const { charge, total } = this.ecAmounts(consumerNumber, ec);
         return reply('OK', {
             consumer_number: consumerNumber,
-            onebill_consumer_number: null,
+            onebill_consumer_number: ubl1BillConsumerNumber(cc),
             cc: ublCc(cc),
             student_name: student.full_name,
             gr_number: student.gr_number ?? null,
@@ -215,11 +222,11 @@ export class UblService {
             due_date: toYmd(ec.expiry_date),
             validity_date: toYmd(ec.expiry_date),
             currency: 'PKR',
-            amount_within_due_date: ec.remaining,
-            amount_after_due_date: ec.remaining,
+            amount_within_due_date: total,
+            amount_after_due_date: total,
             late_fee: 0,
-            channel_fee: 0,
-            amount_payable: ec.remaining,
+            channel_fee: charge,
+            amount_payable: total,
         });
     }
 
@@ -548,10 +555,11 @@ export class UblService {
     }
 
     /**
-     * TAFSD-697: a CC payment of the student's next EC voucher. Its whole
-     * remainder, no channel fee (EC is never reached through 1Bill), booked as
-     * an EC deposit through the same rules as the desk's. Claimed in the UBL log
-     * first (fee_kind EC), exactly as an academic payment is.
+     * TAFSD-697: a payment of the student's next EC voucher. Its whole
+     * remainder (plus the 1Bill charge for a 1Bill number, which is 1Bill's and
+     * never booked), booked as an EC deposit through the same rules as the
+     * desk's. Claimed in the UBL log first (fee_kind EC), exactly as an
+     * academic payment is.
      */
     private async payEc(
         dto: UblBillPaymentDto,
@@ -562,9 +570,9 @@ export class UblService {
         if (dto.voucher_number && dto.voucher_number !== ec.voucher_number) {
             return reply('VOUCHER_CHANGED', { voucher_number: ec.voucher_number });
         }
-        const expected = new Prisma.Decimal(ec.remaining);
+        const { charge, total } = this.ecAmounts(dto.consumer_number, ec);
         const received = new Prisma.Decimal(dto.amount);
-        if (!received.eq(expected)) return reply('AMOUNT_MISMATCH', { amount_payable: ec.remaining });
+        if (!received.eq(new Prisma.Decimal(total))) return reply('AMOUNT_MISMATCH', { amount_payable: total });
 
         const claim = await this.claimTransaction(dto.transaction_id, {
             transaction_id: dto.transaction_id,
@@ -576,8 +584,8 @@ export class UblService {
             channel: t.channel,
             payment_method: t.method,
             amount_received: received,
-            amount_booked: received,
-            channel_fee: new Prisma.Decimal(0),
+            amount_booked: new Prisma.Decimal(ec.remaining),
+            channel_fee: new Prisma.Decimal(charge),
             transaction_at: t.txnAt,
             branch_code: dto.branch_code ?? null,
             payer_bank_code: dto.payer_bank_code ?? null,
@@ -593,12 +601,13 @@ export class UblService {
                 amount: ec.remaining,
                 paidOnKey: t.txnDate,
                 transactionId: dto.transaction_id,
-                bankName: dto.payer_bank_name ?? 'UBL',
+                bankName: dto.payer_bank_name ?? (charge > 0 ? null : 'UBL'),
                 remarks: [
                     `UBL ${t.channel}`,
                     t.method,
                     dto.instrument_number ? `instrument ${dto.instrument_number}` : null,
                     dto.branch_code ? `branch ${dto.branch_code}` : null,
+                    charge > 0 ? `1Bill fee PKR ${charge} (not booked)` : null,
                 ].filter(Boolean).join(' · '),
             }));
         } catch (err) {
@@ -618,7 +627,7 @@ export class UblService {
             tafs_receipt_id: String(depositId),
             voucher_number: ec.voucher_number,
             amount_booked: ec.remaining,
-            channel_fee: 0,
+            channel_fee: charge,
         });
     }
 }

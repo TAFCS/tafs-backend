@@ -18,9 +18,9 @@ import type { EcVoucherPdfData } from './ec-voucher-pdf.types';
  *   - an Issue date and a VALID TILL date instead of a due date;
  *   - the student's other open EC vouchers are LISTED in the side column, never
  *     added to this voucher's total;
- *   - no 1Bill payment option and no 1Bill consumer number. TAFSD-697: UBL
- *     takes an EC voucher by CC only once no tuition voucher is pending (a CC
- *     resolves to the academic voucher first), so the policy says exactly that.
+ *   - no separate 1Bill box. TAFSD-697: UBL (by CC) and 1Bill take an EC
+ *     voucher only once no tuition voucher is pending (both resolve to the
+ *     academic voucher first), so the policy says exactly that.
  *
  * The geometry, styles, colours, HRow and QrCodeView are copied from
  * FeeChallanPDF.tsx (they are private there); keep the two looking alike when
@@ -303,7 +303,7 @@ const ChallanCopy = ({ copyType, data, isLast }: { copyType: string; data: EcVou
                     <Text style={styles.instructions}>1. THIS IS AN EXTRACURRICULAR FEE VOUCHER, SEPARATE FROM THE TUITION FEE VOUCHER. PAY IT ON ITS OWN.</Text>
                     <Text style={styles.instructions}>2. NO LATE FEE APPLIES. THIS VOUCHER CAN BE PAID ONLY UP TO THE VALID-TILL DATE; AFTER THAT IT IS VOID AND THE ACCOUNTS OFFICE CAN REISSUE IT.</Text>
                     <Text style={styles.instructions}>3. AMOUNTS ON THIS VOUCHER ARE NEVER ADDED TO THE TUITION FEE VOUCHER OR CARRIED FORWARD AS ARREARS.</Text>
-                    <Text style={styles.instructions}>4. PAY AT THE BANK COUNTER, THE SCHOOL ACCOUNTS OFFICE, OR AT UBL BY QUOTING THE STUDENT&apos;S CC NUMBER ONCE NO TUITION FEE VOUCHER IS PENDING (UBL TAKES THE TUITION FEE VOUCHER FIRST). NOT PAYABLE THROUGH 1BILL.</Text>
+                    <Text style={styles.instructions}>4. PAY AT THE BANK COUNTER OR THE SCHOOL ACCOUNTS OFFICE, OR AT UBL BY THE STUDENT&apos;S CC NUMBER OR THROUGH 1BILL BY THE STUDENT&apos;S 1BILL CONSUMER NUMBER (1BILL CHARGES ADDED) ONCE NO TUITION FEE VOUCHER IS PENDING: UBL AND 1BILL TAKE THE TUITION FEE VOUCHER FIRST.</Text>
                     <Text style={styles.instructions}>5. KEEP THE STUDENT COPY, STAMPED BY THE BANK OR THE ACCOUNTS OFFICE, AS YOUR RECEIPT.</Text>
 
                     <View style={styles.stampSignatureRow}>
