@@ -282,7 +282,7 @@ export class ExamPresetRowDto {
     @IsObject()
     cells!: Record<string, string>;
 
-    @ApiPropertyOptional({ description: "class id → that class's own time (O Levels)" })
+    @ApiPropertyOptional({ description: "class id → that class's own time, when it differs from the row's (TAFSD-690: every layout)" })
     @IsOptional()
     @IsObject()
     times?: Record<string, string>;

@@ -63,7 +63,7 @@ export interface ScheduleSheetInput {
 /** One printed row of the grid. */
 export interface ScheduleSheetRow {
     date: string;
-    /** The row's time, or the first class's when every class has its own. */
+    /** The row's time: its earliest paper's. A class whose paper differs keeps its own in `cells`. */
     time: string;
     cells: Record<number, { subject: string; time: string }>;
 }
@@ -123,24 +123,27 @@ export function sessionHeading(academicYear: string, layout: ScheduleLayout = 'S
 }
 
 /**
- * Papers into printed rows. Normally a row is one date and time; on a layout
- * with a timing column per class (O Levels) a row is one date and each class
- * keeps its own time. TAFSD-686: a class's second paper in the same slot opens
- * another row under the first, never " / " in one cell (an A Level schedule has
- * several papers per class on one day).
+ * Papers into printed rows, the way the editor shows them (TAFSD-690: every layout
+ * has a time per cell). A row is one date with a time; each class's paper keeps
+ * its own time. A day's papers are placed earliest first: a paper joins a row with
+ * its own time where its class is free, else any row of the day where its class is
+ * free (keeping its own time), else opens a row. So a class's second paper on a day
+ * opens another row under the first (TAFSD-686), never " / " in one cell.
+ * Mirrors the webapp's rowsFromPapers (ScheduleEditor.tsx).
  */
-export function scheduleRows(papers: ScheduleSheetPaper[], timingPerClass: boolean): ScheduleSheetRow[] {
-    const slots = new Map<string, ScheduleSheetRow[]>();
+export function scheduleRows(papers: ScheduleSheetPaper[]): ScheduleSheetRow[] {
+    const days = new Map<string, ScheduleSheetRow[]>();
     const out: ScheduleSheetRow[] = [];
-    for (const p of papers) {
-        const date = p.date.slice(0, 10);
-        const time = p.time.trim();
-        const key = timingPerClass ? date : `${date}|${time}`;
-        const slot = slots.get(key) ?? slots.set(key, []).get(key)!;
-        let row = slot.find((r) => !r.cells[p.class_id]);
+    const sorted = papers
+        .map((p, i) => ({ p, i, date: p.date.slice(0, 10), time: p.time.trim() }))
+        .sort((a, b) => a.date.localeCompare(b.date) || startMinutes(a.time) - startMinutes(b.time) || a.i - b.i);
+    for (const { p, date, time } of sorted) {
+        const day = days.get(date) ?? days.set(date, []).get(date)!;
+        const free = day.filter((r) => !r.cells[p.class_id]);
+        let row = free.find((r) => r.time === time) ?? free[0];
         if (!row) {
             row = { date, time, cells: {} };
-            slot.push(row);
+            day.push(row);
             out.push(row);
         }
         row.cells[p.class_id] = { subject: p.subject.trim(), time };
@@ -157,6 +160,15 @@ export function startMinutes(time: string): number {
     if (!m) return 24 * 60;
     const h = Number(m[1]);
     return (h >= 1 && h < 7 ? h + 12 : h) * 60 + Number(m[2]);
+}
+
+/**
+ * A class's cell on the sheet. A layout with no timing column per class prints a
+ * paper whose time differs from its row's under the subject (TAFSD-690).
+ */
+export function classCell(cell: { subject: string; time: string }, rowTime: string, timingPerClass: boolean): string {
+    const subject = cell.subject.toUpperCase();
+    return timingPerClass || !cell.time || cell.time === rowTime.trim() ? subject : `${subject}\n(${cell.time})`;
 }
 
 /** Rough row height for wrapped text across `widthChars` characters of column. */
@@ -366,7 +378,7 @@ function addScheduleSheet(wb: ExcelJS.Workbook, input: ScheduleSheetInput, campu
     const firstBodyRow = r;
     const tableTop = spec.levelsBand && spec.key === 'O_LEVEL' ? gridTop + 1 : gridTop;
 
-    const rows = scheduleRows(input.papers, spec.timingPerClass);
+    const rows = scheduleRows(input.papers);
     rows.forEach((row, n) => {
         let tallest = 1;
         cols.forEach((col, i) => {
@@ -376,14 +388,14 @@ function addScheduleSheet(wb: ExcelJS.Workbook, input: ScheduleSheetInput, campu
             else if (col.kind === 'day') v = weekdayOf(row.date);
             else if (col.kind === 'date') v = paperDate(row.date, spec.dateSep);
             else if (col.kind === 'time') v = row.time;
-            else if (col.kind === 'class') v = cell?.subject ? cell.subject.toUpperCase() : '-';
+            else if (col.kind === 'class') v = cell?.subject ? classCell(cell, row.time, spec.timingPerClass) : '-';
             else if (col.kind === 'classTime') v = cell?.subject ? cell.time : '-';
             const c = ws.getCell(r, i + 1);
             c.value = v;
             c.font = font(spec.bodyFont);
             c.alignment = centre;
             const charsPerLine = Math.max(6, Math.floor(col.width * (10 / spec.bodyFont.size)) - 1);
-            tallest = Math.max(tallest, Math.ceil(v.length / charsPerLine));
+            tallest = Math.max(tallest, v.split('\n').reduce((n, line) => n + Math.max(1, Math.ceil(line.length / charsPerLine)), 0));
         });
         ws.getRow(r).height = Math.max(spec.bodyHeight, tallest * (spec.bodyFont.size + 3) + 4);
         r++;

@@ -6,6 +6,7 @@ import {
     ScheduleSheetInput,
     scheduleHeading,
     scheduleRows,
+    classCell,
     startMinutes,
     segmentHeading,
     sessionHeading,
@@ -55,35 +56,51 @@ describe('TAFSD-524 exam schedule export', () => {
         expect(segmentHeading('senior cambridge', ['SR-I'])).toBe('SENIOR CAMBRIDGE');
     });
 
-    it('groups papers by date and time, or by date with a time per class', () => {
+    it('TAFSD-690: a row is a date and time, and each class keeps its own time', () => {
         const papers = [
             { class_id: 14, date: '2026-12-11', time: '8:00 - 11:30', subject: 'ECONOMICS P2' },
             { class_id: 14, date: '2026-12-11', time: '12:00 - 1:30', subject: 'CHEMISTRY P1' },
             { class_id: 12, date: '2026-12-11', time: '8:00 – 11:30', subject: 'URDU' },
         ];
         // TAFSD-686: a class's second paper on the day opens a second row, never " / " in one cell.
-        const perClass = scheduleRows(papers, true);
-        expect(perClass).toHaveLength(2);
-        expect(perClass[0].cells[14]).toEqual({ subject: 'ECONOMICS P2', time: '8:00 - 11:30' });
-        expect(perClass[0].cells[12]).toEqual({ subject: 'URDU', time: '8:00 – 11:30' });
-        expect(perClass[1].cells).toEqual({ 14: { subject: 'CHEMISTRY P1', time: '12:00 - 1:30' } });
-        expect(scheduleRows(papers, false)).toHaveLength(3);
+        const rows = scheduleRows(papers);
+        expect(rows).toHaveLength(2);
+        expect(rows[0].time).toBe('8:00 - 11:30');
+        expect(rows[0].cells[14]).toEqual({ subject: 'ECONOMICS P2', time: '8:00 - 11:30' });
+        expect(rows[0].cells[12]).toEqual({ subject: 'URDU', time: '8:00 – 11:30' });
+        expect(rows[1]).toEqual({ date: '2026-12-11', time: '12:00 - 1:30', cells: { 14: { subject: 'CHEMISTRY P1', time: '12:00 - 1:30' } } });
+    });
+
+    it('TAFSD-690: a paper at its own time joins a row where its class is free, else opens one', () => {
+        const rows = scheduleRows([
+            { class_id: 18, date: '2026-12-14', time: '8:00 - 10:00', subject: 'ENGLISH' },
+            { class_id: 19, date: '2026-12-14', time: '9:00 - 10:30', subject: 'URDU' },
+            { class_id: 18, date: '2026-12-15', time: '8:00 - 10:00', subject: 'MATHS' },
+            { class_id: 19, date: '2026-12-15', time: '8:00 - 10:00', subject: 'PHYSICS' },
+            { class_id: 18, date: '2026-12-15', time: '12:00 - 1:00', subject: 'ART' },
+            { class_id: 19, date: '2026-12-15', time: '12:00 - 1:00', subject: 'MUSIC' },
+        ]);
+        expect(rows.map((r) => [r.date, r.time, r.cells[18]?.time ?? '-', r.cells[19]?.time ?? '-'])).toEqual([
+            ['2026-12-14', '8:00 - 10:00', '8:00 - 10:00', '9:00 - 10:30'],
+            ['2026-12-15', '8:00 - 10:00', '8:00 - 10:00', '8:00 - 10:00'],
+            ['2026-12-15', '12:00 - 1:00', '12:00 - 1:00', '12:00 - 1:00'],
+        ]);
+        // On a sheet with one time column, the paper at its own time prints it under the subject.
+        expect(classCell(rows[0].cells[19], rows[0].time, false)).toBe('URDU\n(9:00 - 10:30)');
+        expect(classCell(rows[0].cells[18], rows[0].time, false)).toBe('ENGLISH');
+        expect(classCell(rows[0].cells[19], rows[0].time, true)).toBe('URDU');
     });
 
     it('TAFSD-686: two papers of a class in the same date and time get a row each', () => {
-        const rows = scheduleRows(
-            [
-                { class_id: 21, date: '2026-12-15', time: '10:00 - 12:00', subject: 'BIOLOGY' },
-                { class_id: 21, date: '2026-12-15', time: '10:00 - 12:00', subject: 'ECONOMICS' },
-                { class_id: 20, date: '2026-12-15', time: '10:00 - 12:00', subject: 'CHEMISTRY' },
-                { class_id: 20, date: '2026-12-15', time: '11:15 - 12:30', subject: 'BIOLOGY' },
-            ],
-            false,
-        );
-        expect(rows.map((r) => [r.time, r.cells[20]?.subject ?? '-', r.cells[21]?.subject ?? '-'])).toEqual([
-            ['10:00 - 12:00', 'CHEMISTRY', 'BIOLOGY'],
-            ['10:00 - 12:00', '-', 'ECONOMICS'],
-            ['11:15 - 12:30', 'BIOLOGY', '-'],
+        const rows = scheduleRows([
+            { class_id: 21, date: '2026-12-15', time: '10:00 - 12:00', subject: 'BIOLOGY' },
+            { class_id: 21, date: '2026-12-15', time: '10:00 - 12:00', subject: 'ECONOMICS' },
+            { class_id: 20, date: '2026-12-15', time: '10:00 - 12:00', subject: 'CHEMISTRY' },
+            { class_id: 20, date: '2026-12-15', time: '11:15 - 12:30', subject: 'BIOLOGY' },
+        ]);
+        expect(rows.map((r) => [r.time, r.cells[20]?.subject ?? '-', r.cells[20]?.time ?? '-', r.cells[21]?.subject ?? '-'])).toEqual([
+            ['10:00 - 12:00', 'CHEMISTRY', '10:00 - 12:00', 'BIOLOGY'],
+            ['10:00 - 12:00', 'BIOLOGY', '11:15 - 12:30', 'ECONOMICS'],
         ]);
         // School times have no AM / PM: 9:00 comes before 10:00, 1:00 after 12:00.
         expect(['1:00 - 2:00', '12:00 - 12:45', '10:00 - 11:00', '9:00 - 11:30'].sort((a, b) => startMinutes(a) - startMinutes(b))).toEqual([
