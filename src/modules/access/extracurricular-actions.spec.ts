@@ -70,7 +70,9 @@ describe('Extracurricular Fees tiles', () => {
             expect(t.href.startsWith('/extracurricular/')).toBe(true);
             expect(t.module).toBe('finance');
             expect(t.group).toBe('Extracurricular Fees');
-            expect(t.label.startsWith('EC ')).toBe(true);
+            // Named after its academic twin; the group tells them apart.
+            const twin = TILES_MANIFEST.find((a) => a.label === t.label && !a.id.startsWith('extracurricular.'));
+            expect(twin).toBeDefined();
             expect(t.capabilities).toEqual([`${t.id}.view`]);
             expect(t.actions?.some((a) => a.id === 'view' && a.default)).toBe(true);
         }
