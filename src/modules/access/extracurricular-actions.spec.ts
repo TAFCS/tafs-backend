@@ -30,7 +30,7 @@ const EC_TILES_WITH_STUDENT_SEARCH = [
     'extracurricular.bulk_voucher',
 ];
 
-const ecTiles = TILES_MANIFEST.filter((t) => t.module === 'extracurricular');
+const ecTiles = TILES_MANIFEST.filter((t) => t.id.startsWith('extracurricular.'));
 const tile = (id: string) => TILES_MANIFEST.find((t) => t.id === id);
 
 function routeHandlers(controller: new (...args: any[]) => unknown): string[] {
@@ -54,7 +54,7 @@ const base = {
 };
 
 describe('Extracurricular Fees tiles', () => {
-    it('is a module of its own with the expected tiles', () => {
+    it('sits inside Finance as its own section, with the expected tiles (TAFSD-689)', () => {
         expect(ecTiles.map((t) => t.id).sort()).toEqual([
             'extracurricular.bulk_voucher',
             'extracurricular.class_schedule',
@@ -68,6 +68,9 @@ describe('Extracurricular Fees tiles', () => {
         ]);
         for (const t of ecTiles) {
             expect(t.href.startsWith('/extracurricular/')).toBe(true);
+            expect(t.module).toBe('finance');
+            expect(t.group).toBe('Extracurricular Fees');
+            expect(t.label.startsWith('EC ')).toBe(true);
             expect(t.capabilities).toEqual([`${t.id}.view`]);
             expect(t.actions?.some((a) => a.id === 'view' && a.default)).toBe(true);
         }
