@@ -22,6 +22,7 @@ import * as ExcelJS from 'exceljs';
 import { PrismaClient } from '@prisma/client';
 import { ExamDocumentsService } from '../src/modules/exam-documents/exam-documents.service';
 import { ScopeService } from '../src/common/scope/scope.service';
+import { DEFAULT_APP_TEXTS } from '../src/modules/exam-documents/exam-app-texts';
 
 const prisma = new PrismaClient({ log: [], datasources: { db: { url: LOCAL } } });
 const audits: any[] = [];
@@ -123,6 +124,8 @@ async function seed() {
 }
 
 const body = (over: any = {}) => ({
+    // TAFSD-676: every parent-app text is required.
+    ...DEFAULT_APP_TEXTS,
     campus_ids: [1], academic_year: '2026-2027', title: 'FIRST SEMESTER ASSESSMENTS', segment_line: 'SENIOR CAMBRIDGE',
     reference_no: 'TAFSAL-0001', fee_date: '2026-12-01', issue_from: '2099-01-01',
     notes: ['  Bring this every day.  ', '', 'No bags.'], class_ids: [9, 18],
@@ -189,13 +192,26 @@ async function main() {
     const docA = await prisma.exam_documents.findUnique({ where: { schedule_id_student_id: { schedule_id: s.id, student_id: 101 } } });
     check('101 issued serial 1 as a statement of entry, PDF returned', docA?.serial_no === 1 && docA?.doc_type === 'STATEMENT_OF_ENTRY' && a.buffer.subarray(0, 4).toString() === '%PDF');
     check('issue wrote an activity log entry for the student', audits.some((x) => x.entity_type === 'EXAM_DOCUMENT' && x.student_id === 101));
-    await rejects('a batch with a blocked student is refused whole, listing them', () => svc.issue(s.id, { student_ids: [101, 102] }, ADMIN), /DUES_NOT_CLEARED.*C\.C\. 102\) Rs 16,000/s);
+    // TAFSD-543: a run never refuses. Anyone who can't have a document is skipped,
+    // and the saved run report says why, by code.
+    const skipRow = async (out: { run_id: number | null }, cc: number) =>
+        (await svc.getRun(s.id, out.run_id!, ADMIN)).students.find((r: any) => r.cc === cc);
+    const mixed = await svc.issue(s.id, { student_ids: [101, 102] }, ADMIN);
+    const row102Run = await skipRow(mixed, 102);
+    check('a batch with a blocked student goes ahead: 101 reprinted, 102 skipped', mixed.issued === 0 && mixed.reprinted === 1 && mixed.skipped === 1 && mixed.buffer?.subarray(0, 4).toString() === '%PDF', mixed);
+    check('the run reports 102 as DUES_NOT_CLEARED, owing 16,000 with 10,000 never billed', row102Run?.outcome === 'SKIPPED' && row102Run?.reason_code === 'DUES_NOT_CLEARED' && row102Run?.owed === 16000 && /Owes Rs 16,000 through 1 Dec 2026.*Rs 10,000 of it never billed/.test(row102Run?.reason ?? ''), row102Run);
     const docA2 = await prisma.exam_documents.findUnique({ where: { id: docA!.id } });
-    check('and the refused batch did not reprint 101', docA2?.print_count === 1);
-    await rejects('a student who only owes unbilled fees is refused too, and told to generate the voucher', () => svc.issue(s.id, { student_ids: [109] }, ADMIN), /DUES_NOT_CLEARED.*not billed yet.*generate their vouchers first/s);
-    await rejects('a LEFT student is refused', () => svc.issue(s.id, { student_ids: [106] }, ADMIN), /not enrolled/);
-    await rejects('a class not on the schedule is refused', () => svc.issue(s.id, { student_ids: [107] }, ADMIN), /not on this schedule/);
-    await rejects('another campus is refused', () => svc.issue(s.id, { student_ids: [108] }, ADMIN), /another campus/);
+    check('101 was reprinted by that run and 102 got no document', docA2?.print_count === 2 && !(await prisma.exam_documents.findUnique({ where: { schedule_id_student_id: { schedule_id: s.id, student_id: 102 } } })), docA2?.print_count);
+    const skippedAs = async (name: string, cc: number, code: string, reason: RegExp) => {
+        const out = await svc.issue(s.id, { student_ids: [cc] }, ADMIN);
+        const row = await skipRow(out, cc);
+        check(name, out.issued === 0 && out.reprinted === 0 && out.skipped === 1 && out.buffer === null && row?.reason_code === code && reason.test(row?.reason ?? ''), { out, row });
+    };
+    await skippedAs('a student who only owes unbilled fees is skipped as NOT_BILLED, told to generate the voucher', 109, 'NOT_BILLED', /never put on a voucher.*Generate the voucher first/);
+    await skippedAs('a LEFT student is skipped as NOT_ENROLLED', 106, 'NOT_ENROLLED', /Not enrolled \(LEFT\)/);
+    await skippedAs('a class not on the schedule is skipped as CLASS_NOT_ON_SCHEDULE', 107, 'CLASS_NOT_ON_SCHEDULE', /not on this schedule/);
+    await skippedAs('another campus is skipped as OTHER_CAMPUS', 108, 'OTHER_CAMPUS', /another campus/);
+    check('none of the skipped students got a document', (await prisma.exam_documents.count({ where: { schedule_id: s.id } })) === 1);
 
     await rejects('an override needs a real reason', () => svc.override(s.id, { student_id: 102, reason: 'ok   ' }, ADMIN), /reason/);
     await svc.override(s.id, { student_id: 102, reason: 'Cheque handed in on 8 Dec' }, ADMIN);
@@ -207,7 +223,7 @@ async function main() {
 
     const re = await svc.issue(s.id, { student_ids: [101, 102] }, ADMIN);
     const docA3 = await prisma.exam_documents.findUnique({ where: { id: docA!.id } });
-    check('reprint keeps serial 1 and counts the print; an overridden holder reprints without re-checking dues', re.reprinted === 2 && re.issued === 0 && docA3?.serial_no === 1 && docA3?.print_count === 2);
+    check('reprint keeps serial 1 and counts the print (its third); an overridden holder reprints without re-checking dues', re.reprinted === 2 && re.issued === 0 && re.skipped === 0 && docA3?.serial_no === 1 && docA3?.print_count === 3, [re, docA3?.print_count]);
 
     console.log('Two staff issuing at once');
     await Promise.all([svc.issue(s.id, { student_ids: [104] }, ADMIN), svc.issue(s.id, { student_ids: [105] }, ADMIN)]);
