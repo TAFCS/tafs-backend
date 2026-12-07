@@ -81,7 +81,7 @@ describe('extracurricular fee heads', () => {
         expect((await manager.get('/ec-fee-heads/options')).body.data.map((h: any) => h.id)).not.toContain(scoutsId);
 
         await prisma.ec_student_charges.create({
-            data: { student_id: STUDENT.A1, fee_head_id: scoutsId, academic_year: YEAR, target_month: 11, period: new Date('2026-11-01'), amount: 16000 },
+            data: { student_id: STUDENT.A1, fee_head_id: scoutsId, academic_year: YEAR, target_month: 11, period: new Date('2026-11-01'), fee_date: new Date('2026-11-01'), amount: 16000 },
         });
         expect((await manager.delete(`/ec-fee-heads/${scoutsId}`)).status).toBe(409);
         await prisma.ec_student_charges.deleteMany({});

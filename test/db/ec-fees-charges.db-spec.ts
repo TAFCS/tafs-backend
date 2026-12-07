@@ -1,7 +1,7 @@
 /**
  * TAFSD-605 phase 2: Extracurricular Fees → Student Charges, over HTTP through
- * the real guards. One student's grid (add, change, remove, the lock once a
- * charge is on a voucher), class amounts per student, bulk assign / remove with
+ * the real guards. One student's grid (add, change, remove by id, the lock once a
+ * charge is on a voucher, TAFSD-687 fee dates and several charges a month), class amounts per student, bulk assign / remove with
  * previews, campus scope, and "academic tables untouched".
  */
 import type { INestApplication } from '@nestjs/common';
@@ -74,17 +74,54 @@ describe("one student's charges", () => {
 
         const list = await manager.get(`/ec-student-charges/student/${STUDENT.A_APR}?academic_years=${YEAR}`);
         const march = list.body.data.charges.find((c: any) => c.fee_head_id === club && c.target_month === 3);
-        expect(march).toMatchObject({ period: '2027-03-01', period_label: 'MAR 27', amount: 3000, status: 'NOT_ISSUED', source: 'SCHEDULE', locked_reason: null });
+        // No collection day set: the fee date is the 1st of the period.
+        expect(march).toMatchObject({ period: '2027-03-01', period_label: 'MAR 27', fee_date: '2027-03-01', amount: 3000, status: 'NOT_ISSUED', source: 'SCHEDULE', locked_reason: null });
         expect(list.body.data.student).toMatchObject({ cc: STUDENT.A_APR, class_id: CLASS_APR });
+        const kitCharge = list.body.data.charges.find((c: any) => c.fee_head_id === kit);
 
+        // TAFSD-687: saved charges are addressed by id.
         const change = await save(manager, STUDENT.A_APR, [
-            { fee_head_id: club, target_month: 3, amount: 2800 },
-            { fee_head_id: kit, target_month: 9, amount: null },
+            { id: march.id, fee_head_id: club, target_month: 3, amount: 2800 },
+            { id: kitCharge.id, fee_head_id: kit, target_month: 9, amount: null },
         ]);
         expect(change.body.data).toEqual({ created: 0, updated: 1, removed: 1 });
 
         const audit = await prisma.audit_logs.findMany({ where: { entity_type: 'EC_STUDENT_CHARGE', student_id: STUDENT.A_APR } });
         expect(audit.length).toBeGreaterThan(0);
+    });
+
+    it('charges a head twice in one month on different fee dates, defaulting to the collection day (TAFSD-687)', async () => {
+        await manager.patch(`/ec-fee-heads/${club}`).send({ collection_days: { '10': 31 } });
+        const first = await save(manager, STUDENT.B1, [{ fee_head_id: club, target_month: 10, amount: 2000 }]);
+        expect(first.body.data).toEqual({ created: 1, updated: 0, removed: 0 });
+        const second = await save(manager, STUDENT.B1, [{ fee_head_id: club, target_month: 10, fee_date: '2026-10-15', amount: 2000 }]);
+        expect(second.body.data).toEqual({ created: 1, updated: 0, removed: 0 });
+
+        const list = await manager.get(`/ec-student-charges/student/${STUDENT.B1}?academic_years=${YEAR}`);
+        const oct = list.body.data.charges.filter((c: any) => c.fee_head_id === club && c.target_month === 10);
+        // The default lands on the collection day (31 Oct); the explicit date sits beside it.
+        expect(oct.map((c: any) => c.fee_date)).toEqual(['2026-10-15', '2026-10-31']);
+
+        // The same head on the same date again is refused, inside one save (400) or against a saved one (409).
+        expect((await save(manager, STUDENT.B1, [{ fee_head_id: club, target_month: 10, fee_date: '2026-10-15', amount: 1 }])).status).toBe(409);
+        expect(
+            (await save(manager, STUDENT.B1, [
+                { fee_head_id: club, target_month: 10, fee_date: '2026-10-20', amount: 1 },
+                { fee_head_id: club, target_month: 10, fee_date: '2026-10-20', amount: 2 },
+            ])).status,
+        ).toBe(400);
+
+        // Moving a saved charge's fee date by id.
+        const moved = await save(manager, STUDENT.B1, [{ id: oct[1].id, fee_head_id: club, target_month: 10, fee_date: '2026-10-25', amount: 2000 }]);
+        expect(moved.body.data).toEqual({ created: 0, updated: 1, removed: 0 });
+        const after = await prisma.ec_student_charges.findUniqueOrThrow({ where: { id: oct[1].id } });
+        expect(after.fee_date.toISOString().slice(0, 10)).toBe('2026-10-25');
+
+        // An id that is not this student's is a 404.
+        expect((await save(manager, STUDENT.A1, [{ id: oct[0].id, fee_head_id: club, target_month: 10, amount: 5 }])).status).toBe(404);
+
+        await prisma.ec_student_charges.deleteMany({ where: { student_id: STUDENT.B1 } });
+        await manager.patch(`/ec-fee-heads/${club}`).send({ collection_days: {} });
     });
 
     it("refuses a month the head isn't charged in, an inactive head, and a duplicate cell", async () => {
@@ -112,12 +149,12 @@ describe("one student's charges", () => {
 
         const res = await save(manager, STUDENT.A_APR, [
             { fee_head_id: club, target_month: 10, amount: 3000 },
-            { fee_head_id: club, target_month: 9, amount: 1 },
+            { id: charge.id, fee_head_id: club, target_month: 9, amount: 1 },
         ]);
         expect(res.status).toBe(409);
         // Rolled back: October was not added.
         expect(await prisma.ec_student_charges.count({ where: { student_id: STUDENT.A_APR, fee_head_id: club, target_month: 10 } })).toBe(0);
-        expect((await save(manager, STUDENT.A_APR, [{ fee_head_id: club, target_month: 9, amount: null }])).status).toBe(409);
+        expect((await save(manager, STUDENT.A_APR, [{ id: charge.id, fee_head_id: club, target_month: 9, amount: null }])).status).toBe(409);
 
         const list = await manager.get(`/ec-student-charges/student/${STUDENT.A_APR}`);
         expect(list.body.data.charges.find((c: any) => c.id === charge.id).locked_reason).toBe('ON_VOUCHER');

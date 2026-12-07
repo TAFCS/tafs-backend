@@ -238,6 +238,13 @@ export class EcChargesService {
 
         const changes: { action: 'CREATED' | 'UPDATED' | 'DELETED'; note: string }[] = [];
         let clashLabel = '';
+        // Where each cell ends up (head, month, fee date): the same place twice in one save is a 400.
+        const landing = new Set<string>();
+        const land = (headId: number, headName: string, month: number, feeDate: Date) => {
+            const key = `${headId}|${month}|${dateKey(feeDate)}`;
+            if (landing.has(key)) throw new BadRequestException(`${headName} appears twice on ${ecFeeDateLabel(feeDate)} in one save`);
+            landing.add(key);
+        };
         await this.prisma
             .$transaction(async (tx) => {
                 const existing = ids.length
@@ -290,6 +297,7 @@ export class EcChargesService {
                             if (ex.fee_head_id !== cell.fee_head_id && !head.is_active) throw new BadRequestException(`${head.name} is inactive and can't be charged`);
                             if (!head.months.includes(cell.target_month)) throw new BadRequestException(`${head.name} isn't charged in month ${cell.target_month}`);
                         }
+                        land(head.id, head.name, cell.target_month, feeDate);
                         clashLabel = `${head.name} on ${ecFeeDateLabel(feeDate)}`;
                         const res = await tx.ec_student_charges.updateMany({
                             where: guard,
@@ -308,6 +316,7 @@ export class EcChargesService {
                         if (!head.is_active) throw new BadRequestException(`${head.name} is inactive and can't be charged`);
                         if (!head.months.includes(cell.target_month)) throw new BadRequestException(`${head.name} isn't charged in month ${cell.target_month}`);
                         const feeDate = asked ?? ecDefaultFeeDate(period, head.collection_days, cell.target_month);
+                        land(head.id, head.name, cell.target_month, feeDate);
                         clashLabel = `${head.name} on ${ecFeeDateLabel(feeDate)}`;
                         await tx.ec_student_charges.create({
                             data: {
