@@ -3,6 +3,7 @@ import { Prisma, type exam_print_jobs } from '@prisma/client';
 import { PDFDocument } from 'pdf-lib';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { ScopeService } from '../../common/scope/scope.service';
+import { whereForExamDocuments } from './exam-schedule-scope';
 import { StorageService } from '../../common/storage/storage.service';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import type { IJwtStaffPayload } from '../auth/interfaces/jwt-payload.interface';
@@ -136,9 +137,20 @@ export class ExamPrintJobsService implements OnModuleInit, BeforeApplicationShut
 
     // ─── The list ──────────────────────────────────────────────────────────
 
-    /** The filters as a where clause, inside the person's student scope. Null: the search matched nobody. */
+    /**
+     * TAFSD-691: the person's scope over issued documents: the student where they are today
+     * AND the campus / class / section the document was issued in.
+     */
+    private scoped(user: Staff): Prisma.exam_documentsWhereInput {
+        return {
+            students: this.scope.whereForStudents(user) as Prisma.studentsWhereInput,
+            ...whereForExamDocuments(this.scope.isExempt(user) ? null : this.scope.scopeOf(user)),
+        };
+    }
+
+    /** The filters as a where clause, inside the person's scope. Null: the search matched nobody. */
     private async where(f: ExamDocumentFiltersDto, user: Staff): Promise<Prisma.exam_documentsWhereInput | null> {
-        const and: Prisma.exam_documentsWhereInput[] = [{ students: this.scope.whereForStudents(user) as Prisma.studentsWhereInput }];
+        const and: Prisma.exam_documentsWhereInput[] = [this.scoped(user)];
         if (f.campus_ids?.length) and.push({ campus_id: { in: f.campus_ids } });
         if (f.schedule_ids?.length) and.push({ schedule_id: { in: f.schedule_ids } });
         if (f.class_ids?.length) and.push({ class_id: { in: f.class_ids } });
@@ -222,7 +234,7 @@ export class ExamPrintJobsService implements OnModuleInit, BeforeApplicationShut
 
     /** The campuses, schedules, classes and sections the person's documents fall in, for the filter lists. */
     async filterOptions(user: Staff) {
-        const where: Prisma.exam_documentsWhereInput = { students: this.scope.whereForStudents(user) as Prisma.studentsWhereInput };
+        const where: Prisma.exam_documentsWhereInput = this.scoped(user);
         const [campuses, schedules, classes, sections] = await Promise.all([
             this.prisma.exam_documents.groupBy({ by: ['campus_id'], where }),
             this.prisma.exam_documents.groupBy({ by: ['schedule_id'], where }),

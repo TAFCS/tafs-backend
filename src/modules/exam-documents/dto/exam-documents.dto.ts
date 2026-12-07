@@ -49,6 +49,13 @@ export class ExamScheduleListQueryDto {
     @IsInt({ each: true })
     campus_ids?: number[];
 
+    /** TAFSD-691: schedules covering any of these classes. */
+    @ApiPropertyOptional({ type: [Number] })
+    @IsOptional()
+    @Transform(toIntArray)
+    @IsInt({ each: true })
+    class_ids?: number[];
+
     @ApiPropertyOptional({ example: '2026-2027' })
     @IsOptional()
     @IsString()

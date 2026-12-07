@@ -1,6 +1,7 @@
 import {
     BadRequestException,
     ConflictException,
+    ForbiddenException,
     Injectable,
     Logger,
     NotFoundException,
@@ -11,6 +12,9 @@ import { renderToBuffer } from '@react-pdf/renderer';
 import React from 'react';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { ScopeService } from '../../common/scope/scope.service';
+import type { UserScope } from '../../common/scope/scope.types';
+import { actionsCover } from '../access/tiles.manifest';
+import { classesOutsideScope, presetReach, scheduleReach, whereForSchedules } from './exam-schedule-scope';
 import { FcmService } from '../../common/fcm/fcm.service';
 import { StorageService } from '../../common/storage/storage.service';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
@@ -227,7 +231,8 @@ export interface FamilyHeldDocument extends HeldDues {
 const SCHEDULE_INCLUDE = {
     // TAFSD-657: every campus the schedule serves, in id order.
     exam_schedule_campuses: { include: { campuses: { select: CAMPUS_SELECT } }, orderBy: { campus_id: 'asc' } },
-    exam_schedule_classes: { include: { classes: { select: { id: true, description: true, academic_system: true } } } },
+    // TAFSD-691: segment_id, for the segment scope.
+    exam_schedule_classes: { include: { classes: { select: { id: true, description: true, academic_system: true, segment_id: true } } } },
     exam_schedule_papers: { orderBy: [{ paper_date: 'asc' }, { sort_order: 'asc' }, { id: 'asc' }] },
     _count: { select: { exam_documents: true, exam_schedule_fee_dates: true } },
 } satisfies Prisma.exam_schedulesInclude;
@@ -302,7 +307,8 @@ export class ExamDocumentsService {
 
     // ─── Schedules ─────────────────────────────────────────────────────────
 
-    private serializeSchedule(row: ScheduleRow) {
+    private serializeSchedule(row: ScheduleRow, user: Staff) {
+        const reach = this.reach(user, row);
         const classes = row.exam_schedule_classes
             .map((c) => ({ id: c.class_id, description: c.classes.description, doc_type: docTypeForClass(c.class_id) }))
             .sort((a, b) => a.id - b.id);
@@ -351,6 +357,14 @@ export class ExamDocumentsService {
                 sort_order: p.sort_order,
             })),
             documents_issued: row._count.exam_documents,
+            /**
+             * TAFSD-691: how far the schedule is inside the caller's scope. The campuses and
+             * classes of it they can reach (their students and documents are the only ones they
+             * see), and whether they reach all of it, which changing it needs.
+             */
+            your_campus_ids: reach.campus_ids,
+            your_class_ids: reach.class_ids,
+            fully_in_your_scope: reach.full,
             created_by: row.created_by,
             updated_by: row.updated_by,
             created_at: row.created_at,
@@ -367,27 +381,70 @@ export class ExamDocumentsService {
         }
     }
 
+    /** TAFSD-691: the caller's scope, or null for someone nothing narrows (SUPER_ADMIN). */
+    private scopeFor(user: Staff): UserScope | null {
+        return this.scope.isExempt(user) ? null : this.scope.scopeOf(user);
+    }
+
+    /** TAFSD-691: how far a schedule is inside the caller's scope (exam-schedule-scope.ts). */
+    private reach(user: Staff, row: ScheduleRow) {
+        return scheduleReach(this.scopeFor(user), {
+            campus_ids: campusIdsOf(row),
+            classes: row.exam_schedule_classes.map((c) => ({ id: c.class_id, segment_id: c.classes.segment_id })),
+        });
+    }
+
+    /** TAFSD-691: a sub-permission checked inside a route that a coarser one already let in. */
+    private holds(user: Staff, actionId: string): boolean {
+        return this.scope.isExempt(user) || actionsCover(new Set(user.actions ?? []), `student.exam_documents#${actionId}`);
+    }
+
     /**
-     * TAFSD-657: a schedule can serve several campuses. Reading it (and issuing from it: students
-     * are filtered by the caller's own scope) needs one of them in scope; changing the schedule
-     * itself (`write`) needs every one, since the change reaches all its campuses.
+     * TAFSD-657 / TAFSD-691: a schedule serves several campuses and classes. Reading it (and
+     * issuing from it: students are filtered by the caller's own scope) needs one of its campuses
+     * and one of its classes in scope; out of scope it does not exist (404, so ids can't be probed).
+     * Changing the schedule itself (`write`) needs every campus and every class, since the change
+     * reaches all of them.
      */
     private async loadSchedule(id: number, user: Staff, mode: 'read' | 'write' = 'read'): Promise<ScheduleRow> {
         const row = await this.prisma.exam_schedules.findUnique({ where: { id }, include: SCHEDULE_INCLUDE });
         if (!row) throw new NotFoundException('Exam schedule not found');
-        const ids = campusIdsOf(row);
-        if (mode === 'write') {
-            for (const c of ids) this.scope.assertCampus(user, c);
-        } else if (!ids.some((c) => this.inScope(user, c))) {
-            this.scope.assertCampus(user, ids[0] ?? null);
+        const reach = this.reach(user, row);
+        if (!reach.visible) throw new NotFoundException('Exam schedule not found');
+        if (mode === 'write' && !reach.full) {
+            throw new ForbiddenException(
+                'This schedule also covers campuses or classes outside your access, so only someone who can reach all of them can change it.',
+            );
         }
         return row;
+    }
+
+    /**
+     * TAFSD-691: every class a draft names must be in the caller's class and segment scope, or a
+     * scoped person could make a schedule (or preset) for classes they can't see.
+     */
+    private async assertClassesInScope(classIds: number[], user: Staff) {
+        const scope = this.scopeFor(user);
+        if (!scope || !classIds.length) return;
+        const rows = await this.prisma.classes.findMany({
+            where: { id: { in: classIds } },
+            select: { id: true, description: true, segment_id: true },
+        });
+        const outside = classesOutsideScope(scope, rows);
+        if (outside.length) {
+            throw new ForbiddenException(`Outside your access: ${outside.map((c) => c.description).join(', ')}`);
+        }
     }
 
     async listSchedules(query: ExamScheduleListQueryDto, user: Staff) {
         const q = query.q?.trim();
         const rows = await this.prisma.exam_schedules.findMany({
             where: {
+                // TAFSD-691: cut to the caller's campuses, classes and segments in the query, before `take`.
+                AND: [
+                    whereForSchedules(this.scopeFor(user)),
+                    ...(query.class_ids?.length ? [{ exam_schedule_classes: { some: { class_id: { in: query.class_ids } } } }] : []),
+                ],
                 ...(query.campus_ids?.length && { exam_schedule_campuses: { some: { campus_id: { in: query.campus_ids } } } }),
                 ...(query.academic_year && { academic_year: query.academic_year }),
                 ...(q && {
@@ -403,9 +460,9 @@ export class ExamDocumentsService {
             take: 500,
         });
         return rows
-            .filter((r) => campusIdsOf(r).some((c) => this.inScope(user, c)))
+            .filter((r) => this.reach(user, r).visible)
             .map((r) => {
-                const s = this.serializeSchedule(r);
+                const s = this.serializeSchedule(r, user);
                 return { ...s, papers: undefined, paper_count: s.papers.length };
             });
     }
@@ -416,7 +473,7 @@ export class ExamDocumentsService {
         const held = row._count.exam_documents
             ? await this.prisma.exam_documents.groupBy({ by: ['campus_id'], where: { schedule_id: id } })
             : [];
-        return { ...this.serializeSchedule(row), campus_ids_with_documents: held.map((h) => h.campus_id).sort((a, b) => a - b) };
+        return { ...this.serializeSchedule(row, user), campus_ids_with_documents: held.map((h) => h.campus_id).sort((a, b) => a - b) };
     }
 
     /** TAFSD-524: the schedule as an Excel sheet copying the school's own (layout per TAFSD-525). */
@@ -453,16 +510,15 @@ export class ExamDocumentsService {
 
     // ─── Presets (TAFSD-525) ───────────────────────────────────────────────
 
-    /** Every preset, in the order the school uses them. */
-    async listPresets() {
-        const rows = await this.prisma.exam_schedule_presets.findMany({ orderBy: [{ sort_order: 'asc' }, { name: 'asc' }] });
-        const classIds = [...new Set(rows.flatMap((r) => r.class_ids))];
-        const names = new Map(
-            (await this.prisma.classes.findMany({ where: { id: { in: classIds } }, select: { id: true, description: true } })).map((c) => [
-                c.id,
-                c.description,
-            ]),
-        );
+    /** Every preset, in the order the school uses them. TAFSD-691: only those with a class in the caller's scope. */
+    async listPresets(user: Staff) {
+        const all = await this.prisma.exam_schedule_presets.findMany({ orderBy: [{ sort_order: 'asc' }, { name: 'asc' }] });
+        const classIds = [...new Set(all.flatMap((r) => r.class_ids))];
+        const classRows = await this.prisma.classes.findMany({ where: { id: { in: classIds } }, select: { id: true, description: true, segment_id: true } });
+        const names = new Map(classRows.map((c) => [c.id, c.description]));
+        const segmentOf = new Map(classRows.map((c) => [c.id, c.segment_id]));
+        const scope = this.scopeFor(user);
+        const rows = all.filter((r) => presetReach(scope, r.class_ids.map((id) => ({ id, segment_id: segmentOf.get(id) ?? null }))).visible);
         return rows.map((r) => ({
             id: r.id,
             name: r.name,
@@ -486,6 +542,7 @@ export class ExamDocumentsService {
         const classIds = [...new Set(dto.class_ids)];
         const known = await this.prisma.classes.count({ where: { id: { in: classIds } } });
         if (known !== classIds.length) throw new BadRequestException('Unknown class in the preset');
+        await this.assertClassesInScope(classIds, user);
         const rows = presetRows(dto.rows).map((r) => ({
             ...r,
             cells: Object.fromEntries(Object.entries(r.cells).filter(([id]) => classIds.includes(Number(id)))),
@@ -521,12 +578,17 @@ export class ExamDocumentsService {
             new_value: dto.name.trim(),
             changed_by: this.by(user),
         });
-        return (await this.listPresets()).find((p) => p.id === created.id);
+        return (await this.listPresets(user)).find((p) => p.id === created.id);
     }
 
     async deletePreset(id: number, user: Staff) {
-        const preset = await this.prisma.exam_schedule_presets.findUnique({ where: { id }, select: { id: true, name: true } });
+        const preset = await this.prisma.exam_schedule_presets.findUnique({ where: { id }, select: { id: true, name: true, class_ids: true } });
         if (!preset) throw new NotFoundException('Preset not found');
+        // TAFSD-691: presets are shared, so removing one needs every class of it in scope.
+        const classes = await this.prisma.classes.findMany({ where: { id: { in: preset.class_ids } }, select: { id: true, segment_id: true } });
+        const reach = presetReach(this.scopeFor(user), preset.class_ids.map((cid) => ({ id: cid, segment_id: classes.find((c) => c.id === cid)?.segment_id ?? null })));
+        if (!reach.visible) throw new NotFoundException('Preset not found');
+        if (!reach.full) throw new ForbiddenException('This preset also covers classes outside your access, so only someone who can reach all of them can remove it.');
         await this.prisma.exam_schedule_presets.delete({ where: { id } });
         await this.auditLogs.log({
             entity_type: 'EXAM_SCHEDULE_PRESET',
@@ -572,6 +634,8 @@ export class ExamDocumentsService {
             select: { id: true, description: true, academic_system: true },
         });
         if (classes.length !== classIds.length) throw new BadRequestException('Unknown class in the schedule');
+        // TAFSD-691: only classes in the caller's class and segment scope.
+        await this.assertClassesInScope(classIds, user);
         // TAFSD-673: an A Level paper reaches a student's document by its syllabus code.
         const subjectPapers = subjectPaperError(
             dto.papers,
@@ -671,6 +735,7 @@ export class ExamDocumentsService {
     async previewBackNotice(dto: ExamFrontNotePreviewDto, user: Staff) {
         const campus = tightestCampus((await this.draftCampuses(dto.campus_ids, user)).campuses);
         const classIds = [...new Set(dto.class_ids)];
+        await this.assertClassesInScope(classIds, user);
         const classes = await this.prisma.classes.findMany({ where: { id: { in: classIds } }, select: { id: true, description: true } });
         const title = dto.title?.trim() ?? '';
         const notes = (dto.notes ?? []).map((n) => n.trim()).filter(Boolean);
@@ -727,6 +792,7 @@ export class ExamDocumentsService {
     async previewFrontNote(dto: ExamFrontNotePreviewDto, user: Staff) {
         const campus = tightestCampus((await this.draftCampuses(dto.campus_ids, user)).campuses);
         const classIds = [...new Set(dto.class_ids)];
+        await this.assertClassesInScope(classIds, user);
         const classes = await this.prisma.classes.findMany({
             where: { id: { in: classIds } },
             select: { id: true, description: true, academic_system: true },
@@ -820,6 +886,10 @@ export class ExamDocumentsService {
     async updateSchedule(id: number, dto: ExamScheduleUpsertDto, user: Staff) {
         const existing = await this.loadSchedule(id, user, 'write');
         const { campusIds, classIds, feeDate, notes, documentNotes, backNoticeItems, backNoticeSubtitle, appTexts } = await this.validateUpsert(dto, user);
+        // TAFSD-691: the fee date is its own grant, so saving the schedule cannot move it without one.
+        if (feeDate !== iso(existing.fee_date) && !this.holds(user, 'change_fee_dates')) {
+            throw new ForbiddenException("You can't change the fee date. Ask for \"Change fee dates\" in People & Access.");
+        }
 
         if (existing._count.exam_documents > 0) {
             // TAFSD-657: a campus whose students hold documents from this schedule stays on it.
@@ -908,7 +978,7 @@ export class ExamDocumentsService {
                 throw new BadRequestException(`No papers yet for ${empty.map((c) => c.classes.description).join(', ')}`);
             }
         }
-        if (existing.status === status) return this.serializeSchedule(existing);
+        if (existing.status === status) return this.serializeSchedule(existing, user);
         await this.prisma.exam_schedules.update({ where: { id }, data: { status, updated_by: this.by(user) } });
         await this.auditLogs.log({
             entity_type: 'EXAM_SCHEDULE',
@@ -971,7 +1041,7 @@ export class ExamDocumentsService {
         const existing = await this.loadSchedule(id, user, 'write');
         const next = feeDate.slice(0, 10);
         const prev = iso(existing.fee_date)!;
-        if (prev === next) return this.serializeSchedule(existing);
+        if (prev === next) return this.serializeSchedule(existing, user);
         await this.prisma.exam_schedules.update({
             where: { id },
             data: { fee_date: new Date(`${next}T00:00:00Z`), updated_by: this.by(user) },
@@ -1247,7 +1317,7 @@ export class ExamDocumentsService {
         let searchCcs: number[] | null = null;
         if (query.q?.trim()) {
             searchCcs = (await findStudentSearchHits(this.prisma, query.q, 500)).map((h) => h.cc);
-            if (!searchCcs.length) return this.rosterResponse(schedule, []);
+            if (!searchCcs.length) return this.rosterResponse(schedule, [], user);
         }
 
         const students = await this.prisma.students.findMany({
@@ -1384,7 +1454,7 @@ export class ExamDocumentsService {
                 (a.section_name ?? '').localeCompare(b.section_name ?? '') ||
                 a.full_name.localeCompare(b.full_name),
         );
-        const response = this.rosterResponse(schedule, rows);
+        const response = this.rosterResponse(schedule, rows, user);
         if (query.states?.length) {
             rows = rows.filter((r) => query.states!.includes(r.state));
             response.rows = rows;
@@ -1395,6 +1465,7 @@ export class ExamDocumentsService {
     private rosterResponse<T extends { state: RosterState; owed: number; billed_owed: number; not_billed_owed: number; own_fee_date: unknown }>(
         schedule: ScheduleRow,
         rows: T[],
+        user: Staff,
     ) {
         const counts = Object.fromEntries(ROSTER_STATES.map((s) => [s, 0])) as Record<RosterState, number>;
         let blockedOwed = 0;
@@ -1408,7 +1479,7 @@ export class ExamDocumentsService {
         }
         const r2 = (n: number) => Math.round(n * 100) / 100;
         return {
-            schedule: { ...this.serializeSchedule(schedule), papers: undefined },
+            schedule: { ...this.serializeSchedule(schedule, user), papers: undefined },
             fee_date: iso(schedule.fee_date)!,
             issue_window_open: issueWindowOpen(iso(schedule.issue_from), karachiToday()),
             counts,
