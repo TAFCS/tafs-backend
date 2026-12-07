@@ -758,12 +758,15 @@ export class PayrollService {
       const resolved = resolveDay(d);
       const record = recordByDate.get(key);
       const dayScans = scansByDate.get(key) ?? [];
-      // TAFSD-484: breaks entered on an override replace the punch-derived ones.
-      const overrideBreaks =
-        record?.source === AttendanceSource.MANUAL ? parseManualBreaks(record.manual_breaks) : null;
-      const breakMinutes = overrideBreaks
-        ? manualBreakMinutes(overrideBreaks)
-        : Math.round(this.sumBreakMinutes(dayScans));
+      // TAFSD-484/696: a day set by hand is charged only the breaks typed on
+      // it, never ones read off the raw punches. With none typed (including
+      // every override saved before breaks could be entered) it has none: a
+      // stray punch after check-out must not become an unseen break, since
+      // the timeline draws the override and would show no break at all.
+      const breakMinutes =
+        record?.source === AttendanceSource.MANUAL
+          ? manualBreakMinutes(parseManualBreaks(record.manual_breaks) ?? [])
+          : Math.round(this.sumBreakMinutes(dayScans));
       const dowDefault = (await expectedFor(d)) ?? {
         expectedCheckIn: employee.reporting_time,
         expectedCheckOut: employee.leaving_time,

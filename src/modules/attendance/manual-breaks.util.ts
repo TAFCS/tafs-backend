@@ -5,9 +5,10 @@ import { Prisma } from '@prisma/client';
  * attendance_staff_daily.manual_breaks as a JSON array; times are wall-clock
  * values in UTC fields, like check_in_at / check_out_at.
  *
- * null means the override says nothing about breaks, so the punch-derived
- * breaks still apply (the behaviour before this existed). An empty array
- * means HR recorded the day as having no breaks.
+ * null means the override says nothing about breaks; an empty array means HR
+ * recorded the day as having no breaks. Payroll treats both the same
+ * (TAFSD-696): an overridden day is charged only the breaks typed on it,
+ * never breaks read off the raw punches.
  */
 export interface ManualBreak {
   start: string;
