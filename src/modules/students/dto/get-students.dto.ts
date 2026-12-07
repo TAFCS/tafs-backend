@@ -84,6 +84,7 @@ export class GetStudentsDto {
     'no_biometric',
     'has_biometric',
     'no_app_signup',
+    'no_teaching_group',
   ])
   audit_type?:
     | 'missing_guardian'
@@ -92,7 +93,9 @@ export class GetStudentsDto {
     | 'abnormal'
     | 'no_biometric'
     | 'has_biometric'
-    | 'no_app_signup';
+    | 'no_app_signup'
+    /** TAFSD-692: AS / A2 students with no teaching group this session. */
+    | 'no_teaching_group';
 
   @IsOptional()
   @IsEnum(['true', 'false'])
