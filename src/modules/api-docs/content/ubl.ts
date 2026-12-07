@@ -178,6 +178,17 @@ export const UBL_DOC: ApiDoc = {
             'UBL vouchers print the plain voucher serial as the voucher number (e.g. `12461`).',
           ],
         },
+        { type: 'p', text: '**Extracurricular vouchers (CC only).** A student may also have extracurricular (EC) vouchers: scouts, clubs and the like. School fees always come first:' },
+        {
+          type: 'list',
+          items: [
+            'While any school-fee voucher is pending (payable, expired unpaid, or not yet released), a CC gets the school-fee answer exactly as above, and EC vouchers are never shown.',
+            'Once school fees are clear (no voucher `02`, paid `03` or written off `05`), a CC is shown the student\'s next open EC voucher instead, with `voucher_type` `EXTRACURRICULAR` and an EC voucher number (e.g. `EC1026000031`). If several are open, TAFS decides which comes first; the next one is shown once that is paid.',
+            'An EC voucher has no due date and no late fee: `due_date` and `validity_date` are both its valid-till date, `amount_within_due_date` = `amount_after_due_date` = `amount_payable`, `late_fee` and `channel_fee` are 0, and `onebill_consumer_number` is null. Pay the whole `amount_payable`; nothing else is accepted (`06`). An EC voucher past its valid-till date answers `04`.',
+            'A 15-digit 1Bill number never reaches EC vouchers: it always gets the school-fee answer.',
+            'Payment works exactly as for a school-fee voucher: same request, same replies, same duplicate handling.',
+          ],
+        },
       ],
     },
     {
@@ -243,11 +254,12 @@ export const UBL_DOC: ApiDoc = {
           rows: [
             ['`response_code` / `response_desc`', 'string', '`"00"` / `"Success"`'],
             ['`consumer_number`', 'string', 'As sent'],
-            ['`onebill_consumer_number`', 'string', 'The student\'s 15-digit 1Bill number'],
+            ['`onebill_consumer_number`', 'string', 'The student\'s 15-digit 1Bill number; null for an EC voucher'],
             ['`cc`', 'string', 'CC, 5 digits zero-padded'],
             ['`student_name`, `gr_number`, `campus`, `class`', 'string', 'The student (`gr_number`, `campus`, `class` may be null)'],
+            ['`voucher_type`', 'string', '`SCHOOL_FEE` or `EXTRACURRICULAR` (see "Which voucher is collected")'],
             ['`voucher_number`', 'string', 'Voucher being collected'],
-            ['`billing_month`', 'string', 'Months billed, e.g. `"OCT 26"`'],
+            ['`billing_month`', 'string', 'Months billed, e.g. `"OCT 26"`; for an EC voucher, what it bills, e.g. `"SCOUTS (OCT 26)"`'],
             ['`voucher_status`', 'string', '`UNPAID`, `OVERDUE` or `PARTIALLY_PAID`'],
             ['`issue_date`, `due_date`, `validity_date`', 'string', '`YYYYMMDD`'],
             ['`currency`', 'string', '`"PKR"`'],
@@ -396,7 +408,7 @@ export const UBL_DOC: ApiDoc = {
       id: 'changes',
       title: 'Changes since v1.3',
       blocks: [
-        { type: 'p', text: 'The API has not changed since v1.3 (23 Nov 2026). Checking that document against the code found these gaps, now covered above:' },
+        { type: 'p', text: 'Since v1.3 (23 Nov 2026) the API has gained extracurricular vouchers by CC and the `voucher_type` field (last item). Checking that document against the code also found these gaps, now covered above:' },
         {
           type: 'list',
           items: [
@@ -407,6 +419,7 @@ export const UBL_DOC: ApiDoc = {
             'A transaction id stays a duplicate after its deposit is reversed; the `08` reply then names a deposit that no longer exists.',
             '`transaction_datetime` also accepts `YYYYMMDDHHmm` (no seconds).',
             'The inquiry still accepts, and ignores, an optional `channel` parameter.',
+            'New (7 Dec 2026): a CC whose school fees are clear is shown the student\'s next extracurricular voucher, and the inquiry reply carries `voucher_type`.',
             `Until \`UBL_1BILL_PREFIX\` is set, 1Bill numbers use the placeholder prefix \`${UBL_1BILL_PREFIX_PLACEHOLDER}\`. UBL had not issued the production prefix as of 23 Nov 2026.`,
           ],
         },

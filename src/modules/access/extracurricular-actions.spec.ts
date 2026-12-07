@@ -7,6 +7,7 @@ import { EcDepositsController } from '../extracurricular/deposits/ec-deposits.co
 import { EcFeeHeadsController } from '../extracurricular/fee-heads/ec-fee-heads.controller';
 import { EcReportsController } from '../extracurricular/reports/ec-reports.controller';
 import { EcVouchersController } from '../extracurricular/vouchers/ec-vouchers.controller';
+import { EcUblController } from '../extracurricular/ubl/ec-ubl.controller';
 import { StudentsController } from '../students/students.controller';
 import { EC_LIVE_TILES } from '../extracurricular/ec.constants';
 import { MANIFEST_EFFECTIVE_TILES, TILES_MANIFEST, actionKey } from './tiles.manifest';
@@ -64,17 +65,19 @@ describe('Extracurricular Fees tiles', () => {
             'extracurricular.reports',
             'extracurricular.single_voucher',
             'extracurricular.student_charges',
+            'extracurricular.ubl_order',
             'extracurricular.vouchers',
         ]);
         for (const t of ecTiles) {
             expect(t.href.startsWith('/extracurricular/')).toBe(true);
             expect(t.module).toBe('finance');
             expect(t.group).toBe('Extracurricular Fees');
-            // "EC " plus its academic twin's name.
             expect(t.label.startsWith('EC ')).toBe(true);
+            expect(t.capabilities).toEqual([`${t.id}.view`]);
+            if (t.superAdminOnly) continue;
+            // "EC " plus its academic twin's name.
             const twin = TILES_MANIFEST.find((a) => a.label === t.label.slice(3) && !a.id.startsWith('extracurricular.'));
             expect(twin).toBeDefined();
-            expect(t.capabilities).toEqual([`${t.id}.view`]);
             expect(t.actions?.some((a) => a.id === 'view' && a.default)).toBe(true);
         }
     });
@@ -106,6 +109,15 @@ describe('Extracurricular Fees tiles', () => {
                 }
             }
         }
+    });
+
+    it('keeps the UBL order page to super admins, by role, with nothing to grant (TAFSD-697)', () => {
+        const t = tile('extracurricular.ubl_order')!;
+        expect(t.superAdminOnly).toBe(true);
+        expect(t.actions ?? []).toEqual([]);
+        for (const handler of routeHandlers(EcUblController)) expect(meta(EcUblController, handler)).toBeUndefined();
+        const clerk = computeEffectiveAccess({ ...base, role: StaffRole.FINANCE_CLERK, roleKeys: [], allowTileIds: [t.id] });
+        expect(clerk.tileIds).not.toContain(t.id);
     });
 
     it('lets the EC pages that pick a student use the shared student search', () => {

@@ -5,6 +5,7 @@ import { PrismaService } from '../../../prisma/prisma.service';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { VouchersService } from '../vouchers/vouchers.service';
 import { ExamDocumentsService } from '../exam-documents/exam-documents.service';
+import { EcUblService, type EcUblVoucher } from '../extracurricular/ubl/ec-ubl.service';
 import { ccFromUblConsumerNumber, isUbl1BillConsumerNumber, ubl1BillCharge, ubl1BillConsumerNumber, ublCc } from '../../utils/ubl.util';
 import { UBL_ONEBILL_METHOD, UBL_PAYMENT_METHODS, UblBillInquiryQueryDto, UblBillPaymentDto } from './dto/ubl-bill.dto';
 
@@ -60,6 +61,15 @@ function dateOnly(d: Date | null | undefined): string | null {
 
 const toYmd = (iso: string | null) => (iso ? iso.replace(/-/g, '') : null);
 
+/** Academic replies after which a CC may move on to the student's EC vouchers (TAFSD-697). */
+const ACADEMIC_CLEAR: readonly string[] = [UBL_RESPONSE.NO_VOUCHER[0], UBL_RESPONSE.ALREADY_PAID[0], UBL_RESPONSE.NOT_PAYABLE[0]];
+
+type UblStudent = { cc: number; full_name: string; gr_number: string | null; campuses: { campus_name: string } | null; classes: { description: string } | null };
+type Resolved =
+    | { error: ReturnType<typeof reply> }
+    | { kind: 'ACADEMIC'; cc: number; student: UblStudent; voucher: any }
+    | { kind: 'EC'; cc: number; student: UblStudent; ec: EcUblVoucher };
+
 @Injectable()
 export class UblService {
     private readonly logger = new Logger(UblService.name);
@@ -69,6 +79,7 @@ export class UblService {
         private readonly auditLogs: AuditLogsService,
         private readonly vouchersService: VouchersService,
         private readonly examDocs: ExamDocumentsService,
+        private readonly ecUbl: EcUblService,
     ) {}
 
     /** Credentials come in the X-UBL-User / X-UBL-Password headers (never in the URL). */
@@ -129,8 +140,18 @@ export class UblService {
         return { headsNet, surcharges, lateFee, withinDue, afterDue, overdue, payableNow: overdue ? afterDue : withinDue };
     }
 
-    /** Resolves consumer number → student → latest voucher, or a ready error reply. */
-    private async resolve(consumerNumber: string, onDate: string) {
+    /**
+     * Resolves consumer number → student → the voucher UBL is shown, or a ready
+     * error reply.
+     *
+     * TAFSD-697: school fees come first. The latest academic voucher is
+     * resolved exactly as before, and its answer stands while any academic
+     * voucher is pending (payable, expired unpaid, or still held for release).
+     * Only a CC (never a 1Bill number) whose academics are clear (no voucher,
+     * paid, written off) moves on to the student's EC vouchers, in the order a
+     * super admin set (EcUblService).
+     */
+    private async resolve(consumerNumber: string, onDate: string): Promise<Resolved> {
         const cc = ccFromUblConsumerNumber(consumerNumber);
         if (cc == null) return { error: reply('CONSUMER_NOT_FOUND') };
         const student = await this.prisma.students.findUnique({
@@ -139,6 +160,21 @@ export class UblService {
         });
         if (!student) return { error: reply('CONSUMER_NOT_FOUND') };
 
+        const academic = await this.resolveAcademic(cc, onDate);
+        const clear = 'error' in academic
+            ? ACADEMIC_CLEAR.includes(academic.error.response_code)
+            : this.payable(academic.voucher, onDate).payableNow.lte(0);
+        const asAcademic = (): Resolved => ('error' in academic ? academic : { kind: 'ACADEMIC', cc, student, voucher: academic.voucher });
+        if (!clear || isUbl1BillConsumerNumber(consumerNumber) || (await this.academicHeld(cc))) return asAcademic();
+
+        const ec = await this.ecUbl.next(cc, onDate);
+        if (ec && 'voucher' in ec) return { kind: 'EC', cc, student, ec: ec.voucher };
+        if (ec && 'expired' in ec) return { error: reply('EXPIRED', { voucher_number: ec.expired.voucher_number }) };
+        return asAcademic();
+    }
+
+    /** The latest academic voucher (as UBL has always been shown it), or why there is none. */
+    private async resolveAcademic(cc: number, onDate: string): Promise<{ error: ReturnType<typeof reply> } | { voucher: any }> {
         const voucherId = await this.latestVoucherId(cc);
         if (!voucherId) return { error: reply('NO_VOUCHER') };
         const voucher: any = await this.vouchersService.findOne(voucherId);
@@ -150,7 +186,41 @@ export class UblService {
         if (voucher.status === 'EXPIRED' || (validity && onDate > validity)) {
             return { error: reply('EXPIRED', { voucher_number: voucher.voucher_number }) };
         }
-        return { cc, student, voucher };
+        return { voucher };
+    }
+
+    /** A school-fee voucher still held for release is pending too: EC waits for it (TAFSD-697). */
+    private async academicHeld(cc: number): Promise<boolean> {
+        const held = await this.prisma.vouchers.count({
+            where: { student_id: cc, released_to_parent_at: null, status: { in: ['UNPAID', 'OVERDUE', 'PARTIALLY_PAID'] } },
+        });
+        return held > 0;
+    }
+
+    /** The inquiry reply for an EC voucher: no due date and no late fee, so one amount throughout. */
+    private ecInquiryReply(consumerNumber: string, cc: number, student: UblStudent, ec: EcUblVoucher) {
+        return reply('OK', {
+            consumer_number: consumerNumber,
+            onebill_consumer_number: null,
+            cc: ublCc(cc),
+            student_name: student.full_name,
+            gr_number: student.gr_number ?? null,
+            campus: student.campuses?.campus_name ?? null,
+            class: student.classes?.description ?? null,
+            voucher_type: 'EXTRACURRICULAR',
+            voucher_number: ec.voucher_number,
+            billing_month: ec.label,
+            voucher_status: ec.status,
+            issue_date: toYmd(ec.issue_date),
+            due_date: toYmd(ec.expiry_date),
+            validity_date: toYmd(ec.expiry_date),
+            currency: 'PKR',
+            amount_within_due_date: ec.remaining,
+            amount_after_due_date: ec.remaining,
+            late_fee: 0,
+            channel_fee: 0,
+            amount_payable: ec.remaining,
+        });
     }
 
     async billInquiry(dto: UblBillInquiryQueryDto) {
@@ -158,6 +228,7 @@ export class UblService {
             const today = pktDate(new Date());
             const r = await this.resolve(dto.consumer_number, today);
             if ('error' in r) return r.error;
+            if (r.kind === 'EC') return this.ecInquiryReply(dto.consumer_number, r.cc, r.student, r.ec);
             const { cc, student, voucher } = r;
             const p = this.payable(voucher, today);
             if (p.withinDue.lte(0)) return reply('ALREADY_PAID', { voucher_number: voucher.voucher_number });
@@ -180,6 +251,7 @@ export class UblService {
                 gr_number: student.gr_number ?? null,
                 campus: student.campuses?.campus_name ?? null,
                 class: student.classes?.description ?? null,
+                voucher_type: 'SCHOOL_FEE',
                 voucher_number: voucher.voucher_number,
                 billing_month: voucher.months_label ?? null,
                 voucher_status: voucher.status,
@@ -212,6 +284,8 @@ export class UblService {
             select: { id: true },
         });
         if (existing) return reply('DUPLICATE', { transaction_id: transactionId, tafs_receipt_id: String(existing.id) });
+        const ecExisting = await this.ecUbl.postedDeposit(transactionId);
+        if (ecExisting) return reply('DUPLICATE', { transaction_id: transactionId, tafs_receipt_id: String(ecExisting.id) });
         const logged = await this.prisma.ubl_transactions.findUnique({
             where: { transaction_id: transactionId },
             select: { deposit_id: true },
@@ -309,6 +383,7 @@ export class UblService {
             const txnDate = pktDate(txnAt);
             const r = await this.resolve(dto.consumer_number, txnDate);
             if ('error' in r) return r.error;
+            if (r.kind === 'EC') return await this.payEc(dto, r.cc, r.ec, { txnAt, txnDate, channel, method });
             const { cc, voucher } = r;
             if (dto.voucher_number && dto.voucher_number !== voucher.voucher_number) {
                 return reply('VOUCHER_CHANGED', { voucher_number: voucher.voucher_number });
@@ -471,5 +546,79 @@ export class UblService {
             return reply('GENERAL_ERROR');
         }
     }
-}
 
+    /**
+     * TAFSD-697: a CC payment of the student's next EC voucher. Its whole
+     * remainder, no channel fee (EC is never reached through 1Bill), booked as
+     * an EC deposit through the same rules as the desk's. Claimed in the UBL log
+     * first (fee_kind EC), exactly as an academic payment is.
+     */
+    private async payEc(
+        dto: UblBillPaymentDto,
+        cc: number,
+        ec: EcUblVoucher,
+        t: { txnAt: Date; txnDate: string; channel: string; method: string },
+    ) {
+        if (dto.voucher_number && dto.voucher_number !== ec.voucher_number) {
+            return reply('VOUCHER_CHANGED', { voucher_number: ec.voucher_number });
+        }
+        const expected = new Prisma.Decimal(ec.remaining);
+        const received = new Prisma.Decimal(dto.amount);
+        if (!received.eq(expected)) return reply('AMOUNT_MISMATCH', { amount_payable: ec.remaining });
+
+        const claim = await this.claimTransaction(dto.transaction_id, {
+            transaction_id: dto.transaction_id,
+            consumer_number: dto.consumer_number,
+            student_id: cc,
+            fee_kind: 'EC',
+            voucher_id: ec.id,
+            voucher_number: ec.voucher_number,
+            channel: t.channel,
+            payment_method: t.method,
+            amount_received: received,
+            amount_booked: received,
+            channel_fee: new Prisma.Decimal(0),
+            transaction_at: t.txnAt,
+            branch_code: dto.branch_code ?? null,
+            payer_bank_code: dto.payer_bank_code ?? null,
+            payer_bank_name: dto.payer_bank_name ?? null,
+            instrument_number: dto.instrument_number ?? null,
+        });
+        if ('reply' in claim) return claim.reply;
+
+        let depositId: number;
+        try {
+            ({ depositId } = await this.ecUbl.book({
+                voucherId: ec.id,
+                amount: ec.remaining,
+                paidOnKey: t.txnDate,
+                transactionId: dto.transaction_id,
+                bankName: dto.payer_bank_name ?? 'UBL',
+                remarks: [
+                    `UBL ${t.channel}`,
+                    t.method,
+                    dto.instrument_number ? `instrument ${dto.instrument_number}` : null,
+                    dto.branch_code ? `branch ${dto.branch_code}` : null,
+                ].filter(Boolean).join(' · '),
+            }));
+        } catch (err) {
+            // Nothing was booked: free the id so UBL's retry can book it.
+            await this.releaseClaim(claim.id);
+            throw err;
+        }
+
+        // Booked. Nothing below may turn that into an error for UBL.
+        try {
+            await this.prisma.ubl_transactions.update({ where: { id: claim.id }, data: { deposit_id: depositId } });
+        } catch (err) {
+            this.logger.error(`UBL transaction log not linked to EC deposit for ${dto.transaction_id}`, err as any);
+        }
+        return reply('OK', {
+            transaction_id: dto.transaction_id,
+            tafs_receipt_id: String(depositId),
+            voucher_number: ec.voucher_number,
+            amount_booked: ec.remaining,
+            channel_fee: 0,
+        });
+    }
+}

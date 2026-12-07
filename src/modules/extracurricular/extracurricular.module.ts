@@ -16,6 +16,8 @@ import { EcParentController } from './parent/ec-parent.controller';
 import { EcParentService } from './parent/ec-parent.service';
 import { EcReportsController } from './reports/ec-reports.controller';
 import { EcReportsService } from './reports/ec-reports.service';
+import { EcUblController } from './ubl/ec-ubl.controller';
+import { EcUblService } from './ubl/ec-ubl.service';
 import { EcVoucherBulkService } from './vouchers/ec-voucher-bulk.service';
 import { EcVoucherNotifyService } from './vouchers/ec-voucher-notify.service';
 import { EcVoucherPdfService } from './vouchers/ec-voucher-pdf.service';
@@ -30,13 +32,16 @@ import { EcVouchersService } from './vouchers/ec-vouchers.service';
  * TAFSD-612: EcParentController serves the parent app (JwtParentGuard, family
  * check), and EcVoucherNotifyService pushes when a voucher is issued.
  *
+ * TAFSD-697: EcUblService is exported to UblModule, which falls through to the
+ * student's next EC voucher once no school-fee voucher is pending.
+ *
  * VoucherPdfModule is shared on purpose: EC challans render as a named task on
  * the same worker pool, without changing how academic challans render.
  */
 @Module({
     imports: [PrismaModule, AuthModule, StorageModule, VoucherPdfModule, FcmModule],
-    controllers: [EcFeeHeadsController, EcClassScheduleController, EcChargesController, EcVouchersController, EcDepositsController, EcReportsController, EcParentController],
-    providers: [EcFeeHeadsService, EcClassScheduleService, EcChargesService, EcVouchersService, EcVoucherPdfService, EcDepositsService, EcVoucherBulkService, EcReportsService, EcVoucherNotifyService, EcParentService],
-    exports: [EcChargesService, EcVouchersService, EcVoucherPdfService],
+    controllers: [EcFeeHeadsController, EcClassScheduleController, EcChargesController, EcVouchersController, EcDepositsController, EcReportsController, EcParentController, EcUblController],
+    providers: [EcFeeHeadsService, EcClassScheduleService, EcChargesService, EcVouchersService, EcVoucherPdfService, EcDepositsService, EcVoucherBulkService, EcReportsService, EcVoucherNotifyService, EcParentService, EcUblService],
+    exports: [EcChargesService, EcVouchersService, EcVoucherPdfService, EcUblService],
 })
 export class ExtracurricularModule {}

@@ -71,6 +71,10 @@ export async function createVoucherInTx(tx: Prisma.TransactionClient, input: EcI
         throw new BadRequestException('Every charge on a voucher must owe a whole number of rupees above 0');
     }
 
+    // TAFSD-697: a reissue keeps its predecessor's place in the student's UBL queue.
+    const ublRank = input.reissuedFromVoucherId
+        ? ((await tx.ec_vouchers.findUnique({ where: { id: input.reissuedFromVoucherId }, select: { ubl_rank: true } }))?.ubl_rank ?? null)
+        : null;
     const voucher = await tx.ec_vouchers.create({
         data: {
             student_id: input.student.cc,
@@ -85,6 +89,7 @@ export async function createVoucherInTx(tx: Prisma.TransactionClient, input: EcI
             bank_account_id: input.bank.id,
             bank_snapshot: input.bank as unknown as Prisma.InputJsonValue,
             reissued_from_voucher_id: input.reissuedFromVoucherId ?? null,
+            ubl_rank: ublRank,
             created_by: input.createdBy,
             generated_by_name: input.generatedByName,
             bulk_run_id: input.bulkRunId ?? null,

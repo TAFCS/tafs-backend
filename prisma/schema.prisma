@@ -3931,6 +3931,9 @@ model ubl_transactions {
   payer_bank_code   String?  @db.VarChar(20)
   payer_bank_name   String?  @db.VarChar(100)
   instrument_number String?  @db.VarChar(30)
+  /// TAFSD-697: ACADEMIC (voucher_id / deposit_id are vouchers / deposits) or
+  /// EC (they are ec_vouchers / ec_deposits).
+  fee_kind          String   @default("ACADEMIC") @db.VarChar(10)
   deposit_id        Int?
   created_at        DateTime @default(now()) @db.Timestamptz(6)
 
@@ -4106,6 +4109,10 @@ model ec_vouchers {
   bank_snapshot            Json
   /// The expired voucher this one reissued. Unique: a voucher is reissued once.
   reissued_from_voucher_id Int?                 @unique
+  /// TAFSD-697: where this voucher stands in the student's UBL queue, set by a
+  /// super admin (1 is shown first). Null comes after every ranked voucher,
+  /// oldest first. UBL reaches EC only once no school-fee voucher is pending.
+  ubl_rank                 Int?
   waived_at                DateTime?            @db.Timestamptz(6)
   waived_by                String?              @db.VarChar(100)
   waive_reason             String?              @db.VarChar(500)

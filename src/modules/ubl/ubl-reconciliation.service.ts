@@ -370,11 +370,17 @@ export class UblReconciliationService {
         ]);
         const allTafs = [...tafsRaw, ...moreTafs];
 
-        const depositIds = allTafs.map((t) => t.deposit_id).filter((d): d is number => d != null);
+        // TAFSD-697: an EC row's deposit_id is an ec_deposits id.
+        const idsOf = (kind: string) => allTafs.filter((t) => t.fee_kind === kind).map((t) => t.deposit_id).filter((d): d is number => d != null);
+        const depositIds = idsOf('ACADEMIC');
+        const ecDepositIds = idsOf('EC');
         const ccs = [...new Set(allTafs.map((t) => t.student_id))];
-        const [deposits, students] = await Promise.all([
+        const [deposits, ecDeposits, students] = await Promise.all([
             depositIds.length
                 ? this.prisma.deposits.findMany({ where: { id: { in: depositIds } }, select: { id: true } })
+                : Promise.resolve([]),
+            ecDepositIds.length
+                ? this.prisma.ec_deposits.findMany({ where: { id: { in: ecDepositIds } }, select: { id: true } })
                 : Promise.resolve([]),
             ccs.length
                 ? this.prisma.students.findMany({
@@ -384,6 +390,7 @@ export class UblReconciliationService {
                 : Promise.resolve([]),
         ]);
         const live = new Set(deposits.map((d) => d.id));
+        const ecLive = new Set(ecDeposits.map((d) => d.id));
         type StudentRow = { cc: number; full_name: string; campuses: { campus_name: string } | null };
         const studentBy = new Map<number, StudentRow>((students as StudentRow[]).map((s) => [s.cc, s]));
 
@@ -401,7 +408,7 @@ export class UblReconciliationService {
             channel_fee: Number(t.channel_fee),
             transaction_at: t.transaction_at,
             deposit_id: t.deposit_id,
-            deposit_exists: t.deposit_id != null && live.has(t.deposit_id),
+            deposit_exists: t.deposit_id != null && (t.fee_kind === 'EC' ? ecLive : live).has(t.deposit_id),
         });
         const day = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
         const toLine = (l: (typeof linesRaw)[number]): SettlementLine => ({

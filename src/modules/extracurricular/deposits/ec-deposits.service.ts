@@ -3,17 +3,17 @@ import { PrismaService } from '../../../../prisma/prisma.service';
 import { StorageService } from '../../../common/storage/storage.service';
 import { AuditLogsService } from '../../audit-logs/audit-logs.service';
 import type { IJwtStaffPayload } from '../../auth/interfaces/jwt-payload.interface';
-import { EC_ALLOW_PAYMENT_AFTER_EXPIRY } from '../ec.constants';
 import { actorNameOf, actorOf } from '../ec-common.util';
 import { dateKey, parseDateKey, todayPktDate, todayPktKey } from '../ec-dates.util';
-import { allocateAuto, remainingOf, validateManual } from '../ec-money.util';
 import { lockEcVoucher, recomputeVoucherInTx } from '../ec-recompute';
 import { EcVouchersService } from '../vouchers/ec-vouchers.service';
 import { RecordEcDepositDto, ReverseEcDepositDto } from './dto/ec-deposits.dto';
+import { bookEcDepositInTx } from './ec-deposit-book';
 
 /**
  * TAFSD-605: money received against extracurricular vouchers, recorded by
- * staff (desk or bank counter; EC is never paid online).
+ * staff (desk or bank counter) or, TAFSD-697, by UBL against the CC once no
+ * school-fee voucher is pending. Both book through bookEcDepositInTx.
  *
  *   - One deposit pays one voucher, never more than its balance: no excess and
  *     no family credit.
@@ -38,73 +38,21 @@ export class EcDepositsService {
         const depositDate = dto.deposit_date ? parseDateKey(dto.deposit_date, 'Paid-on date') : todayPktDate();
         if (dateKey(depositDate) > todayPktKey()) throw new BadRequestException('The paid-on date is in the future');
 
-        let depositId = 0;
-        let voucherNumber = '';
-        let studentId = 0;
-        let split = new Map<number, number>();
-        await this.prisma.$transaction(
-            async (tx) => {
-                await lockEcVoucher(tx, dto.voucher_id);
-                const v = await tx.ec_vouchers.findUniqueOrThrow({
-                    where: { id: dto.voucher_id },
-                    select: {
-                        id: true,
-                        voucher_number: true,
-                        student_id: true,
-                        status: true,
-                        issue_date: true,
-                        expiry_date: true,
-                        reissued_to: { select: { voucher_number: true } },
-                        ec_voucher_lines: {
-                            select: { id: true, charge_id: true, amount: true, amount_paid: true, waived_amount: true, ec_student_charges: { select: { current_voucher_id: true } } },
-                            orderBy: { sort_order: 'asc' },
-                        },
-                    },
-                });
-                voucherNumber = v.voucher_number ?? String(v.id);
-                studentId = v.student_id;
-                if (v.status === 'PAID') throw new ConflictException(`${voucherNumber} is already paid`);
-                if (v.status === 'WAIVED') throw new ConflictException(`${voucherNumber} is waived; nothing can be paid on it`);
-                if (v.reissued_to) throw new ConflictException(`${voucherNumber} was reissued as ${v.reissued_to.voucher_number}; record the payment there`);
-                if (depositDate < v.issue_date) throw new BadRequestException(`The paid-on date is before ${voucherNumber} was issued (${dateKey(v.issue_date)})`);
-                if (!EC_ALLOW_PAYMENT_AFTER_EXPIRY && depositDate > v.expiry_date) {
-                    throw new ConflictException(
-                        `${voucherNumber} was valid till ${dateKey(v.expiry_date)}; a payment made on ${dateKey(depositDate)} can't be taken on it. Reissue the voucher.`,
-                    );
-                }
-                if (v.ec_voucher_lines.some((l) => l.ec_student_charges.current_voucher_id !== v.id)) {
-                    throw new ConflictException(`${voucherNumber} no longer bills all of its charges; reload and try again`);
-                }
-
-                const lines = v.ec_voucher_lines.map((l) => ({
-                    id: l.id,
-                    charge_id: l.charge_id,
-                    remaining: remainingOf({ amount: Number(l.amount), amount_paid: Number(l.amount_paid), waived_amount: Number(l.waived_amount) }),
-                }));
-                split = dto.allocation === 'MANUAL' ? validateManual(lines, dto.lines ?? [], dto.amount) : allocateAuto(lines, dto.amount);
-                const chargeOf = new Map(lines.map((l) => [l.id, l.charge_id]));
-
-                const deposit = await tx.ec_deposits.create({
-                    data: {
-                        voucher_id: v.id,
-                        student_id: v.student_id,
-                        amount: dto.amount,
-                        deposit_date: depositDate,
-                        payment_method: dto.payment_method,
-                        reference_number: dto.reference_number?.trim() || null,
-                        bank_name: dto.bank_name?.trim() || null,
-                        remarks: dto.remarks?.trim() || null,
-                        recorded_by: actorOf(user),
-                        recorded_by_name: actorNameOf(user),
-                    },
-                    select: { id: true },
-                });
-                depositId = deposit.id;
-                await tx.ec_deposit_allocations.createMany({
-                    data: [...split.entries()].map(([lineId, amount]) => ({ deposit_id: deposit.id, line_id: lineId, charge_id: chargeOf.get(lineId)!, amount })),
-                });
-                await recomputeVoucherInTx(tx, v.id);
-            },
+        const { depositId, voucherNumber, studentId, split } = await this.prisma.$transaction(
+            (tx) =>
+                bookEcDepositInTx(tx, {
+                    voucherId: dto.voucher_id,
+                    amount: dto.amount,
+                    depositDate,
+                    allocation: dto.allocation,
+                    lines: dto.lines,
+                    paymentMethod: dto.payment_method,
+                    reference: dto.reference_number,
+                    bankName: dto.bank_name,
+                    remarks: dto.remarks,
+                    recordedBy: actorOf(user),
+                    recordedByName: actorNameOf(user),
+                }),
             { timeout: 20_000 },
         );
 

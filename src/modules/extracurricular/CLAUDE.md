@@ -28,7 +28,9 @@ tables, and these rules do not apply to the academic ones.
    `deposit_allocations` or `family_credit_ledger`. Academic code never reads
    `ec_*`. Students, campuses, classes, sections and bank accounts are shared
    reference data, read only. So EC dues never reach academic arrears,
-   defaulters, fee reports, or the exam-documents dues check.
+   defaulters, fee reports, or the exam-documents dues check. The one bridge is
+   UBL (TAFSD-697, below): `UblService` reads academic vouchers and only then
+   calls `EcUblService`; EC code still never reads academic tables.
 2. **One voucher per charge.** `ec_student_charges.current_voucher_id` is the one
    voucher billing a charge now (live or lapsed); null means NOT_ISSUED. It is
    set only by compare-and-set (`updateMany` where it is null, or equals the old
@@ -60,8 +62,8 @@ tables, and these rules do not apply to the academic ones.
 11. **Waive** writes off a voucher's whole remainder with a reason (expired
     vouchers too); unwaive reverses it. Part-paid then waived shows WAIVED.
 12. **PDFs.** The paid receipt is written once. The challan never prints a 1Bill
-    consumer number or the CC as a payment reference, and says it can't be paid
-    through 1Bill, banking apps or the CC number.
+    consumer number, and says it can't be paid through 1Bill, and that UBL takes
+    it by CC only once no tuition voucher is pending.
     It copies the academic FeeChallanPDF layout and colours exactly: no colour,
     box or field the academic challan lacks. It differs only where the rules
     above say so (title line, Validity instead of Due Date and in the Due Date's red, no late-fee rows,
@@ -79,11 +81,24 @@ tables, and these rules do not apply to the academic ones.
     like academic bulk vouchers. Lines are ordered head, then fee date
     (`ecLineOrder`) and labelled by `ecLineDescriptions`.
 
+17. **UBL (TAFSD-697).** UBL looks a student up by CC. School fees come first:
+    while any academic voucher is pending (payable, expired unpaid, or held for
+    release) UBL gets the academic answer exactly as before. Once academics are
+    clear (no voucher, paid, written off), a CC (never a 15-digit 1Bill number)
+    falls through to the student's open EC vouchers, in the order a super admin
+    set on EC UBL Payment Order (`ec_vouchers.ubl_rank`, 1 first; unranked after,
+    oldest first; `ecUblOrder`). A reissue keeps its predecessor's rank. UBL pays
+    the whole remainder only, books it through `bookEcDepositInTx` (method
+    `ubl`, reference = UBL's transaction id), and logs it in `ubl_transactions`
+    with `fee_kind = 'EC'` (voucher_id / deposit_id then point at ec_*).
+
 ## Where the rules live
 
 | File | Owns |
 |---|---|
 | `ec-issue.ts` | `createVoucherInTx`: the only way a voucher is created (single, bulk, reissue); `resolveEcBank` |
+| `deposits/ec-deposit-book.ts` | `bookEcDepositInTx`: the only way an EC deposit is written (desk and UBL) |
+| `ubl/ec-ubl.service.ts`, `ubl/ec-ubl.order.ts` | the UBL queue, next voucher, UBL booking, and the super-admin order |
 | `ec-recompute.ts` | `recomputeVoucherInTx` (the only writer of money totals/statuses), `lockEcVoucher` |
 | `ec-money.util.ts` | voucher number, remaining, auto/manual split, status from money (pure, unit-tested) |
 | `ec-voucher-state.ts` | shown state (EXPIRED / REISSUED derived) and the matching list filter |

@@ -14,6 +14,8 @@ export const EC_TILE = {
     paymentHistory: 'extracurricular.payment_history',
     bulkVoucher: 'extracurricular.bulk_voucher',
     reports: 'extracurricular.reports',
+    /** TAFSD-697: super admins only (superAdminOnly in the manifest). */
+    ublOrder: 'extracurricular.ubl_order',
 } as const;
 
 /**
@@ -31,12 +33,14 @@ export const EC_LIVE_TILES: string[] = [
     EC_TILE.paymentHistory,
     EC_TILE.bulkVoucher,
     EC_TILE.reports,
+    EC_TILE.ublOrder,
 ];
 
 /**
  * How an EC payment can be recorded: by hand only (desk or bank counter).
  * Matches the webapp's MANUAL_PAYMENT_METHODS. EC vouchers are never paid
- * through 1Bill, Meezan or family credit.
+ * through 1Bill, Meezan or family credit. UBL's CC payments (TAFSD-697) are
+ * recorded as 'ubl' (EC_UBL_PAYMENT_METHOD), never chosen by hand.
  */
 export const EC_PAYMENT_METHODS = ['cash', 'bank_transfer', 'cheque', 'online', 'pos', 'pay_order'] as const;
 export type EcPaymentMethod = (typeof EC_PAYMENT_METHODS)[number];
@@ -51,7 +55,7 @@ export const EC_ALLOW_REISSUE_BEFORE_EXPIRY = false;
 export const EC_DEFAULT_VALIDITY_DAYS = 15;
 
 /** Bump whenever EcChallanPDF.tsx changes, so every cached unpaid render is redrawn. */
-export const EC_PDF_TEMPLATE_VERSION = 3;
+export const EC_PDF_TEMPLATE_VERSION = 4;
 
 /** Search feeders return at most this many rows (webapp Rule 2). */
 export const EC_SEARCH_LIMIT = 20;

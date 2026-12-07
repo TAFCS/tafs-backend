@@ -136,3 +136,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS "attendance_non_enrolled_scans_one_alert_per_d
 -- ── 20261205120000_tafsd672_sub_campuses_gr_series ──────────────────────────
 ALTER TABLE "sub_campuses" ADD CONSTRAINT "sub_campuses_gr_prefix_format" CHECK ("gr_prefix" IS NULL OR "gr_prefix" ~ '^[A-Z0-9]+(-[A-Z0-9]+)*-$');
 ALTER TABLE "campuses" ADD CONSTRAINT "campuses_gr_prefix_format" CHECK ("gr_prefix" IS NULL OR "gr_prefix" ~ '^[A-Z0-9]+(-[A-Z0-9]+)*-$');
+
+-- ── 20261207140000_tafsd697_ec_ubl ──────────────────────────────────────────
+ALTER TABLE "ubl_transactions" ADD CONSTRAINT "ubl_transactions_fee_kind_check" CHECK ("fee_kind" IN ('ACADEMIC', 'EC'));

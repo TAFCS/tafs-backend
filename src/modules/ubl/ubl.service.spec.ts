@@ -97,7 +97,7 @@ describe('UblService', () => {
         ...over,
     });
 
-    const build = (v: any = voucher(), existingDeposit: any = null, logged: any = null) => {
+    const build = (v: any = voucher(), existingDeposit: any = null, logged: any = null, ecNext: any = null, held = 0) => {
         const prisma: any = {
             ubl_transactions: {
                 findUnique: jest.fn().mockResolvedValue(logged),
@@ -106,7 +106,7 @@ describe('UblService', () => {
                 deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
             },
             students: { findUnique: jest.fn().mockResolvedValue({ cc: 8088, full_name: 'TEST', gr_number: '1', campuses: null, classes: null }) },
-            vouchers: { findFirst: jest.fn().mockResolvedValue({ id: v.id }) },
+            vouchers: { findFirst: jest.fn().mockResolvedValue({ id: v.id }), count: jest.fn().mockResolvedValue(held) },
             deposits: {
                 findFirst: jest.fn()
                     .mockResolvedValueOnce(existingDeposit)
@@ -116,10 +116,15 @@ describe('UblService', () => {
         };
         const vouchers: any = { findOne: jest.fn().mockResolvedValue(v), recordDeposit: jest.fn().mockResolvedValue({}) };
         const audit: any = { log: jest.fn().mockResolvedValue(undefined) };
-        const svc = new UblService(prisma, audit, vouchers, { autoReleaseAfterDeposit: jest.fn().mockResolvedValue([]) } as any);
+        const ecUbl: any = {
+            next: jest.fn().mockResolvedValue(ecNext),
+            postedDeposit: jest.fn().mockResolvedValue(null),
+            book: jest.fn().mockResolvedValue({ depositId: 88 }),
+        };
+        const svc = new UblService(prisma, audit, vouchers, { autoReleaseAfterDeposit: jest.fn().mockResolvedValue([]) } as any, ecUbl);
         const sleep = jest.fn().mockResolvedValue(undefined);
         (svc as any).sleep = sleep;
-        return { svc, prisma, vouchers, audit, sleep };
+        return { svc, prisma, vouchers, audit, sleep, ecUbl };
     };
 
     beforeAll(() => jest.useFakeTimers().setSystemTime(new Date('2026-10-05T06:00:00Z')));
@@ -419,5 +424,134 @@ describe('UblService', () => {
             expect(res.response_desc).toContain('payment_method is required');
         }
         expect(vouchers.recordDeposit).not.toHaveBeenCalled();
+    });
+
+    describe('EC vouchers after school fees (TAFSD-697)', () => {
+        const ec = (over: Record<string, unknown> = {}) => ({
+            voucher: {
+                id: 31,
+                voucher_number: 'EC-1026-31',
+                student_id: 8088,
+                issue_date: '2026-10-01',
+                expiry_date: '2026-10-20',
+                status: 'UNPAID',
+                total: 3000,
+                remaining: 3000,
+                label: 'SCOUTS (OCT 26)',
+                ubl_rank: 1,
+                ...over,
+            },
+        });
+        const ccPay = (over: Record<string, unknown> = {}) =>
+            pay({ consumer_number: '8088', channel: 'UBC', payment_method: 'CASH', amount: 3000, ...over });
+
+        it('shows the pending school-fee voucher and never reaches EC', async () => {
+            const { svc, ecUbl } = build(voucher(), null, null, ec());
+            const res: any = await svc.billInquiry({ consumer_number: '8088' });
+            expect(res.response_code).toBe('00');
+            expect(res.voucher_type).toBe('SCHOOL_FEE');
+            expect(res.voucher_number).toBe('500');
+            expect(ecUbl.next).not.toHaveBeenCalled();
+        });
+
+        it('keeps an expired unpaid school-fee voucher in front of EC', async () => {
+            const { svc, ecUbl } = build(voucher({ validity_date: new Date('2026-10-01T00:00:00Z') }), null, null, ec());
+            const res: any = await svc.billInquiry({ consumer_number: '8088' });
+            expect(res.response_code).toBe('04');
+            expect(res.voucher_number).toBe('500');
+            expect(ecUbl.next).not.toHaveBeenCalled();
+        });
+
+        it('shows the next EC voucher once school fees are paid', async () => {
+            const { svc, ecUbl } = build(voucher({ status: 'PAID' }), null, null, ec());
+            const res: any = await svc.billInquiry({ consumer_number: '08088' });
+            expect(ecUbl.next).toHaveBeenCalledWith(8088, '2026-10-05');
+            expect(res).toMatchObject({
+                response_code: '00',
+                voucher_type: 'EXTRACURRICULAR',
+                voucher_number: 'EC-1026-31',
+                billing_month: 'SCOUTS (OCT 26)',
+                onebill_consumer_number: null,
+                amount_within_due_date: 3000,
+                amount_after_due_date: 3000,
+                amount_payable: 3000,
+                late_fee: 0,
+                channel_fee: 0,
+                validity_date: '20261020',
+            });
+        });
+
+        it('shows EC when the student has no school-fee voucher at all', async () => {
+            const { svc, prisma } = build(voucher(), null, null, ec());
+            prisma.vouchers.findFirst.mockResolvedValue(null);
+            const res: any = await svc.billInquiry({ consumer_number: '8088' });
+            expect(res.voucher_type).toBe('EXTRACURRICULAR');
+        });
+
+        it('waits for a school-fee voucher still held for release', async () => {
+            const { svc, ecUbl } = build(voucher({ status: 'PAID' }), null, null, ec(), 1);
+            const res: any = await svc.billInquiry({ consumer_number: '8088' });
+            expect(res.response_code).toBe('03');
+            expect(ecUbl.next).not.toHaveBeenCalled();
+        });
+
+        it('never takes a 1Bill number to EC', async () => {
+            const { svc, ecUbl } = build(voucher({ status: 'PAID' }), null, null, ec());
+            const res: any = await svc.billInquiry({ consumer_number: '100000000008088' });
+            expect(res.response_code).toBe('03');
+            expect(ecUbl.next).not.toHaveBeenCalled();
+        });
+
+        it('says expired when the only EC voucher left has lapsed', async () => {
+            const { svc } = build(voucher({ status: 'PAID' }), null, null, { expired: { voucher_number: 'EC-0926-12' } });
+            const res: any = await svc.billInquiry({ consumer_number: '8088' });
+            expect(res).toMatchObject({ response_code: '04', voucher_number: 'EC-0926-12' });
+        });
+
+        it('keeps the school-fee answer when there is no EC voucher either', async () => {
+            const { svc } = build(voucher({ status: 'PAID' }));
+            const res: any = await svc.billInquiry({ consumer_number: '8088' });
+            expect(res).toMatchObject({ response_code: '03', voucher_number: '500' });
+        });
+
+        it('books an EC payment as an EC deposit and logs it as EC', async () => {
+            const { svc, prisma, vouchers, ecUbl } = build(voucher({ status: 'PAID' }), null, null, ec());
+            const res: any = await svc.billPayment(ccPay({ voucher_number: 'EC-1026-31' }));
+            expect(res).toMatchObject({ response_code: '00', tafs_receipt_id: '88', voucher_number: 'EC-1026-31', amount_booked: 3000, channel_fee: 0 });
+            expect(vouchers.recordDeposit).not.toHaveBeenCalled();
+            expect(ecUbl.book).toHaveBeenCalledWith(expect.objectContaining({ voucherId: 31, amount: 3000, paidOnKey: '2026-10-05', transactionId: 'T1' }));
+            expect(prisma.ubl_transactions.create.mock.calls[0][0].data).toMatchObject({ fee_kind: 'EC', voucher_id: 31, voucher_number: 'EC-1026-31', deposit_id: null });
+            expect(prisma.ubl_transactions.update).toHaveBeenCalledWith({ where: { id: 600 }, data: { deposit_id: 88 } });
+        });
+
+        it('takes only the EC voucher\'s whole remainder', async () => {
+            const { svc, ecUbl } = build(voucher({ status: 'PAID' }), null, null, ec());
+            const res: any = await svc.billPayment(ccPay({ amount: 2000 }));
+            expect(res).toMatchObject({ response_code: '06', amount_payable: 3000 });
+            expect(ecUbl.book).not.toHaveBeenCalled();
+        });
+
+        it('refuses a payment for an EC voucher that is no longer next', async () => {
+            const { svc, ecUbl } = build(voucher({ status: 'PAID' }), null, null, ec());
+            const res: any = await svc.billPayment(ccPay({ voucher_number: 'EC-0926-12' }));
+            expect(res).toMatchObject({ response_code: '07', voucher_number: 'EC-1026-31' });
+            expect(ecUbl.book).not.toHaveBeenCalled();
+        });
+
+        it('answers a retry of a booked EC payment 08 and never books twice', async () => {
+            const { svc, ecUbl } = build(voucher({ status: 'PAID' }), null, null, ec());
+            ecUbl.postedDeposit.mockResolvedValue({ id: 88 });
+            const res: any = await svc.billPayment(ccPay());
+            expect(res).toMatchObject({ response_code: '08', tafs_receipt_id: '88' });
+            expect(ecUbl.book).not.toHaveBeenCalled();
+        });
+
+        it('frees the claim when the EC booking fails, so the retry can book', async () => {
+            const { svc, prisma, ecUbl } = build(voucher({ status: 'PAID' }), null, null, ec());
+            ecUbl.book.mockRejectedValue(new Error('locked'));
+            const res: any = await svc.billPayment(ccPay());
+            expect(res.response_code).toBe('99');
+            expect(prisma.ubl_transactions.deleteMany).toHaveBeenCalledWith({ where: { id: 600, deposit_id: null } });
+        });
     });
 });
