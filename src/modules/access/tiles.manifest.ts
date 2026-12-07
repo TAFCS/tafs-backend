@@ -781,9 +781,10 @@ const EC_REPORTS_ACTIONS: TileAction[] = [
 // MAINTENANCE: adding a route/feature to this tile? Give it its own action above and @RequireAction it on the route -- new surfaces are not covered automatically. See the `actions` field doc on TileManifestEntry.
 const EXAM_DOCUMENTS_ACTIONS: TileAction[] = [
   { id: 'view', label: 'Open Exam Documents', description: 'See schedules, and which students are cleared, owing or already issued', default: true },
-  { id: 'manage_schedules', label: 'Create and edit exam schedules', description: 'Papers, notes, layout, fee date and issue date; publish or delete; save and remove schedule presets', implies: ['view'] },
+  { id: 'manage_schedules', label: 'Create and edit exam schedules', description: 'Papers, notes, layout and issue date; publish or delete; save and remove schedule presets. Changing the fee date also needs "Change fee dates"', implies: ['view'] },
   { id: 'issue', label: 'Issue and reprint documents', description: 'Only to students whose dues are cleared through their fee date', implies: ['view'] },
-  { id: 'change_fee_dates', label: "Change selected students' fee date", description: 'Checks those students against an earlier or later fee date than the schedule. Recorded in the activity log', implies: ['view'] },
+  // TAFSD-691: also the schedule's own fee date (with manage_schedules), so denying it hides every fee date control.
+  { id: 'change_fee_dates', label: 'Change fee dates', description: "Give selected students an earlier or later fee date than the schedule's, and (with Create and edit) change the schedule's own fee date. Recorded in the activity log", implies: ['view'] },
   { id: 'override_dues', label: 'Issue to a student who owes dues', description: 'Needs a reason, which is recorded in the activity log', implies: ['issue'] },
   // TAFSD-544: reaches every parent in the release, so it is its own grant.
   { id: 'release', label: 'Release documents to the parent app', description: 'Parents get a notification and the document on their Notice Board, with an optional message. Also undoes a release', implies: ['view'] },

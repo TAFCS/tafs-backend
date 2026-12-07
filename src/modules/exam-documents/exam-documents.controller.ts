@@ -87,8 +87,8 @@ export class ExamDocumentsController {
     @Get('presets')
     @ApiOperation({ summary: 'Schedule presets: layout, classes, subjects and notes, without dates' })
     @RequireAction('student.exam_documents#view')
-    async presets() {
-        return createApiResponse(await this.service.listPresets(), HttpStatus.OK, 'Presets fetched');
+    async presets(@CurrentUser() user: IJwtStaffPayload) {
+        return createApiResponse(await this.service.listPresets(user), HttpStatus.OK, 'Presets fetched');
     }
 
     @Post('presets')
@@ -157,9 +157,10 @@ export class ExamDocumentsController {
         return createApiResponse(await this.service.deleteSchedule(id, user), HttpStatus.OK, 'Exam schedule deleted');
     }
 
+    // TAFSD-691: a fee date change, so it needs the fee date grant as well as the schedule one.
     @Patch('schedules/:id/fee-date')
     @ApiOperation({ summary: "Change the schedule's fee date. Students with their own date keep it" })
-    @RequireAction('student.exam_documents#manage_schedules')
+    @RequireAction('student.exam_documents#manage_schedules', 'student.exam_documents#change_fee_dates')
     async feeDate(
         @Param('id', ParseIntPipe) id: number,
         @Body() dto: ExamScheduleFeeDateDto,
@@ -189,7 +190,8 @@ export class ExamDocumentsController {
     @Post('schedules/:id/student-fee-dates/preview')
     @HttpCode(HttpStatus.OK)
     @ApiOperation({ summary: 'How the selected students would stand against a fee date, before saving it' })
-    @RequireAction('student.exam_documents#view')
+    // TAFSD-691: only the fee date dialog calls it, so it rides on the fee date grant.
+    @RequireAction('student.exam_documents#change_fee_dates')
     async previewFeeDate(
         @Param('id', ParseIntPipe) id: number,
         @Body() dto: ExamFeeDatePreviewDto,
