@@ -12,6 +12,7 @@ import { PrismaService } from '../../../prisma/prisma.service';
 import { GetStudentsDto } from './dto/get-students.dto';
 import { SearchSimpleQueryDto } from './dto/search-simple-query.dto';
 import { findStudentSearchHits } from './student-search-match';
+import { noTeachingGroupWhere } from './no-teaching-group-audit';
 import { ScopeService } from '../../common/scope/scope.service';
 import { calculateOffset } from '../../utils/pagination.util';
 import { createPaginationMeta } from '../../utils/serializer.util';
@@ -418,6 +419,14 @@ export class StudentsService {
         where.families = {
           OR: [{ email: null }, { password_hash: null }],
         };
+      } else if (auditType === 'no_teaching_group') {
+        // TAFSD-692: AS / A2 students with no teaching group this session, so no
+        // papers on their statement of entry. Other classes never match.
+        const classes = await this.prisma.classes.findMany({
+          select: { id: true, academic_system: true, term_start_month: true },
+        });
+        if (!where.AND) where.AND = [];
+        (where.AND as Prisma.studentsWhereInput[]).push(noTeachingGroupWhere(classes));
       }
     }
 
