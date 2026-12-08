@@ -31,7 +31,7 @@ const voucherRow = (over: Record<string, unknown> = {}) => ({
     classes: { class_code: 'VI', description: 'Class VI' },
     sections: { description: 'A' },
     ec_voucher_lines: [{ description: 'SWIMMING (SEP 26)', amount: 2500, ec_student_charges: { period: new Date('2026-09-01T00:00:00Z') } }],
-    students: { cc: 9001, full_name: 'Test', gr_number: 'GR-1', gender: 'F', family_id: null, houses: null, student_guardians: [] },
+    students: { cc: 9001, full_name: 'Test', gr_number: 'GR-1', gender: 'F', family_id: null, houses: null, student_admissions: [], student_guardians: [] },
     ...over,
 });
 
@@ -122,5 +122,23 @@ describe('EC challan cache (TAFSD-605)', () => {
         expect((await service.buildData(5)).data.stamp).toBe('EXPIRED');
         const reissued = setup(voucherRow({ expiry_date: new Date('2020-01-01T00:00:00Z'), reissued_to: { id: 6 } }));
         expect((await reissued.service.buildData(5)).data.stamp).toBe('EXPIRED');
+    });
+
+    // TAFSD-701: the EC challan prints what the academic one prints for the same student.
+    it('prints the discipline GROUP only for the classes the academic challan prints it for', async () => {
+        const student = (admissions: unknown[]) => ({ ...voucherRow().students, student_admissions: admissions });
+        const o1 = setup(voucherRow({ classes: { class_code: 'O1', description: 'O-I', academic_system: 'CAMBRIDGE' }, students: student([{ discipline: ' Science ', academic_system: 'CAMBRIDGE' }]) }));
+        expect((await o1.service.buildData(5)).data.student.group).toBe('SCIENCE');
+        const junior = setup(voucherRow({ classes: { class_code: 'III', description: 'Class III', academic_system: null }, students: student([{ discipline: 'Science', academic_system: null }]) }));
+        expect((await junior.service.buildData(5)).data.student.group).toBeUndefined();
+        const none = setup(voucherRow({ classes: { class_code: 'O1', description: 'O-I', academic_system: 'CAMBRIDGE' } }));
+        expect((await none.service.buildData(5)).data.student.group).toBeUndefined();
+    });
+
+    it('carries the 1Bill consumer number on a UBL-bank voucher only', async () => {
+        const ubl = setup(voucherRow({ bank_snapshot: { id: 2, name: 'United Bank Limited', title: 'TAFS', account: '1', iban: '', address: '' } }));
+        expect((await ubl.service.buildData(5)).data.oneBillConsumerNumber).toMatch(/^\d{10}09001$/);
+        const other = setup(voucherRow());
+        expect((await other.service.buildData(5)).data.oneBillConsumerNumber).toBeUndefined();
     });
 });

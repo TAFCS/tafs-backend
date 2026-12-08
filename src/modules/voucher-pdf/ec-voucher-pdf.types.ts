@@ -14,6 +14,8 @@ export interface EcVoucherPdfData {
         className: string;
         sectionName: string;
         houseName: string;
+        /** TAFSD-701: discipline group, only for the classes the academic challan prints it for. */
+        group?: string;
     };
     campusName: string;
     academicYear: string;
@@ -24,6 +26,8 @@ export interface EcVoucherPdfData {
     /** YYYY-MM-DD; valid through this whole day. */
     expiryDate: string;
     bank: { name: string; title: string; account: string; iban: string; address: string };
+    /** TAFSD-701: printed in the PAYMENT OPTIONS box, on UBL-bank vouchers only (as the academic challan). */
+    oneBillConsumerNumber?: string;
     lines: { description: string; amount: number }[];
     totalAmount: number;
     amountPaid: number;

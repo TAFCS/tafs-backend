@@ -2,6 +2,7 @@ import React from 'react';
 import { Page, Text, View, Document, StyleSheet, Image, Svg, Rect } from '@react-pdf/renderer';
 import QRCode from 'qrcode';
 import { schoolNameFont } from '../documents/school-font';
+import { isUblBank, ublCc } from '../../utils/ubl.util';
 import path from 'path';
 import fs from 'fs';
 import { formatAcademicSessionLabel } from '../../common/utils/academic-labels';
@@ -18,9 +19,13 @@ import type { EcVoucherPdfData } from './ec-voucher-pdf.types';
  *   - an Issue date and a VALID TILL date instead of a due date;
  *   - the student's other open EC vouchers are LISTED in the side column, never
  *     added to this voucher's total;
- *   - no separate 1Bill box. TAFSD-697: UBL (by CC) and 1Bill take an EC
- *     voucher only once no tuition voucher is pending (both resolve to the
- *     academic voucher first), so the policy says exactly that.
+ *   - TAFSD-697: UBL (by CC) and 1Bill take an EC voucher only once no tuition
+ *     voucher is pending (both resolve to the academic voucher first), so the
+ *     policy says exactly that. TAFSD-701: a UBL-bank voucher gets the academic
+ *     UBL treatment (zero-padded CC, small voucher number, PAYMENT OPTIONS box);
+ *     the Meezan box is not printed, because Meezan's channels resolve academic
+ *     voucher numbers only;
+ *   - an "EXTRACURRICULAR FEE VOUCHER" line under the collection account.
  *
  * The geometry, styles, colours, HRow and QrCodeView are copied from
  * FeeChallanPDF.tsx (they are private there); keep the two looking alike when
@@ -125,7 +130,8 @@ const styles = StyleSheet.create({
     logo: { width: 36, height: 36, marginBottom: 2 },
     schoolInfo: { alignItems: 'center', marginBottom: 3 },
     // TAFSD-623: the school name prints in the school font.
-    schoolName: { fontSize: 10, fontWeight: 'bold', color: '#1a1a1a', letterSpacing: 0.2, ...schoolNameFont('Helvetica-Bold') },
+    // TAFSD-654 / TAFSD-701: space between the school name and the campus / session / bank lines.
+    schoolName: { fontSize: 10, fontWeight: 'bold', color: '#1a1a1a', letterSpacing: 0.2, marginBottom: 3, ...schoolNameFont('Helvetica-Bold') },
     schoolAddress: { fontSize: 6, color: '#333333', marginTop: 0 },
     studentSection: { flexDirection: 'column', backgroundColor: '#f9f9f9', padding: 4, borderRadius: 4, marginBottom: 4, borderWidth: 0.5, borderColor: '#555555', gap: 2 },
     studentCol: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' },
@@ -150,6 +156,11 @@ const styles = StyleSheet.create({
     bankNoteLabel: { fontSize: 5.5, fontWeight: 'bold', color: '#1a1a1a', marginBottom: 1 },
     bankNoteText: { fontSize: 5.5, color: '#1a1a1a', fontWeight: 'bold' },
     footer: { marginTop: 8, flexDirection: 'column' },
+    paymentOptionsTable: { width: '100%', marginTop: 4, borderWidth: 0.5, borderColor: '#333333' },
+    paymentOptionsHeader: { padding: 2, backgroundColor: '#e2e8f0', borderBottomWidth: 0.5, borderBottomColor: '#333333', fontSize: 5, fontWeight: 'bold', textAlign: 'center' },
+    paymentOptionsRow: { flexDirection: 'row', borderBottomWidth: 0.5, borderBottomColor: '#333333' },
+    paymentOptionsCol1: { flex: 1, padding: 2, borderRightWidth: 0.5, borderRightColor: '#333333', fontSize: 4.5, justifyContent: 'center' },
+    paymentOptionsCol2: { flex: 1.5, padding: 2, fontSize: 4.5 },
     historySection: { marginBottom: 8 },
     historyTitle: { fontSize: 6, fontWeight: 'bold', color: '#1e293b', backgroundColor: '#f1f5f9', padding: '2px 4px', marginBottom: 3, textTransform: 'uppercase', borderLeftWidth: 2, borderLeftColor: '#334155', borderLeftStyle: 'solid' },
     historyTable: { width: '100%', borderWidth: 0.5, borderColor: '#475569' },
@@ -178,6 +189,7 @@ function formatPktTimestamp(iso: string): string {
 const ChallanCopy = ({ copyType, data, isLast }: { copyType: string; data: EcVoucherPdfData; isLast?: boolean }) => {
     const s = data.student;
     const received = data.amountPaid > 0 && data.stamp !== 'PAID';
+    const ubl = isUblBank(data.bank.name);
     return (
         <View style={[styles.section, isLast ? styles.lastSection : {}]}>
             <Text style={styles.copyLabel}>{copyType}</Text>
@@ -207,7 +219,8 @@ const ChallanCopy = ({ copyType, data, isLast }: { copyType: string; data: EcVou
                     </View>
                     <View style={{ flex: 0.72, paddingRight: 2 }}>
                         <Text style={styles.label}>CC#</Text>
-                        <Text style={styles.value}>{s.cc}</Text>
+                        {/* UBL vouchers print the CC zero-padded, as the academic challan (TAFSD-294). */}
+                        <Text style={styles.value}>{ubl ? ublCc(s.cc) : s.cc}</Text>
                     </View>
                     <View style={{ flex: 0.95, alignItems: 'flex-end' }}>
                         <Text style={[styles.label, { textAlign: 'right' }]}>Issue Date</Text>
@@ -233,7 +246,7 @@ const ChallanCopy = ({ copyType, data, isLast }: { copyType: string; data: EcVou
                 <View style={styles.studentCol}>
                     <View style={{ flex: 1.85, paddingRight: 2 }}>
                         <Text style={styles.label}>Voucher #</Text>
-                        <Text style={styles.value}>{data.voucherNumber}</Text>
+                        <Text style={ubl ? [styles.value, { fontSize: 5.5, color: '#4b5563' }] : styles.value}>{data.voucherNumber}</Text>
                     </View>
                     <View style={{ flex: 0.72, paddingRight: 2 }}>
                         <Text style={styles.label}>Level</Text>
@@ -244,17 +257,26 @@ const ChallanCopy = ({ copyType, data, isLast }: { copyType: string; data: EcVou
                         <Text style={styles.value}>{s.sectionName}</Text>
                     </View>
                     <View style={{ flex: 0.95, alignItems: 'flex-end' }}>
+                        {/* Red, as the academic Due Date: on an EC voucher the valid-till date is the deadline (CLAUDE.md rule 12). */}
                         <Text style={[styles.label, { textAlign: 'right', color: '#dc2626' }]}>Validity</Text>
                         <Text style={[styles.value, { textAlign: 'right', color: '#dc2626' }]}>{ddmmyyyy(data.expiryDate)}</Text>
                     </View>
                 </View>
-                <View style={{ marginTop: 2, borderTopWidth: 0.5, borderTopColor: '#efefef', paddingTop: 2 }}>
+                <View style={{ marginTop: 2, borderTopWidth: 0.5, borderTopColor: '#efefef', paddingTop: 2, gap: 1.5 }}>
                     <View style={{ flexDirection: 'row', gap: 3, alignItems: 'center' }}>
                         <Text style={{ fontSize: 5.5, color: '#333333', fontWeight: 'bold' }}>FOR MONTH(S) OF:</Text>
                         <Text style={{ flex: 1, fontSize: 7, color: '#1a1a1a', fontWeight: 'bold' }} wrap={false}>
                             {data.monthsLabel}
                         </Text>
                     </View>
+                    {s.group ? (
+                        <View style={{ flexDirection: 'row', gap: 3, alignItems: 'center' }}>
+                            <Text style={{ fontSize: 5.5, color: '#333333', fontWeight: 'bold' }}>GROUP:</Text>
+                            <Text style={{ flex: 1, fontSize: 7, color: '#1a1a1a', fontWeight: 'bold' }} wrap={false}>
+                                {s.group}
+                            </Text>
+                        </View>
+                    ) : null}
                 </View>
             </View>
 
@@ -305,6 +327,39 @@ const ChallanCopy = ({ copyType, data, isLast }: { copyType: string; data: EcVou
                     <Text style={styles.instructions}>3. AMOUNTS ON THIS VOUCHER ARE NEVER ADDED TO THE TUITION FEE VOUCHER OR CARRIED FORWARD AS ARREARS.</Text>
                     <Text style={styles.instructions}>4. PAY AT THE BANK COUNTER OR THE SCHOOL ACCOUNTS OFFICE, OR AT UBL BY THE STUDENT&apos;S CC NUMBER OR THROUGH 1BILL BY THE STUDENT&apos;S 1BILL CONSUMER NUMBER (1BILL CHARGES ADDED) ONCE NO TUITION FEE VOUCHER IS PENDING: UBL AND 1BILL TAKE THE TUITION FEE VOUCHER FIRST.</Text>
                     <Text style={styles.instructions}>5. KEEP THE STUDENT COPY, STAMPED BY THE BANK OR THE ACCOUNTS OFFICE, AS YOUR RECEIPT.</Text>
+
+                    {ubl && (
+                        <View style={styles.paymentOptionsTable}>
+                            <View style={styles.paymentOptionsHeader}>
+                                <Text>PAYMENT OPTIONS (CASH ACCEPTED)</Text>
+                            </View>
+                            <View style={styles.paymentOptionsRow}>
+                                <View style={styles.paymentOptionsCol1}>
+                                    <Text style={{ fontWeight: 'bold' }}>UBL BRANCHES</Text>
+                                </View>
+                                <View style={styles.paymentOptionsCol2}>
+                                    <Text>PAY AT ANY UBL BRANCH BY QUOTING THE STUDENT&apos;S CC NUMBER: {ublCc(s.cc)}.</Text>
+                                </View>
+                            </View>
+                            <View style={styles.paymentOptionsRow}>
+                                <View style={styles.paymentOptionsCol1}>
+                                    <Text style={{ fontWeight: 'bold' }}>UBL DIGITAL APP</Text>
+                                </View>
+                                <View style={styles.paymentOptionsCol2}>
+                                    <Text>GO TO BILL PAYMENT, SELECT &quot;TAFS&quot; AS THE BENEFICIARY AND ENTER THE STUDENT&apos;S CC NUMBER: {ublCc(s.cc)}.</Text>
+                                </View>
+                            </View>
+                            <View style={[styles.paymentOptionsRow, { borderBottomWidth: 0 }]}>
+                                <View style={styles.paymentOptionsCol1}>
+                                    <Text style={{ fontWeight: 'bold' }}>OTHER BANKS/DIGITAL CHANNELS (1BILL)</Text>
+                                </View>
+                                <View style={styles.paymentOptionsCol2}>
+                                    <Text>PAY VIA THE &quot;1BILL INVOICES&quot; OPTION USING THE 1BILL CONSUMER NUMBER BELOW. 1BILL SERVICE CHARGES ARE ADDED TO THE BILL AND PAID BY THE PAYER.</Text>
+                                    <Text style={{ fontWeight: 'bold', marginTop: 1 }}>1BILL CONSUMER NO: {data.oneBillConsumerNumber}</Text>
+                                </View>
+                            </View>
+                        </View>
+                    )}
 
                     <View style={styles.stampSignatureRow}>
                         <View style={styles.stampBox}>

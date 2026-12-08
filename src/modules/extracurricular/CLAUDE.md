@@ -66,7 +66,11 @@ tables, and these rules do not apply to the academic ones.
     It copies the academic FeeChallanPDF layout and colours exactly: no colour,
     box or field the academic challan lacks. It differs only where the rules
     above say so (title line, Validity instead of Due Date and in the Due Date's red, no late-fee rows,
-    other open EC vouchers instead of arrears, the EC policies).
+    other open EC vouchers instead of arrears, the EC policies). TAFSD-701: it
+    also carries what the academic challan has added since: the space under the
+    school name, the GROUP line, and on a UBL-bank voucher the zero-padded CC,
+    small voucher number and PAYMENT OPTIONS box (not the Meezan box: Meezan
+    resolves academic voucher numbers only).
 13. **Server-side.** Every rule is enforced in the shared service functions, which
     every path (single, bulk, reissue, pages) goes through; never only in the UI.
 14. **Whole rupees.** Every EC amount is a whole number.

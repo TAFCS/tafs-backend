@@ -6,6 +6,8 @@ import { challanClassLabel } from '../../voucher-pdf/challan-class-label';
 import type { EcVoucherPdfData } from '../../voucher-pdf/ec-voucher-pdf.types';
 import { VoucherPdfService } from '../../voucher-pdf/voucher-pdf.service';
 import { isFatherRelationship } from '../../vouchers/invalidate-unpaid-pdfs';
+import { isEligibleForDisciplineGroup } from '../../../common/utils/academic-labels';
+import { isUblBank, ubl1BillConsumerNumber } from '../../../utils/ubl.util';
 import { EC_PDF_TEMPLATE_VERSION } from '../ec.constants';
 import type { EcBankSnapshot } from '../ec-issue';
 import { dateKey, ecPeriodLabel, todayPktKey } from '../ec-dates.util';
@@ -31,7 +33,7 @@ const PDF_SELECT = {
     paid_pdf_filename: true,
     reissued_to: { select: { id: true } },
     campuses: { select: { campus_name: true } },
-    classes: { select: { class_code: true, description: true } },
+    classes: { select: { class_code: true, description: true, academic_system: true } },
     sections: { select: { description: true } },
     ec_voucher_lines: {
         select: { description: true, amount: true, ec_student_charges: { select: { period: true } } },
@@ -45,6 +47,11 @@ const PDF_SELECT = {
             gender: true,
             family_id: true,
             houses: { select: { house_name: true, house_color: true } },
+            // TAFSD-701: the GROUP line, worked out as the academic challan does.
+            student_admissions: {
+                select: { discipline: true, academic_system: true },
+                orderBy: { application_date: 'desc' as const },
+            },
             student_guardians: { select: { relationship: true, guardians: { select: { full_name: true } } } },
         },
     },
@@ -135,6 +142,13 @@ export class EcVoucherPdfService {
         const father =
             s.student_guardians.find((g) => isFatherRelationship(g.relationship))?.guardians?.full_name ?? s.student_guardians[0]?.guardians?.full_name ?? 'N/A';
         const bank = (v.bank_snapshot ?? {}) as unknown as Partial<EcBankSnapshot>;
+        // TAFSD-701: as vouchers.service builds the academic challan's GROUP line.
+        const discipline = s.student_admissions.find((a) => a.discipline?.trim())?.discipline?.trim() || null;
+        const groupEligible = isEligibleForDisciplineGroup({
+            className: v.classes?.description ?? '',
+            classCode: v.classes?.class_code ?? '',
+            academicSystem: v.classes?.academic_system || s.student_admissions[0]?.academic_system || '',
+        });
         const total = Number(v.total_amount);
         const paid = Number(v.amount_paid);
         const waived = Number(v.amount_waived);
@@ -150,6 +164,7 @@ export class EcVoucherPdfService {
                 className: challanClassLabel(v.classes),
                 sectionName: (v.sections?.description ?? 'N/A').toUpperCase(),
                 houseName: (s.houses?.house_color || s.houses?.house_name || 'N/A').toUpperCase(),
+                ...(groupEligible && discipline ? { group: discipline.toUpperCase() } : {}),
             },
             campusName: v.campuses?.campus_name ?? 'Main Campus',
             academicYear: v.academic_year,
@@ -157,6 +172,7 @@ export class EcVoucherPdfService {
             issueDate: dateKey(v.issue_date),
             expiryDate: dateKey(v.expiry_date),
             bank: { name: bank.name ?? '', title: bank.title ?? '', account: bank.account ?? '', iban: bank.iban ?? '', address: bank.address ?? '' },
+            ...(isUblBank(bank.name) ? { oneBillConsumerNumber: ubl1BillConsumerNumber(s.cc) } : {}),
             lines: v.ec_voucher_lines.map((l) => ({ description: l.description, amount: Number(l.amount) })),
             totalAmount: total,
             amountPaid: paid,
