@@ -24,6 +24,7 @@ import type { DayBreakdownEntry } from '../hr/payroll/payroll.service';
 import { ScopeService } from '../../common/scope/scope.service';
 import { effectiveManualStatus } from './manual-late.util';
 import { buildManualBreaks, ManualBreak, manualDaySegments, parseManualBreaks } from './manual-breaks.util';
+import { clipGapToShift } from './shift-breaks.util';
 import { ZK_DEVICES } from './zk-device-health.util';
 import { describeCycleTenure, offRollReason, progressionOverlapWhere } from '../hr/payroll/tenure-window.util';
 import { STAFF_VISIBLE_RUN } from '../hr/payroll/staff-visibility.util';
@@ -459,6 +460,7 @@ export class StaffAttendanceService {
     scans: zk_attendance_scans[],
     leavingTime: Date | null,
     record: attendance_staff_daily | null,
+    reportingTime: Date | null = null,
   ) {
     const segments: { type: 'WORK' | 'BREAK' | 'OVERTIME' | 'DAY_OFF'; start: string; end: string; reason?: string | null }[] = [];
 
@@ -507,8 +509,11 @@ export class StaffAttendanceService {
 
       segments.push({ type: 'WORK', start: inTime.toISOString(), end: outTime.toISOString() });
 
-      if (i + 2 < scans.length) {
-        segments.push({ type: 'BREAK', start: outTime.toISOString(), end: scans[i + 2].scan_time.toISOString() });
+      // TAFSD-699: only the part of the gap inside the shift is a break, the
+      // same as payroll charges it.
+      const gap = i + 2 < scans.length ? clipGapToShift(outTime, scans[i + 2].scan_time, reportingTime, leavingTime) : null;
+      if (gap) {
+        segments.push({ type: 'BREAK', start: gap.start.toISOString(), end: gap.end.toISOString() });
       }
     }
 
@@ -878,15 +883,16 @@ export class StaffAttendanceService {
       // Prefer this day's own snapshot over a live re-derivation — same
       // reasoning as getMyAttendance() above.
       const expected = record?.expected_check_in_snapshot
-        ? { expectedCheckOut: record.expected_check_out_snapshot }
+        ? { expectedCheckIn: record.expected_check_in_snapshot, expectedCheckOut: record.expected_check_out_snapshot }
         : campusId
           ? await this.expectedTimes.resolveExpectedTimes(employeeId, campusId, new Date(d))
-          : { expectedCheckOut: null as Date | null };
+          : { expectedCheckIn: null as Date | null, expectedCheckOut: null as Date | null };
 
       let segments = this.buildDaySegments(
         scansByDate.get(key) ?? [],
         expected.expectedCheckOut ?? null,
         record,
+        expected.expectedCheckIn ?? null,
       );
       if (!resolved.isWorkingDay && segments.length === 0) {
         segments = [{ type: 'DAY_OFF', start: '00:00', end: '24:00' }];
