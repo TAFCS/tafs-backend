@@ -44,6 +44,7 @@ import { ScopeService } from '../../../common/scope/scope.service';
 import { ZK_DEVICES } from '../../attendance/zk-device-health.util';
 import { effectiveManualStatus, isLateCheckIn } from '../../attendance/manual-late.util';
 import { manualBreakMinutes, manualDaySegments, parseManualBreaks } from '../../attendance/manual-breaks.util';
+import { clipGapToShift, shiftBreakMinutes } from '../../attendance/shift-breaks.util';
 import { assertMayChangeEmployee } from '../../../common/auth/super-admin';
 import { todayPkt } from '../employees/employee-timings.service';
 import { renderNotification } from '../../../utils/notification-templates.util';
@@ -319,9 +320,9 @@ const runInclude = {
  * Absence deduction = prorated daily rate (monthly_pay / total calendar days
  * in the period — weekends and holidays are paid days off, not a proration
  * base, so every day in the cycle counts toward the divisor even though only
- * working days can ever be marked absent/late). Break deduction = every
- * OUT->IN gap between scan
- * pairs (mirrors the pairing logic in zk-attendance-processor.service.ts /
+ * working days can ever be marked absent/late). Break deduction = the part
+ * of every OUT->IN gap between scan pairs that falls inside the shift
+ * (TAFSD-699) (mirrors the pairing logic in zk-attendance-processor.service.ts /
  * staff-attendance.service.ts#buildDaySegments) at a per-minute rate derived
  * from the employee's own reporting_time/leaving_time window. Both formulas
  * were explicit product decisions, not inferred — see the conversation that
@@ -532,23 +533,11 @@ export class PayrollService {
     return Math.max(0, end - start);
   }
 
-  // Mirrors the IN/OUT pairing convention in ZkAttendanceProcessorService:
-  // even index = IN, odd index = OUT. A break is the gap between an OUT and
-  // the next IN — i.e. between odd index i and even index i+1.
-  private sumBreakMinutes(scansForOneDay: zk_attendance_scans[]): number {
-    let minutes = 0;
-    for (let i = 1; i + 1 < scansForOneDay.length; i += 2) {
-      const outTime = scansForOneDay[i].scan_time;
-      const nextInTime = scansForOneDay[i + 1].scan_time;
-      minutes += Math.max(0, (nextInTime.getTime() - outTime.getTime()) / 60000);
-    }
-    return minutes;
-  }
-
   private buildDaySegments(
     scans: zk_attendance_scans[],
     leavingTime: Date | null,
     record: AttendanceStaffDailyRow | null,
+    reportingTime: Date | null = null,
   ) {
     const segments: {
       type: 'WORK' | 'BREAK' | 'OVERTIME' | 'DAY_OFF';
@@ -608,8 +597,10 @@ export class PayrollService {
 
       segments.push({ type: 'WORK', start: inTime.toISOString(), end: outTime.toISOString() });
 
-      if (i + 2 < scans.length) {
-        segments.push({ type: 'BREAK', start: outTime.toISOString(), end: scans[i + 2].scan_time.toISOString() });
+      // TAFSD-699: only the part of the gap inside the shift is a break.
+      const gap = i + 2 < scans.length ? clipGapToShift(outTime, scans[i + 2].scan_time, reportingTime, leavingTime) : null;
+      if (gap) {
+        segments.push({ type: 'BREAK', start: gap.start.toISOString(), end: gap.end.toISOString() });
       }
     }
 
@@ -758,15 +749,6 @@ export class PayrollService {
       const resolved = resolveDay(d);
       const record = recordByDate.get(key);
       const dayScans = scansByDate.get(key) ?? [];
-      // TAFSD-484/696: a day set by hand is charged only the breaks typed on
-      // it, never ones read off the raw punches. With none typed (including
-      // every override saved before breaks could be entered) it has none: a
-      // stray punch after check-out must not become an unseen break, since
-      // the timeline draws the override and would show no break at all.
-      const breakMinutes =
-        record?.source === AttendanceSource.MANUAL
-          ? manualBreakMinutes(parseManualBreaks(record.manual_breaks) ?? [])
-          : Math.round(this.sumBreakMinutes(dayScans));
       const dowDefault = (await expectedFor(d)) ?? {
         expectedCheckIn: employee.reporting_time,
         expectedCheckOut: employee.leaving_time,
@@ -784,6 +766,18 @@ export class PayrollService {
             graceMinutes: dowDefault.graceMinutes,
           }
         : dowDefault;
+
+      // TAFSD-484/696: a day set by hand is charged only the breaks typed on
+      // it, never ones read off the raw punches. With none typed (including
+      // every override saved before breaks could be entered) it has none: a
+      // stray punch after check-out must not become an unseen break, since
+      // the timeline draws the override and would show no break at all.
+      // TAFSD-699: on a punch day only the part of each gap inside the shift
+      // is a break; time after the shift ends is not deducted.
+      const breakMinutes =
+        record?.source === AttendanceSource.MANUAL
+          ? manualBreakMinutes(parseManualBreaks(record.manual_breaks) ?? [])
+          : Math.round(shiftBreakMinutes(dayScans, expected.expectedCheckIn, expected.expectedCheckOut));
 
       let classification: DayClassification;
       if (
@@ -824,7 +818,7 @@ export class PayrollService {
         classification = 'PRESENT';
       }
 
-      let segments = this.buildDaySegments(dayScans, expected.expectedCheckOut, record ?? null);
+      let segments = this.buildDaySegments(dayScans, expected.expectedCheckOut, record ?? null, expected.expectedCheckIn);
       if (!resolved.isWorkingDay && segments.length === 0) {
         segments = [{ type: 'DAY_OFF', start: '00:00', end: '24:00' }];
       }
