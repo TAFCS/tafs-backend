@@ -211,3 +211,65 @@ describe('staff filters (segment, department, category, subtype)', () => {
     expect(and[1]).toEqual({ payroll_run_lines: { some: { employee_profiles: { AND: [{ department_id: { in: [3] } }] } } } });
   });
 });
+
+// TAFSD-719: a run can be named, renamed or un-named after it's generated.
+function buildRename(run: any, occupant: any = null) {
+  const svc = Object.create(PayrollService.prototype) as any;
+  svc.prisma = {
+    payroll_runs: {
+      findUnique: jest.fn(async ({ where }: any) => (where.id !== undefined ? run : occupant)),
+      update: jest.fn(async () => ({})),
+    },
+  };
+  svc.auditLogs = { log: jest.fn() };
+  svc.canSeeRun = jest.fn(() => true);
+  svc.getRun = jest.fn(async (id: number) => ({ id }));
+  return svc;
+}
+
+const campusRun = {
+  id: 93,
+  campus_id: 10,
+  period_start: new Date('2026-10-26'),
+  period_end: new Date('2026-11-25'),
+  is_test: false,
+  kind: 'REGULAR',
+  group_name: '',
+};
+
+describe('renameRun', () => {
+  it('names the unnamed campus run, making it a separate run', async () => {
+    const svc = buildRename(campusRun);
+    await svc.renameRun(93, '  Pre   Primary ', user);
+    const slot = svc.prisma.payroll_runs.findUnique.mock.calls[1][0].where.run_slot;
+    expect(slot).toEqual(expect.objectContaining({ campus_id: 10, kind: 'REGULAR', is_test: false, group_name: 'Pre Primary' }));
+    expect(svc.prisma.payroll_runs.update).toHaveBeenCalledWith({ where: { id: 93 }, data: { group_name: 'Pre Primary' } });
+    expect(svc.auditLogs.log).toHaveBeenCalledWith(expect.objectContaining({ action: 'RENAMED', entity_id: '93' }));
+  });
+
+  it('refuses a name another run on the campus already has this cycle', async () => {
+    const svc = buildRename(campusRun, { id: 99 });
+    await expect(svc.renameRun(93, 'Support Staff', user)).rejects.toThrow(/#99 .*"Support Staff"/);
+    expect(svc.prisma.payroll_runs.update).not.toHaveBeenCalled();
+  });
+
+  it('clearing a name is refused while the campus already has an unnamed run', async () => {
+    const svc = buildRename({ ...campusRun, id: 100, group_name: 'Administration' }, { id: 93 });
+    await expect(svc.renameRun(100, '', user)).rejects.toThrow(/unnamed run .*#93/);
+  });
+
+  it('the same name again changes nothing', async () => {
+    const svc = buildRename({ ...campusRun, group_name: 'Pre Primary' });
+    await svc.renameRun(93, 'Pre Primary', user);
+    expect(svc.prisma.payroll_runs.update).not.toHaveBeenCalled();
+    expect(svc.auditLogs.log).not.toHaveBeenCalled();
+  });
+
+  it('refuses test and custom runs, and hides runs outside scope', async () => {
+    await expect(buildRename({ ...campusRun, is_test: true }).renameRun(93, 'X', user)).rejects.toThrow(/Test runs/);
+    await expect(buildRename({ ...campusRun, kind: 'CUSTOM' }).renameRun(93, 'X', user)).rejects.toThrow(/Custom/);
+    const hidden = buildRename(campusRun);
+    hidden.canSeeRun = jest.fn(() => false);
+    await expect(hidden.renameRun(93, 'X', user)).rejects.toThrow(/not found/);
+  });
+});

@@ -11,7 +11,7 @@ import { Action } from '../../auth/casl/actions';
 import type { IJwtStaffPayload } from '../../auth/interfaces/jwt-payload.interface';
 import { createApiResponse } from '../../../utils/serializer.util';
 import { PayrollService } from './payroll.service';
-import { GenerateCustomPayrollRunDto, GeneratePayrollRunDto, ListPayrollRunsQueryDto, SearchPayrollRunsQueryDto } from './dto/payroll.dto';
+import { GenerateCustomPayrollRunDto, GeneratePayrollRunDto, ListPayrollRunsQueryDto, RenamePayrollRunDto, SearchPayrollRunsQueryDto } from './dto/payroll.dto';
 import { BulkStatutoryWaiversDto, DecidePayrollFlagDto, SetDeductionWaiversDto, DisbursePayrollLineDto, ExcludePayrollLineDto, SetFullPayDto, SetStatutoryWaiversDto, SettlePayrollLineDto } from './dto/payroll-self.dto';
 
 @ApiTags('HR Payroll')
@@ -108,6 +108,15 @@ export class PayrollController {
   async unrelease(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: IJwtStaffPayload) {
     const data = await this.payrollService.unreleaseRun(id, user);
     return createApiResponse(data, HttpStatus.OK, 'Payroll run hidden from the staff app');
+  }
+
+  // TAFSD-719: name a run after it's generated (naming happens at generate, so same permission).
+  @Patch(':id')
+  @CheckPolicies((ability) => ability.can(Action.Manage, 'Payroll'))
+  @RequireAction('hr.payroll#generate')
+  async rename(@Param('id', ParseIntPipe) id: number, @Body() dto: RenamePayrollRunDto, @CurrentUser() user: IJwtStaffPayload) {
+    const data = await this.payrollService.renameRun(id, dto.group_name, user);
+    return createApiResponse(data, HttpStatus.OK, 'Payroll run renamed');
   }
 
   @Delete(':id')

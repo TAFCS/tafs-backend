@@ -3308,6 +3308,66 @@ export class PayrollService {
   }
 
   /**
+   * TAFSD-719: give a run a name, change it, or clear it. The name is part of
+   * the run's slot (campus, cycle, name), so naming the campus's unnamed run
+   * turns it into a separate run and a later whole-campus generate starts a
+   * fresh unnamed run instead of adding to it. Lines are not touched, so this
+   * is allowed whatever the run's status.
+   */
+  async renameRun(id: number, groupName: string, user: IJwtStaffPayload) {
+    const run = await this.prisma.payroll_runs.findUnique({ where: { id } });
+    if (!run || !this.canSeeRun(user, run.campus_id)) {
+      throw new NotFoundException(`Payroll run ${id} not found`);
+    }
+    if (run.is_test) throw new BadRequestException('Test runs can\'t be named.');
+    if (run.kind !== PayrollRunKind.REGULAR) throw new BadRequestException('Custom payroll runs can\'t be renamed.');
+    const name = groupName.trim().replace(/\s+/g, ' ');
+    if (name === run.group_name) return this.getRun(id, user);
+
+    const taken = (otherId: number) =>
+      new BadRequestException(
+        name
+          ? `Run #${otherId} on this campus is already called "${name}" for this cycle. Pick another name.`
+          : `This campus already has an unnamed run for this cycle (#${otherId}). Name that one first.`,
+      );
+    const slotWhere = {
+      where: {
+        run_slot: {
+          campus_id: run.campus_id,
+          period_start: run.period_start,
+          period_end: run.period_end,
+          is_test: run.is_test,
+          kind: run.kind,
+          group_name: name,
+        },
+      },
+      select: { id: true },
+    };
+    const other = await this.prisma.payroll_runs.findUnique(slotWhere);
+    if (other) throw taken(other.id);
+
+    try {
+      await this.prisma.payroll_runs.update({ where: { id }, data: { group_name: name } });
+    } catch (err) {
+      // Someone took the slot between the check and the write.
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+        const now = await this.prisma.payroll_runs.findUnique(slotWhere);
+        throw taken(now?.id ?? 0);
+      }
+      throw err;
+    }
+    const label = (n: string) => (n ? `"${n}"` : 'no name (the campus run)');
+    void this.auditLogs.log({
+      entity_type: 'PAYROLL_RUN',
+      entity_id: String(id),
+      action: 'RENAMED',
+      changed_by: auditActorLabel(user),
+      note: `Renamed from ${label(run.group_name)} to ${label(name)}.`,
+    });
+    return this.getRun(id, user);
+  }
+
+  /**
    * TAFSD-394: "Un-finalize All" — the reverse of finalizeRun. Returns every
    * finalized, not-yet-paid line to pending (see unfinalizeLine), so the run
    * reads DRAFT again and can be edited or deleted. A paid line, or one whose

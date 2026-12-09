@@ -70,6 +70,17 @@ export class GeneratePayrollRunDto {
 }
 
 /**
+ * TAFSD-719: rename a run after it's generated. A name makes it a separate
+ * run; an empty name makes it the campus's unnamed run again.
+ */
+export class RenamePayrollRunDto {
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim().replace(/\s+/g, ' ') : value))
+  @IsString()
+  @MaxLength(80)
+  group_name!: string;
+}
+
+/**
  * TAFSD-271: a custom run pays hand-picked employees over any date range
  * (e.g. 1st -> 30th for O/A part-time teachers). A range that is a whole
  * calendar month (or a 26th -> 25th cycle) earns the full monthly pay; any
