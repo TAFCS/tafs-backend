@@ -98,6 +98,8 @@ import {
   depositMatchesBuckets,
   emptySplit,
   feeMonthsLabel,
+  paymentMethodLabel,
+  paymentMethodOrder,
   summarizeDeposit,
   type CollectionBucket,
   type CollectionGroupBy,
@@ -164,6 +166,7 @@ const COLLECTION_SUMMARY_HEADERS: Record<CollectionSummaryBy, string> = {
 const COLLECTION_GROUP_LABELS: Record<CollectionGroupBy, string> = {
   none: 'None',
   money: 'Money for',
+  payment_method: 'Payment method',
   class: 'Class',
   section: 'Section',
   family: 'Family',
@@ -2295,9 +2298,7 @@ export class FinancialReportsService {
         campus: item.campus,
         class_name: item.class_name,
         section: item.section,
-        payment_method: forSheet
-          ? (item.payment_method ?? '').replace(/_/g, ' ').toUpperCase()
-          : (item.payment_method ?? ''),
+        payment_method: forSheet ? paymentMethodLabel(item.payment_method) : (item.payment_method ?? ''),
         fee_months: item.fee_months,
         ...(byMoney
           ? { amount: item.amount, payment_total: this.roundMoney(item.cash + item.from_credit) }
@@ -2313,7 +2314,11 @@ export class FinancialReportsService {
     if (groupBy !== 'none' && query.format !== 'csv') {
       // The campus is each tab's own line. Whole payment is money but not
       // totalled: a payment split across groups would count more than once.
-      const sheetColumns: SchoolSheetColumn[] = [...lead.filter((c) => c.key !== 'campus'), ...tail].map((c) => ({
+      // A column the group heading already says (the method) is dropped too.
+      const sheetColumns: SchoolSheetColumn[] = [
+        ...lead.filter((c) => c.key !== 'campus' && !(groupBy === 'payment_method' && c.key === 'payment_method')),
+        ...tail,
+      ].map((c) => ({
         ...c,
         total: SCHOOL_SHEET_TOTAL_KEYS.has(c.key),
         money:
@@ -2443,8 +2448,9 @@ export class FinancialReportsService {
 
   /**
    * The payments list in groups, as on the Fee Heads / Defaulters sheets:
-   * money in COLLECTION_PARTS order, one line per part of a payment; class in
-   * level order (classes.id), then section; family by household name. Payments
+   * money in COLLECTION_PARTS order, one line per part of a payment; payment
+   * method in the webapp's order; class in level order (classes.id), then
+   * section; family by household name. Payments
    * keep their date order inside a group. `none` is one unnamed group.
    */
   private collectionListGroups(
@@ -2478,7 +2484,11 @@ export class FinancialReportsService {
       let key: string;
       let label: string;
       let sort: Array<number | string>;
-      if (groupBy === 'class') {
+      if (groupBy === 'payment_method') {
+        key = row.deposit.payment_method?.trim() || 'none';
+        label = paymentMethodLabel(row.deposit.payment_method);
+        sort = [paymentMethodOrder(row.deposit.payment_method), label];
+      } else if (groupBy === 'class') {
         key = String(classId);
         label = `Class ${className}`;
         sort = [classId];

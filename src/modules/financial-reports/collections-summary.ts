@@ -43,11 +43,12 @@ export type CollectionSummaryBy = (typeof COLLECTION_SUMMARY_BY)[number];
  * The payments list's groups, as on the other reports: a heading per group,
  * its payments, a subtotal. `money` lists each payment under what it paid for
  * (one line per part, so a payment that paid arrears and the current month
- * is under both, each line its own part).
+ * is under both, each line its own part). The others list each payment once.
  */
 export const COLLECTION_GROUP_BY = [
   'none',
   'money',
+  'payment_method',
   'class',
   'section',
   'family',
@@ -316,4 +317,35 @@ export function feeMonthsLabel(months: readonly number[]): string {
     i = j + 1;
   }
   return parts.join(', ');
+}
+
+/**
+ * deposits.payment_method as the school writes it: the webapp's
+ * PAYMENT_METHODS labels (src/lib/payment-methods.ts), in that order.
+ */
+export const PAYMENT_METHOD_LABELS: ReadonlyArray<[string, string]> = [
+  ['cash', 'CASH'],
+  ['bank_transfer', 'BANK TRANSFER'],
+  ['cheque', 'CHEQUE'],
+  ['online', 'IBFT'],
+  ['pos', 'POS'],
+  ['pay_order', 'PAY ORDER'],
+  ['meezan', 'MEEZAN BANK'],
+  ['family_credit', 'FAMILY CREDIT'],
+  ['ubl', 'UBL'],
+];
+
+export function paymentMethodLabel(method: string | null | undefined): string {
+  const m = method?.trim() ?? '';
+  if (!m) return 'NOT RECORDED';
+  return (
+    PAYMENT_METHOD_LABELS.find(([v]) => v === m)?.[1] ??
+    m.replace(/_/g, ' ').toUpperCase()
+  );
+}
+
+/** Where a method's group sorts: PAYMENT_METHOD_LABELS order, unknown ones after. */
+export function paymentMethodOrder(method: string | null | undefined): number {
+  const i = PAYMENT_METHOD_LABELS.findIndex(([v]) => v === method?.trim());
+  return i === -1 ? PAYMENT_METHOD_LABELS.length : i;
 }
