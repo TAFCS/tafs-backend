@@ -323,6 +323,12 @@ export class VouchersController {
         @Req() req: any,
         @CurrentUser() user: IJwtStaffPayload,
     ) {
+        // TAFSD-715: the UBL copy is a plain download; it changes nothing on the voucher.
+        if (dto.format === 'ubl') {
+            await this.vouchersService.assertVoucherVisible(user, id);
+            const ubl = await this.vouchersService.generateUblPdf(id);
+            return { success: true, message: 'UBL voucher PDF generated successfully', data: ubl };
+        }
         // Download and Regenerate are separate grants. Hold/notify/REVISED only take
         // effect on a regenerate (opts.force), so a downloader cannot set them.
         if (dto.regenerate === true && !holdsAny(user, PDF_REGENERATE_ACTIONS)) {

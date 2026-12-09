@@ -19,7 +19,7 @@ import { challanClassLabel } from '../voucher-pdf/challan-class-label';
 import { getMonthYearLabel, getConsolidatedMonthsLabel, deriveAcademicYear, getInstallmentLabel, resolveVoucherAcademicYear, resolveVoucherAcademicYearLabel, buildVoucherMonthsLabel, termOfHead, resolveTermStartMonth, monthAbsoluteIndex, termRelativeSlot, DEFAULT_TERM_START_MONTH, isEligibleForDisciplineGroup, type TermContext } from '../../common/utils/academic-labels';
 import { getClassTermMap } from '../../common/utils/class-terms.util';
 import { buildGraduationFilterWhere } from '../../common/utils/graduation-filter.util';
-import { voucherNumberFor } from '../../utils/ubl.util';
+import { UBL_VOUCHER_BANK, voucherNumberFor } from '../../utils/ubl.util';
 import { buildVoucherFilename } from '../../utils/voucher-filename.util';
 import { BulkVoucherLogicService } from './bulk-voucher-logic.service';
 import { BatchPreviewDto } from './dto/batch-preview.dto';
@@ -5558,6 +5558,42 @@ export class VouchersService {
             this.notifyAfterRegenerate(voucherId, opts);
         }
 
+        return { pdf_url: pdfUrl, filename, frozen: false };
+    }
+
+    /**
+     * TAFSD-715: the same voucher printed in UBL's layout, for parents paying at
+     * UBL. Nothing about the voucher changes: heads, amounts, dates, stamps and
+     * its normal challan stay as they are. Only the printout differs: the UBL bank
+     * block, the plain voucher id as the number, and UBL's payment options.
+     *
+     * Rendered fresh on every call and stored under its own `_ubl` key. It is
+     * never written to `pdf_url`, `paid_pdf_url` or `waived_pdf_url`, so the
+     * normal challan cache and the frozen artifacts are untouched.
+     *
+     * VOID and WAIVED vouchers are refused: there is nothing to pay on them.
+     */
+    async generateUblPdf(voucherId: number) {
+        const full = await this.prisma.vouchers.findUnique({
+            where: { id: voucherId },
+            include: VOUCHER_INCLUDE,
+        });
+        if (!full) throw new NotFoundException(`Voucher ${voucherId} not found`);
+        if (full.status === 'VOID' || full.status === 'WAIVED') {
+            throw new BadRequestException(`A ${full.status} voucher has nothing to pay, so it has no UBL voucher.`);
+        }
+
+        const paid = full.status === 'PAID';
+        const { voucherData, filename: baseFilename } = await this.prepareVoucherPdfData(full, paid, false, false);
+        const filename = baseFilename.replace(/\.pdf$/i, '_ubl.pdf');
+        const key = `vouchers/${full.student_id}/${filename}`;
+
+        voucherData.bank = { ...UBL_VOUCHER_BANK };
+        voucherData.voucherNumber = String(full.id);
+        voucherData.qrUrl = this.storage.getPublicUrl(key);
+
+        const pdfBuffer = await this.pdfService.generateVoucherPdf(voucherData);
+        const pdfUrl = await this.storage.upload(key, pdfBuffer);
         return { pdf_url: pdfUrl, filename, frozen: false };
     }
 

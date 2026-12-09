@@ -1,4 +1,4 @@
-import { IsBoolean, IsOptional } from 'class-validator';
+import { IsBoolean, IsIn, IsOptional } from 'class-validator';
 import { Transform } from 'class-transformer';
 
 export class GenerateVoucherPdfDto {
@@ -32,4 +32,10 @@ export class GenerateVoucherPdfDto {
     @IsBoolean()
     @Transform(({ value }) => value === 'true' || value === true)
     is_revised?: boolean;
+
+    // TAFSD-715: 'ubl' downloads the same voucher in UBL's layout. Leaves the
+    // voucher and its normal challan untouched; the other options are ignored.
+    @IsOptional()
+    @IsIn(['standard', 'ubl'])
+    format?: 'standard' | 'ubl';
 }
