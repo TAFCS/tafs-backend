@@ -2,7 +2,7 @@ import React from 'react';
 import { Page, Text, View, Document, StyleSheet, Image, Font, Svg, Rect } from '@react-pdf/renderer';
 import QRCode from 'qrcode';
 import { schoolNameFont } from '../documents/school-font';
-import { isUblBank as isUblBankName, ublCc } from '../../utils/ubl.util';
+import { isUblBank as isUblBankName, ublCc, UBL_FULL_BANK_NAME } from '../../utils/ubl.util';
 import path from 'path';
 import fs from 'fs';
 import { formatAcademicSessionLabel } from '../../common/utils/academic-labels';
@@ -675,8 +675,12 @@ const ChallanCopy = ({ copyType, student, details, fees, totalAmount, siblings, 
                 <Text style={styles.academicSession}>
                     {formatAcademicSessionLabel(details.academicYear)}
                 </Text>
-                <Text style={styles.schoolAddress}>{details.bank.name.toUpperCase()}</Text>
-                <Text style={styles.schoolAddress}>COLLECTION A/C {details.bank.account}</Text>
+                {/* UBL vouchers name the bank in full and print no collection account:
+                    UBL takes the bill by CC, not into an account number (TAFSD-715). */}
+                <Text style={styles.schoolAddress}>{isUblBankName(details.bank?.name) ? UBL_FULL_BANK_NAME : details.bank.name.toUpperCase()}</Text>
+                {!isUblBankName(details.bank?.name) && (
+                    <Text style={styles.schoolAddress}>COLLECTION A/C {details.bank.account}</Text>
+                )}
             </View>
         </View>
 
@@ -919,10 +923,13 @@ const ChallanCopy = ({ copyType, student, details, fees, totalAmount, siblings, 
         </View>
 
         <View style={styles.footerContainer}>
-            <View style={styles.bankNoteContainer}>
-                <Text style={styles.bankNoteLabel}>NOTE FOR BANK:</Text>
-                <Text style={styles.bankNoteText}>THESE FUNDS ARE INTENDED FOR THE AMERICAN FOUNDATION SCHOOL'S ACCOUNT {details.bank.iban || details.bank.account} HELD WITH GULISTAN-E-JAUHAR.</Text>
-            </View>
+            {/* No account to name on a UBL voucher, so no note for the bank (TAFSD-715). */}
+            {!isUblBankName(details.bank?.name) && (
+                <View style={styles.bankNoteContainer}>
+                    <Text style={styles.bankNoteLabel}>NOTE FOR BANK:</Text>
+                    <Text style={styles.bankNoteText}>THESE FUNDS ARE INTENDED FOR THE AMERICAN FOUNDATION SCHOOL'S ACCOUNT {details.bank.iban || details.bank.account} HELD WITH GULISTAN-E-JAUHAR.</Text>
+                </View>
+            )}
 
             <View style={styles.footer}>
                 <Text style={{ fontSize: 5, fontWeight: 'bold', marginBottom: 2 }}>IMPORTANT POLICIES:</Text>
@@ -980,15 +987,15 @@ const ChallanCopy = ({ copyType, student, details, fees, totalAmount, siblings, 
                         </View>
                         <View style={styles.paymentOptionsRow}>
                             <View style={styles.paymentOptionsCol1}>
-                                <Text style={{ fontWeight: 'bold' }}>UBL BRANCHES</Text>
+                                <Text style={{ fontWeight: 'bold' }}>{UBL_FULL_BANK_NAME} BRANCHES</Text>
                             </View>
                             <View style={styles.paymentOptionsCol2}>
-                                <Text>PAY AT ANY UBL BRANCH BY QUOTING THE STUDENT'S CC NUMBER: {ublCc(student.cc)}.</Text>
+                                <Text>PAY AT ANY {UBL_FULL_BANK_NAME} BRANCH BY QUOTING THE STUDENT'S CC NUMBER: {ublCc(student.cc)}.</Text>
                             </View>
                         </View>
                         <View style={styles.paymentOptionsRow}>
                             <View style={styles.paymentOptionsCol1}>
-                                <Text style={{ fontWeight: 'bold' }}>UBL DIGITAL APP</Text>
+                                <Text style={{ fontWeight: 'bold' }}>{UBL_FULL_BANK_NAME} DIGITAL APP</Text>
                             </View>
                             <View style={styles.paymentOptionsCol2}>
                                 <Text>GO TO BILL PAYMENT, SELECT "TAFS" AS THE BENEFICIARY AND ENTER THE STUDENT'S CC NUMBER: {ublCc(student.cc)}.</Text>

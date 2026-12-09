@@ -88,6 +88,36 @@ export function ubl1BillConsumerNumber(cc: number | string): string {
     return `${ubl1BillPrefix()}${ublCc(cc)}`;
 }
 
+/** True once UBL's real 10-digit 1Bill prefix is set in UBL_1BILL_PREFIX. */
+export function ubl1BillPrefixConfigured(): boolean {
+    return /^\d{10}$/.test((process.env.UBL_1BILL_PREFIX ?? '').trim());
+}
+
+/**
+ * The 1Bill consumer number as printed on a UBL voucher (TAFSD-715). Until UBL
+ * issues the real prefix, the prefix prints as ten Xs so nobody pays against the
+ * placeholder: XXXXXXXXXX08088.
+ */
+export function ubl1BillPrintedConsumerNumber(cc: number | string): string {
+    return ubl1BillPrefixConfigured() ? ubl1BillConsumerNumber(cc) : `${'X'.repeat(10)}${ublCc(cc)}`;
+}
+
+/** Full bank name printed on UBL vouchers, as UBL asked for it (TAFSD-708). */
+export const UBL_FULL_BANK_NAME = 'UNITED BANK LIMITED (UBL)';
+
+/**
+ * Bank block for the UBL copy of a voucher (TAFSD-715). TAFS has no UBL
+ * collection account: UBL looks bills up by CC through its API, so no account
+ * number or IBAN is printed.
+ */
+export const UBL_VOUCHER_BANK = {
+    name: UBL_FULL_BANK_NAME,
+    title: 'THE AMERICAN FOUNDATION SCHOOL',
+    account: '',
+    iban: '',
+    address: '',
+} as const;
+
 /**
  * Resolve the CC from what UBL sends as the consumer number: either a 1Bill
  * consumer number (prefix + 5-digit CC) or a bare CC of up to 5 digits,
