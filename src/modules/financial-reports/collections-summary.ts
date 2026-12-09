@@ -19,6 +19,9 @@
  *
  * Per deposit, and so for any sum of deposits:
  *   cash + fromCredit = current + defaulters + advance + lateFee + toCredit + unallocated
+ *
+ * TAFSD-710: each payment is also listed under exactly one group (paymentGroupOf),
+ * so N payments are N rows; the row still shows how its money splits.
  */
 
 export const COLLECTION_BUCKETS = ['CURRENT', 'DEFAULTERS', 'ADVANCE'] as const;
@@ -41,9 +44,8 @@ export type CollectionSummaryBy = (typeof COLLECTION_SUMMARY_BY)[number];
 
 /**
  * The payments list's groups, as on the other reports: a heading per group,
- * its payments, a subtotal. `money` lists each payment under what it paid for
- * (one line per part, so a payment that paid arrears and the current month
- * is under both, each line its own part). The others list each payment once.
+ * its payments, a subtotal. Each payment is in one group. `money` is the
+ * payment's PaymentGroup.
  */
 export const COLLECTION_GROUP_BY = [
   'none',
@@ -55,24 +57,34 @@ export const COLLECTION_GROUP_BY = [
 export type CollectionGroupBy = (typeof COLLECTION_GROUP_BY)[number];
 
 /**
- * The money groups, in order: the three buckets, late fee, then the cash that
- * paid no fee (kept as family credit, or old data with no allocation). Every
- * rupee received is in exactly one, so the groups add up to the money.
+ * TAFSD-710: the one group a payment is listed under.
+ *   DEFAULTERS  it paid arrears, even if it also paid months ahead
+ *   ADVANCE     no arrears, but it paid a month after the month received
+ *   CURRENT     only the voucher's own month
+ *   OTHER       none of those: a late fee alone, money kept as family credit,
+ *               or old data with no allocation
  */
-export const COLLECTION_PARTS = [
-  ...COLLECTION_BUCKETS,
-  'LATE_FEE',
-  'TO_CREDIT',
-  'UNALLOCATED',
+export const PAYMENT_GROUPS = [
+  'CURRENT',
+  'DEFAULTERS',
+  'ADVANCE',
+  'OTHER',
 ] as const;
-export type CollectionPart = (typeof COLLECTION_PARTS)[number];
+export type PaymentGroup = (typeof PAYMENT_GROUPS)[number];
 
-export const COLLECTION_PART_LABELS: Record<CollectionPart, string> = {
+export const PAYMENT_GROUP_LABELS: Record<PaymentGroup, string> = {
   ...COLLECTION_BUCKET_LABELS,
-  LATE_FEE: 'Late fee',
-  TO_CREDIT: 'Kept as family credit',
-  UNALLOCATED: 'Not allocated (old data)',
+  OTHER: 'Other (late fee or family credit only)',
 };
+
+export function paymentGroupOf(
+  s: Pick<CollectionSplit, 'current' | 'defaulters' | 'advance'>,
+): PaymentGroup {
+  if (s.defaulters > 0) return 'DEFAULTERS';
+  if (s.advance > 0) return 'ADVANCE';
+  if (s.current > 0) return 'CURRENT';
+  return 'OTHER';
+}
 
 export interface CollectionAllocationInput {
   /** deposit_allocations.type: FEE_HEAD, LATE_FEE, SURCHARGE or DISCOUNT. */
@@ -118,17 +130,8 @@ export interface CollectionDepositSummary extends CollectionSplit {
   id: number;
   /** Fee months the FEE_HEAD money paid, ascending, as year * 12 + month. */
   feeMonths: number[];
-  /** Which buckets hold money on this deposit. */
-  buckets: CollectionBucket[];
-  /** The fee months each bucket's money paid, ascending. */
-  bucketMonths: Record<CollectionBucket, number[]>;
-}
-
-/** One money part of a deposit: what it paid for, how much, which months. */
-export interface CollectionPartLine {
-  part: CollectionPart;
-  amount: number;
-  feeMonths: number[];
+  /** The one group the payment is listed under. */
+  group: PaymentGroup;
 }
 
 const round = (n: number) => Math.round(n * 100) / 100;
@@ -171,11 +174,6 @@ export function summarizeDeposit(
 ): CollectionDepositSummary {
   const s = emptySplit();
   const months = new Set<number>();
-  const byBucket: Record<CollectionBucket, Set<number>> = {
-    CURRENT: new Set(),
-    DEFAULTERS: new Set(),
-    ADVANCE: new Set(),
-  };
   if (d.fromCredit) s.fromCredit = round(d.totalAmount);
   else s.cash = round(d.totalAmount);
   s.toCredit = round(d.excessAmount);
@@ -192,71 +190,17 @@ export function summarizeDeposit(
     else if (bucket === 'DEFAULTERS')
       s.defaulters = round(s.defaulters + a.amount);
     else s.advance = round(s.advance + a.amount);
-    if (a.type === 'FEE_HEAD' && a.feeMonth != null) {
-      months.add(a.feeMonth);
-      if (bucket !== 'LATE_FEE') byBucket[bucket].add(a.feeMonth);
-    }
+    if (a.type === 'FEE_HEAD' && a.feeMonth != null) months.add(a.feeMonth);
   }
   s.collected = round(s.current + s.defaulters + s.advance + s.lateFee);
   s.unallocated = round(s.cash + s.fromCredit - s.collected - s.toCredit);
 
-  const buckets: CollectionBucket[] = [];
-  if (s.current > 0) buckets.push('CURRENT');
-  if (s.defaulters > 0) buckets.push('DEFAULTERS');
-  if (s.advance > 0) buckets.push('ADVANCE');
-  const ascending = (set: Set<number>) => [...set].sort((x, y) => x - y);
   return {
     id: d.id,
     ...s,
-    feeMonths: ascending(months),
-    buckets,
-    bucketMonths: {
-      CURRENT: ascending(byBucket.CURRENT),
-      DEFAULTERS: ascending(byBucket.DEFAULTERS),
-      ADVANCE: ascending(byBucket.ADVANCE),
-    },
+    feeMonths: [...months].sort((x, y) => x - y),
+    group: paymentGroupOf(s),
   };
-}
-
-/**
- * A deposit's money parts, in COLLECTION_PARTS order, leaving out the empty
- * ones. With no bucket filter the parts add up to cash + fromCredit. With one,
- * only the wanted buckets' parts: late fee, family credit and unallocated money
- * are in none of the buckets.
- */
-export function collectionParts(
-  s: Pick<
-    CollectionDepositSummary,
-    | 'current'
-    | 'defaulters'
-    | 'advance'
-    | 'lateFee'
-    | 'toCredit'
-    | 'unallocated'
-    | 'bucketMonths'
-  >,
-  wanted?: readonly CollectionBucket[],
-): CollectionPartLine[] {
-  const amounts: Record<CollectionPart, number> = {
-    CURRENT: s.current,
-    DEFAULTERS: s.defaulters,
-    ADVANCE: s.advance,
-    LATE_FEE: s.lateFee,
-    TO_CREDIT: s.toCredit,
-    UNALLOCATED: s.unallocated,
-  };
-  const isBucket = (part: CollectionPart): part is CollectionBucket =>
-    (COLLECTION_BUCKETS as readonly string[]).includes(part);
-  const filtered = Boolean(wanted?.length);
-  return COLLECTION_PARTS.filter(
-    (part) =>
-      amounts[part] !== 0 &&
-      (!filtered || (isBucket(part) && wanted!.includes(part))),
-  ).map((part) => ({
-    part,
-    amount: amounts[part],
-    feeMonths: isBucket(part) ? s.bucketMonths[part] : [],
-  }));
 }
 
 /** Adds one split into a running total, in place. */
@@ -270,13 +214,13 @@ export function addSplit(
   return into;
 }
 
-/** Empty `wanted` = every deposit (Rule 1: an untouched filter hides nothing). */
+/** Empty `wanted` = every payment (Rule 1: an untouched filter hides nothing). */
 export function depositMatchesBuckets(
-  d: { buckets: CollectionBucket[] },
+  d: { group: PaymentGroup },
   wanted?: readonly CollectionBucket[],
 ): boolean {
   if (!wanted?.length) return true;
-  return d.buckets.some((b) => wanted.includes(b));
+  return (wanted as readonly string[]).includes(d.group);
 }
 
 const MONTHS = [

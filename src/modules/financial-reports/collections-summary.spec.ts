@@ -1,10 +1,10 @@
 import {
   addSplit,
   classifyAllocation,
-  collectionParts,
   depositMatchesBuckets,
   emptySplit,
   feeMonthsLabel,
+  paymentGroupOf,
   paymentMethodLabel,
   summarizeDeposit,
   type CollectionAllocationInput,
@@ -68,7 +68,7 @@ describe('Collections Summary', () => {
       advance: 0,
       collected: 10_000,
     });
-    expect(s.buckets).toEqual(['CURRENT']);
+    expect(s.group).toBe('CURRENT');
     reconciles(s);
   });
 
@@ -92,7 +92,7 @@ describe('Collections Summary', () => {
       defaulters: 17_000,
       advance: 0,
     });
-    expect(s.buckets).toEqual(['CURRENT', 'DEFAULTERS']);
+    expect(s.group).toBe('DEFAULTERS');
     reconciles(s);
   });
 
@@ -177,7 +177,7 @@ describe('Collections Summary', () => {
       discountApplied: 2_000,
       cash: 10_500,
     });
-    expect(s.buckets).toEqual(['CURRENT']);
+    expect(s.group).toBe('CURRENT');
     reconciles(s);
   });
 
@@ -210,7 +210,7 @@ describe('Collections Summary', () => {
   it('old money with no allocation is unallocated, not lost', () => {
     const s = summarizeDeposit(deposit([], { totalAmount: 5_000 }));
     expect(s).toMatchObject({ cash: 5_000, collected: 0, unallocated: 5_000 });
-    expect(s.buckets).toEqual([]);
+    expect(s.group).toBe('OTHER');
     reconciles(s);
   });
 
@@ -230,17 +230,16 @@ describe('Collections Summary', () => {
     });
   });
 
-  it('an empty bucket filter keeps every deposit', () => {
-    expect(depositMatchesBuckets({ buckets: [] }, [])).toBe(true);
-    expect(depositMatchesBuckets({ buckets: ['CURRENT'] }, undefined)).toBe(
-      true,
-    );
+  it('an empty group filter keeps every payment', () => {
+    expect(depositMatchesBuckets({ group: 'OTHER' }, [])).toBe(true);
+    expect(depositMatchesBuckets({ group: 'CURRENT' }, undefined)).toBe(true);
     expect(
-      depositMatchesBuckets({ buckets: ['CURRENT', 'ADVANCE'] }, ['ADVANCE']),
+      depositMatchesBuckets({ group: 'ADVANCE' }, ['CURRENT', 'ADVANCE']),
     ).toBe(true);
-    expect(
-      depositMatchesBuckets({ buckets: ['CURRENT'] }, ['DEFAULTERS']),
-    ).toBe(false);
+    expect(depositMatchesBuckets({ group: 'CURRENT' }, ['DEFAULTERS'])).toBe(
+      false,
+    );
+    expect(depositMatchesBuckets({ group: 'OTHER' }, ['CURRENT'])).toBe(false);
   });
 
   it('labels gapped fee months as separate runs', () => {
@@ -251,54 +250,37 @@ describe('Collections Summary', () => {
     expect(feeMonthsLabel([])).toBe('');
   });
 
-  describe('money parts (group by money)', () => {
-    const mixed = () =>
-      summarizeDeposit(
-        deposit(
-          [
-            head(7_500, m(2026, 8), '2026-08-01', '2026-09-01'),
-            head(10_000, SEP_2026, '2026-09-01'),
-            head(10_000, m(2026, 10), '2026-09-01'),
-            head(10_000, m(2026, 11), '2026-09-01'),
-            {
-              type: 'LATE_FEE',
-              amount: 500,
-              feeMonth: null,
-              headFeeDate: null,
-              voucherFeeDate: '2026-09-01',
-            },
-          ],
-          { totalAmount: 40_000, excessAmount: 2_000 },
-        ),
+  describe('one group per payment (TAFSD-710)', () => {
+    it('arrears put a payment under defaulters, even when it also paid ahead', () => {
+      const s = summarizeDeposit(
+        deposit([
+          head(7_500, m(2026, 8), '2026-08-01', '2026-09-01'),
+          head(10_000, SEP_2026, '2026-09-01'),
+          head(10_000, m(2026, 10), '2026-09-01'),
+        ]),
       );
-
-    it('puts each rupee in one part, with the months that part paid', () => {
-      const parts = collectionParts(mixed());
-      expect(parts).toEqual([
-        { part: 'CURRENT', amount: 10_000, feeMonths: [SEP_2026] },
-        { part: 'DEFAULTERS', amount: 7_500, feeMonths: [m(2026, 8)] },
-        {
-          part: 'ADVANCE',
-          amount: 20_000,
-          feeMonths: [m(2026, 10), m(2026, 11)],
-        },
-        { part: 'LATE_FEE', amount: 500, feeMonths: [] },
-        { part: 'TO_CREDIT', amount: 2_000, feeMonths: [] },
-      ]);
-      expect(parts.reduce((t, p) => t + p.amount, 0)).toBe(40_000);
+      expect(s.group).toBe('DEFAULTERS');
+      // The row still shows how the money splits.
+      expect(s).toMatchObject({
+        defaulters: 7_500,
+        current: 10_000,
+        advance: 10_000,
+      });
     });
 
-    it('a bucket filter keeps only those buckets', () => {
+    it('no arrears but a later month is advance; only its own month is current', () => {
       expect(
-        collectionParts(mixed(), ['ADVANCE', 'DEFAULTERS']).map((p) => p.part),
-      ).toEqual(['DEFAULTERS', 'ADVANCE']);
+        paymentGroupOf({ current: 10_000, defaulters: 0, advance: 110_000 }),
+      ).toBe('ADVANCE');
+      expect(
+        paymentGroupOf({ current: 10_000, defaulters: 0, advance: 0 }),
+      ).toBe('CURRENT');
     });
 
-    it('money with no allocation is its own part', () => {
-      const s = summarizeDeposit(deposit([], { totalAmount: 5_000 }));
-      expect(collectionParts(s)).toEqual([
-        { part: 'UNALLOCATED', amount: 5_000, feeMonths: [] },
-      ]);
+    it('a late fee alone, or credit only, is other', () => {
+      expect(paymentGroupOf({ current: 0, defaulters: 0, advance: 0 })).toBe(
+        'OTHER',
+      );
     });
   });
 

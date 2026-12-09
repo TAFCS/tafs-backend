@@ -628,7 +628,7 @@ export class ExportDepositsQueryDto extends ListDepositsQueryDto {
  * show and how to group it. Every filter is a list; empty means all.
  */
 export class ListCollectionsQueryDto extends ListDepositsQueryDto {
-  /** Only payments with money in one of these groups. */
+  /** Only payments listed under one of these groups (TAFSD-710: each payment is in one). */
   @IsOptional()
   @Transform(toStringArray)
   @IsArray()
