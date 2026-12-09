@@ -8,11 +8,14 @@
  * either (a) already carries voucher_arrear_surcharges rows — real,
  * previously-charged arrears — or (b) is a single-fee_date voucher whose own
  * status is EXPIRED. See defaulter-severity.ts for the full rationale.
+ * TAFSD-709: (a) also counts arrears an active voucher carries as fee heads —
+ * unpaid, billed, non-discount heads dated before the voucher's own fee_date —
+ * because a split's balance voucher gets no surcharge row for a month whose
+ * Rs 1,000 was paid on the receipt half (CC 7948, #15643).
  *
  * This script:
- *  1. Re-derives eligibility independently (a verbatim port of
- *     loadDefaulterEligibility's logic) and asserts it agrees with the
- *     report's own query, for a sample of students.
+ *  1. Re-derives eligibility independently, per student, and asserts it agrees
+ *     with the report's own loadDefaulterEligibility for a sample of students.
  *  2. Locks in the exact behaviour on six real students identified while
  *     debugging the original (wrong) definition — four pure whole-year
  *     advance bills, one genuine consolidated-arrears voucher hiding among
@@ -21,7 +24,9 @@
  *
  * Run: npx ts-node scripts/verify-defaulters-vs-compute-arrears.ts [YYYY-MM-DD] [sampleSize]
  */
-import { PrismaClient, Prisma } from '@prisma/client';
+import 'dotenv/config';
+import { PrismaClient } from '@prisma/client';
+import { loadDefaulterEligibility } from '../src/modules/financial-reports/defaulter-core';
 
 const prisma = new PrismaClient();
 
@@ -34,18 +39,30 @@ type Oracle = {
 /** Independent re-derivation of loadDefaulterEligibility's rule, from scratch. */
 async function eligibilityOracle(studentId: number): Promise<Oracle> {
   const vouchers = await prisma.vouchers.findMany({
-    where: { student_id: studentId, status: { notIn: ['VOID', 'PAID'] } },
+    where: { student_id: studentId, status: { notIn: ['VOID', 'PAID', 'WAIVED'] } },
     select: {
       status: true,
+      fee_date: true,
       voucher_arrear_surcharges: { select: { arrear_year: true, arrear_month: true } },
+      voucher_heads: { select: { student_fees: true } },
     },
   });
 
   const groups = new Set<string>();
   let hasExpiringSingleVoucher = false;
   for (const v of vouchers) {
+    let headMonths = 0;
+    for (const { student_fees: sf } of v.voucher_heads) {
+      const owed = Number(sf.amount ?? sf.amount_before_discount ?? 0) - Number(sf.amount_paid ?? 0);
+      const earlier = v.fee_date != null && sf.fee_date != null && sf.fee_date < v.fee_date;
+      const billed = sf.status === 'ISSUED' || sf.status === 'PARTIALLY_PAID';
+      if (earlier && billed && owed > 0 && !sf.is_discount && !sf.is_arrear_surcharge) {
+        groups.add(`${sf.academic_year}_${sf.target_month}`);
+        headMonths += 1;
+      }
+    }
     if (v.voucher_arrear_surcharges.length === 0) {
-      if (v.status === 'EXPIRED') hasExpiringSingleVoucher = true;
+      if (v.status === 'EXPIRED' && headMonths === 0) hasExpiringSingleVoucher = true;
       continue;
     }
     for (const s of v.voucher_arrear_surcharges) {
@@ -97,31 +114,9 @@ async function main() {
   const ids = students.map((s) => s.cc);
   console.log(`students in scope: ${ids.length}`);
 
-  // Build the full eligible set via one batched query, exactly like the
-  // service does, then compare per-student against the independent oracle.
-  const vouchers = await prisma.vouchers.findMany({
-    where: { student_id: { in: ids }, status: { notIn: ['VOID', 'PAID'] } },
-    select: {
-      student_id: true,
-      status: true,
-      voucher_arrear_surcharges: { select: { arrear_year: true, arrear_month: true } },
-    },
-  });
-  const byStudent = new Map<number, { groups: Set<string>; expiring: boolean }>();
-  for (const v of vouchers) {
-    const acc = byStudent.get(v.student_id) ?? { groups: new Set<string>(), expiring: false };
-    byStudent.set(v.student_id, acc);
-    if (v.voucher_arrear_surcharges.length === 0) {
-      if (v.status === 'EXPIRED') acc.expiring = true;
-      continue;
-    }
-    for (const s of v.voucher_arrear_surcharges) acc.groups.add(`${s.arrear_year}_${s.arrear_month}`);
-  }
-  const eligible: Array<{ cc: number; category: string; months_behind: number }> = [];
-  for (const [cc, acc] of byStudent) {
-    if (acc.groups.size > 0) eligible.push({ cc, category: 'ARREARS', months_behind: acc.groups.size });
-    else if (acc.expiring) eligible.push({ cc, category: 'EXPIRING', months_behind: 0 });
-  }
+  // The report's own eligibility, exactly as the service runs it.
+  const report = await loadDefaulterEligibility(prisma, ids);
+  const eligible = [...report.values()].map((e) => ({ cc: e.student_id, category: e.category, months_behind: e.months_behind }));
   console.log(`eligible: ${eligible.length} (${eligible.filter((e) => e.category === 'ARREARS').length} ARREARS, ${eligible.filter((e) => e.category === 'EXPIRING').length} EXPIRING)`);
 
   const bands = { 1: 0, 2: 0, 3: 0, '4+': 0 } as Record<string, number>;
@@ -140,7 +135,7 @@ async function main() {
     if (oracle.category !== row.category || oracle.months_behind !== row.months_behind) {
       mismatches += 1;
       console.log(
-        `MISMATCH cc=${row.cc}: batch=${row.category}/${row.months_behind} oracle=${oracle.category}/${oracle.months_behind}`,
+        `MISMATCH cc=${row.cc}: report=${row.category}/${row.months_behind} oracle=${oracle.category}/${oracle.months_behind}`,
       );
     }
   }
