@@ -2985,13 +2985,25 @@ export class PayrollService {
       by: ['payroll_run_id'],
       where: { payroll_run_id: { in: runs.map((r) => r.id) } },
       _sum: { net_pay: true, total_deductions: true, unresolved_days: true },
+      // TAFSD-720: a run reads FINALIZED once every line is finalized, which
+      // says nothing about who's been paid. Counting a field counts its
+      // non-null values: finalized lines, and disbursed (paid) lines.
+      _count: { _all: true, finalized_at: true, disbursed_at: true },
     });
-    const sumByRunId = new Map(sums.map((s) => [s.payroll_run_id, s._sum]));
+    const sumByRunId = new Map(sums.map((s) => [s.payroll_run_id, s]));
 
-    return runs.map((run) => ({
-      ...run,
-      totals: sumByRunId.get(run.id) ?? { net_pay: null, total_deductions: null, unresolved_days: null },
-    }));
+    return runs.map((run) => {
+      const s = sumByRunId.get(run.id);
+      return {
+        ...run,
+        totals: s?._sum ?? { net_pay: null, total_deductions: null, unresolved_days: null },
+        progress: {
+          lines: s?._count._all ?? 0,
+          finalized: s?._count.finalized_at ?? 0,
+          paid: s?._count.disbursed_at ?? 0,
+        },
+      };
+    });
   }
 
   /**

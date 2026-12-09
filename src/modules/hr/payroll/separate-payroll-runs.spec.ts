@@ -140,6 +140,25 @@ describe('listRuns filters (multi-select, empty = all)', () => {
   });
 });
 
+describe('listRuns payment progress (TAFSD-720)', () => {
+  it('counts each run\'s lines, finalized lines and paid lines', async () => {
+    const svc = buildList();
+    svc.prisma.payroll_runs.findMany = jest.fn(async () => [{ id: 100 }, { id: 101 }]);
+    svc.prisma.payroll_run_lines.groupBy = jest.fn(async () => [
+      {
+        payroll_run_id: 100,
+        _sum: { net_pay: 1000, total_deductions: 50, unresolved_days: 0 },
+        _count: { _all: 32, finalized_at: 32, disbursed_at: 12 },
+      },
+    ]);
+    const [withLines, empty] = await svc.listRuns({}, user);
+    expect(svc.prisma.payroll_run_lines.groupBy.mock.calls[0][0]._count).toEqual({ _all: true, finalized_at: true, disbursed_at: true });
+    expect(withLines.progress).toEqual({ lines: 32, finalized: 32, paid: 12 });
+    expect(withLines.totals).toEqual({ net_pay: 1000, total_deductions: 50, unresolved_days: 0 });
+    expect(empty.progress).toEqual({ lines: 0, finalized: 0, paid: 0 });
+  });
+});
+
 describe('searchSimple', () => {
   it('returns [] for an empty query without touching the database', async () => {
     const svc = buildList();
