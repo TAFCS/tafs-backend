@@ -103,6 +103,11 @@ change makes one false, the change is wrong, not the rule.
    `_settleFeesAfterReversalInTx` re-derives every fee the deposit paid, older
    (arrear) heads included, which `_destroyVoucherInTx` alone leaves PAID.
    `test/db/split-do-not-issue-clear-deposit.db-spec.ts`.
+   **Undoing a split keeps older payments (TAFSD-695):** `_reverseSplitFamilyInTx`
+   re-derives the fees from the allocations that survive, so a fee part-paid by an
+   earlier deposit on an older (VOID) voucher stays PARTIALLY_PAID. It used to zero
+   them (CC 7854 lost Rs 9,663 of August MTF).
+   `test/db/split-undo-keeps-earlier-payment.db-spec.ts`.
 8. **Stamped PDFs are write-once** — `paid_pdf_url` / `paid_pdf_filename` and
    `waived_pdf_url` / `waived_pdf_filename` are minted once and never
    re-rendered. Only the matching reversal clears them: `clearDeposit` /

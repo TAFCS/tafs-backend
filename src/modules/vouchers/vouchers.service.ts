@@ -4655,7 +4655,8 @@ export class VouchersService {
     /**
      * Full split-undo for the clean, common case: a deposit recorded BEFORE a
      * splitPartiallyPaid is being reversed. Reconstructs the original (now VOID)
-     * voucher — recreating its heads, restoring its fees to ISSUED + unpaid, and
+     * voucher — recreating its heads, taking this deposit's payment back off its fees
+     * (any earlier deposit's payment stays, TAFSD-695), and
      * merging any partial-split fee rows back — then deletes both split children.
      *
      * Returns true if it handled the reversal; false if the situation is NOT the
@@ -4826,20 +4827,21 @@ export class VouchersService {
             });
         }
 
-        // 2. Restore every other paid fee row to ISSUED + unpaid (keep dates/amounts).
-        //    Only PAID / PARTIALLY_PAID rows are touched — ISSUED and DISCOUNT rows are
-        //    left exactly as they are.
+        // 2. Collect every other paid fee row; it is re-derived in step 4b from the
+        //    allocations that survive, once this deposit's are gone. Only PAID /
+        //    PARTIALLY_PAID rows are touched — ISSUED and DISCOUNT rows are left
+        //    exactly as they are.
+        //    TAFSD-695: this used to set them straight to ISSUED + amount_paid 0, which
+        //    also wiped what an EARLIER deposit had paid on the same fee through an older
+        //    (now VOID) voucher. CC 7854 lost Rs 9,663 of August MTF that way: Payment
+        //    History still showed the deposit, SF and the voucher billed August in full.
+        const feesToResettle = new Set<number>(mergedPaidToBalance.values());
         const seen = new Set<number>();
         for (const h of allChildHeads) {
             const sf = h.student_fees;
             if (!sf || mergedPaidToBalance.has(sf.id) || seen.has(sf.id)) continue;
             seen.add(sf.id);
-            if (sf.status === 'PAID' || sf.status === 'PARTIALLY_PAID') {
-                await tx.student_fees.update({
-                    where: { id: sf.id },
-                    data: { status: 'ISSUED', amount_paid: new Prisma.Decimal(0) } as any,
-                });
-            }
+            if (sf.status === 'PAID' || sf.status === 'PARTIALLY_PAID') feesToResettle.add(sf.id);
         }
 
         // 2b. The rebuilt balance rows were put back to NOT_ISSUED by the split; the
@@ -4875,6 +4877,12 @@ export class VouchersService {
         if (mergedPaidToBalance.size > 0) {
             await tx.student_fees.deleteMany({ where: { id: { in: [...mergedPaidToBalance.keys()] } } });
         }
+
+        // 4b. Finance rule 7: reversal recomputes, never zeroes. With this deposit's
+        //     allocations gone, each fee keeps exactly what other deposits still pay on it
+        //     (ISSUED when nothing, PARTIALLY_PAID when some), including the merged
+        //     balance rows step 1 set to 0.
+        await this._recomputeFeesFromAllocationsInTx(tx, [...feesToResettle]);
 
         // 5. Recreate the parent's heads from the aggregation (parent had none after the split).
         await tx.voucher_heads.deleteMany({ where: { voucher_id: parent.id } });
@@ -4928,7 +4936,7 @@ export class VouchersService {
             old_value: 'VOID',
             new_value: reactivatedStatus,
             student_id: parent.student_id,
-            note: `Split fully reversed after clearing deposit #${depositId}: original Voucher #${parent.id} (no. ${parent.voucher_number || 'N/A'}) reactivated (status → ${reactivatedStatus}) with its fees restored to Issued/unpaid, and ${childIds.length === 2 ? `its two split children [#${childIds.join(', #')}]` : `its split receipt #${childIds[0]} (the balance had not been issued)`} deleted.`,
+            note: `Split fully reversed after clearing deposit #${depositId}: original Voucher #${parent.id} (no. ${parent.voucher_number || 'N/A'}) reactivated (status → ${reactivatedStatus}) with this deposit's payment taken back off its fees, and ${childIds.length === 2 ? `its two split children [#${childIds.join(', #')}]` : `its split receipt #${childIds[0]} (the balance had not been issued)`} deleted.`,
         });
         return true;
     }
