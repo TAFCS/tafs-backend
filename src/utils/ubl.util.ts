@@ -111,15 +111,6 @@ export const UBL_FULL_BANK_NAME = 'UNITED BANK LIMITED (UBL)';
  */
 export const UBL_COLLECTION_ACCOUNT = '410363421';
 
-/** Bank block for the UBL copy of a voucher (TAFSD-715, TAFSD-724). No IBAN is printed. */
-export const UBL_VOUCHER_BANK = {
-    name: UBL_FULL_BANK_NAME,
-    title: 'THE AMERICAN FOUNDATION SCHOOL',
-    account: UBL_COLLECTION_ACCOUNT,
-    iban: '',
-    address: '',
-} as const;
-
 /**
  * Resolve the CC from what UBL sends as the consumer number: either a 1Bill
  * consumer number (prefix + 5-digit CC) or a bare CC of up to 5 digits,
