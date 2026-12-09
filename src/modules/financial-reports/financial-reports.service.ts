@@ -3249,6 +3249,10 @@ export class FinancialReportsService {
    *              months_behind = COUNT(DISTINCT arrear_year, arrear_month)
    *              across those rows — the exact count that determined the
    *              Rs 1000-per-month surcharge already charged on it.
+   *              TAFSD-709: also an active voucher holding unpaid, billed heads
+   *              dated before its own fee_date (voucherArrearHeadGroups). A
+   *              split's balance voucher carries those with no surcharge row
+   *              when the month's Rs 1,000 was paid on the receipt half.
    *   EXPIRING — an active voucher has a single fee_date (nothing bundled
    *              into it) and its own status is EXPIRED: the window to pay
    *              THIS bill lapsed, so it becomes an arrear the moment the

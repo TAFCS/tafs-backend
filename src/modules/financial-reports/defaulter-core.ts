@@ -65,6 +65,47 @@ export const EMPTY_MONEY: DefaulterMoney = {
 };
 
 
+type ArrearHeadFee = {
+  fee_date: Date | null;
+  academic_year: string | null;
+  target_month: number | null;
+  amount: Prisma.Decimal | number | null;
+  amount_before_discount: Prisma.Decimal | number | null;
+  amount_paid: Prisma.Decimal | number | null;
+  status: string | null;
+  is_discount: boolean | null;
+  is_arrear_surcharge: boolean | null;
+};
+
+/**
+ * TAFSD-709: the arrear months an active voucher carries as fee heads —
+ * "<academic_year>_<target_month>" keys, the same keys as its surcharge rows.
+ *
+ * A head counts when it is billed (ISSUED / PARTIALLY_PAID), not a discount or
+ * surcharge row, still owes money, and is dated BEFORE the voucher's own
+ * fee_date. That is the rule create() and splitBalanceSurcharges() use to
+ * decide a month is an arrear. A head on the voucher's own fee_date is the
+ * current bill, so a year billed on one fee_date still counts as no months
+ * behind, as the report has always required.
+ */
+export function voucherArrearHeadGroups(
+  voucherFeeDate: Date | null,
+  heads: Array<{ student_fees: ArrearHeadFee | null }>,
+): string[] {
+  if (!voucherFeeDate) return [];
+  const keys = new Set<string>();
+  for (const { student_fees: sf } of heads) {
+    if (!sf || sf.is_discount || sf.is_arrear_surcharge) continue;
+    if (sf.status !== 'ISSUED' && sf.status !== 'PARTIALLY_PAID') continue;
+    if (!sf.fee_date || sf.target_month == null || !sf.academic_year) continue;
+    if (new Date(sf.fee_date).getTime() >= new Date(voucherFeeDate).getTime()) continue;
+    const owed = toMoney(sf.amount ?? sf.amount_before_discount ?? 0) - toMoney(sf.amount_paid);
+    if (owed <= 0) continue;
+    keys.add(`${sf.academic_year}_${sf.target_month}`);
+  }
+  return [...keys];
+}
+
 /**
  * The eligibility test and its by-products (months_behind, LPS) for the
  * whole scoped set. See the listDefaulters docstring for what "eligible"
@@ -92,7 +133,25 @@ export async function loadDefaulterEligibility(
     select: {
       student_id: true,
       status: true,
+      fee_date: true,
       released_to_parent_at: true,
+      voucher_heads: {
+        select: {
+          student_fees: {
+            select: {
+              fee_date: true,
+              academic_year: true,
+              target_month: true,
+              amount: true,
+              amount_before_discount: true,
+              amount_paid: true,
+              status: true,
+              is_discount: true,
+              is_arrear_surcharge: true,
+            },
+          },
+        },
+      },
       voucher_arrear_surcharges: {
         select: {
           arrear_year: true,
@@ -133,11 +192,18 @@ export async function loadDefaulterEligibility(
       acc.unreleasedVoucherCount += 1;
     }
 
+    // TAFSD-709: arrears the voucher carries as fees, not only as surcharge
+    // rows. A split's balance voucher gets no surcharge row for a month whose
+    // Rs 1,000 was already paid on the receipt half, yet that month's fees are
+    // still owed on it (CC 7948, #15643).
+    const headGroups = voucherArrearHeadGroups(voucher.fee_date, voucher.voucher_heads);
+    for (const key of headGroups) acc.groups.set(key, true);
+
     if (voucher.voucher_arrear_surcharges.length === 0) {
       // A single-fee_date voucher: nothing was rolled forward into it.
       // Only EXPIRED means "expired" literally — OVERDUE (due date passed,
       // still inside the validity window) is not the same thing yet.
-      if (voucher.status === 'EXPIRED') acc.hasExpiringSingleVoucher = true;
+      if (voucher.status === 'EXPIRED' && headGroups.length === 0) acc.hasExpiringSingleVoucher = true;
       continue;
     }
     for (const s of voucher.voucher_arrear_surcharges) {
