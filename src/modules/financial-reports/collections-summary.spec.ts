@@ -6,7 +6,6 @@ import {
   emptySplit,
   feeMonthsLabel,
   paymentMethodLabel,
-  paymentMethodOrder,
   summarizeDeposit,
   type CollectionAllocationInput,
   type CollectionDepositInput,
@@ -303,16 +302,10 @@ describe('Collections Summary', () => {
     });
   });
 
-  it('names payment methods as the webapp does, in its order', () => {
+  it('names payment methods as the webapp does', () => {
     expect(paymentMethodLabel('online')).toBe('IBFT');
     expect(paymentMethodLabel('bank_transfer')).toBe('BANK TRANSFER');
     expect(paymentMethodLabel('new_channel')).toBe('NEW CHANNEL');
     expect(paymentMethodLabel(null)).toBe('NOT RECORDED');
-    expect(paymentMethodOrder('cash')).toBeLessThan(
-      paymentMethodOrder('online'),
-    );
-    expect(paymentMethodOrder('new_channel')).toBeGreaterThan(
-      paymentMethodOrder('ubl'),
-    );
   });
 });

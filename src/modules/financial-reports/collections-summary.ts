@@ -48,7 +48,6 @@ export type CollectionSummaryBy = (typeof COLLECTION_SUMMARY_BY)[number];
 export const COLLECTION_GROUP_BY = [
   'none',
   'money',
-  'payment_method',
   'class',
   'section',
   'family',
@@ -342,10 +341,4 @@ export function paymentMethodLabel(method: string | null | undefined): string {
     PAYMENT_METHOD_LABELS.find(([v]) => v === m)?.[1] ??
     m.replace(/_/g, ' ').toUpperCase()
   );
-}
-
-/** Where a method's group sorts: PAYMENT_METHOD_LABELS order, unknown ones after. */
-export function paymentMethodOrder(method: string | null | undefined): number {
-  const i = PAYMENT_METHOD_LABELS.findIndex(([v]) => v === method?.trim());
-  return i === -1 ? PAYMENT_METHOD_LABELS.length : i;
 }
