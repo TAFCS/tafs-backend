@@ -2,7 +2,7 @@ import React from 'react';
 import { Page, Text, View, Document, StyleSheet, Image, Font, Svg, Rect } from '@react-pdf/renderer';
 import QRCode from 'qrcode';
 import { schoolNameFont } from '../documents/school-font';
-import { isUblBank as isUblBankName, ublCc, UBL_FULL_BANK_NAME } from '../../utils/ubl.util';
+import { isUblBank as isUblBankName, ublCc, UBL_FULL_BANK_NAME, UBL_VOUCHER_NUMBER_LINE } from '../../utils/ubl.util';
 import path from 'path';
 import fs from 'fs';
 import { formatAcademicSessionLabel } from '../../common/utils/academic-labels';
@@ -675,10 +675,12 @@ const ChallanCopy = ({ copyType, student, details, fees, totalAmount, siblings, 
                 <Text style={styles.academicSession}>
                     {formatAcademicSessionLabel(details.academicYear)}
                 </Text>
-                {/* UBL vouchers name the bank in full and print no collection account:
-                    UBL takes the bill by CC, not into an account number (TAFSD-715). */}
+                {/* UBL vouchers name the bank in full, print no COLLECTION A/C line
+                    (TAFSD-715), and carry UBL's number on the line below (TAFSD-724). */}
                 <Text style={styles.schoolAddress}>{isUblBankName(details.bank?.name) ? UBL_FULL_BANK_NAME : details.bank.name.toUpperCase()}</Text>
-                {!isUblBankName(details.bank?.name) && (
+                {isUblBankName(details.bank?.name) ? (
+                    <Text style={styles.schoolAddress}>{UBL_VOUCHER_NUMBER_LINE}</Text>
+                ) : (
                     <Text style={styles.schoolAddress}>COLLECTION A/C {details.bank.account}</Text>
                 )}
             </View>

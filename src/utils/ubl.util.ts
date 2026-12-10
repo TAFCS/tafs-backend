@@ -105,6 +105,9 @@ export function ubl1BillPrintedConsumerNumber(cc: number | string): string {
 /** Full bank name printed on UBL vouchers, as UBL asked for it (TAFSD-708). */
 export const UBL_FULL_BANK_NAME = 'UNITED BANK LIMITED (UBL)';
 
+/** Number printed on its own line under the bank name on UBL vouchers (TAFSD-724). */
+export const UBL_VOUCHER_NUMBER_LINE = '410363421';
+
 /**
  * Bank block for the UBL copy of a voucher (TAFSD-715). TAFS has no UBL
  * collection account: UBL looks bills up by CC through its API, so no account
