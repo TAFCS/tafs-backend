@@ -3721,6 +3721,11 @@ export class PayrollService {
    * self-service), and always produces a payslip PDF. Still stamps
    * disbursed_at/disbursed_by on the line — that marker is unchanged, this
    * is additive.
+   *
+   * TAFSD-722: on a line that's already paid (settled before, or marked paid
+   * by Disburse All with no settlement), this edits the settlement instead:
+   * overtime, bonus and notes change and the payslip is regenerated, but the
+   * paid date and who paid stay as they were, and no second notice is sent.
    */
   async settleLine(runId: number, employeeId: number, dto: SettlePayrollLineDto, user: IJwtStaffPayload) {
     await assertMayChangeEmployee(this.prisma, user, employeeId, 'payroll line');
@@ -3734,14 +3739,23 @@ export class PayrollService {
 
     const line = await this.prisma.payroll_run_lines.findUnique({
       where: { payroll_run_id_employee_id: { payroll_run_id: runId, employee_id: employeeId } },
-      include: { employee_profiles: { select: { full_name: true, employee_code: true, job_title: true, user_id: true } } },
+      include: {
+        employee_profiles: { select: { full_name: true, employee_code: true, job_title: true, user_id: true } },
+        payroll_settlements: { select: { settled_at: true } },
+      },
     });
     if (!line) throw new NotFoundException(`Payroll line for employee ${employeeId} not found on run ${runId}`);
     if (!line.finalized_at) {
       throw new BadRequestException("Settlement is only allowed once this employee's payroll line has been finalized");
     }
 
-    const settledAt = dto.disbursed_at ? new Date(dto.disbursed_at) : new Date();
+    // TAFSD-722: once paid, the paid date is fixed; editing the settlement keeps it.
+    const alreadyPaid = line.disbursed_at !== null;
+    const settledAt = alreadyPaid
+      ? (line.payroll_settlements?.settled_at ?? line.disbursed_at!)
+      : dto.disbursed_at
+        ? new Date(dto.disbursed_at)
+        : new Date();
     if (Number.isNaN(settledAt.getTime())) {
       throw new BadRequestException('Invalid disbursed_at');
     }
@@ -3750,32 +3764,34 @@ export class PayrollService {
     const cashBonusAmount = new Prisma.Decimal(dto.cash_bonus_amount ?? 0).toDecimalPlaces(2);
     const netPaid = new Prisma.Decimal(line.net_pay).plus(overtimeRewardAmount).toDecimalPlaces(2);
 
-    const settlementData = {
+    // What an edit may change; who settled it and when are set once.
+    const editableSettlement = {
       overtime_rate_type: dto.overtime?.rate_type ?? null,
       overtime_rate_amount: dto.overtime ? new Prisma.Decimal(dto.overtime.rate_amount) : null,
       overtime_minutes: line.total_overtime_minutes,
       overtime_reward_amount: overtimeRewardAmount,
       cash_bonus_amount: cashBonusAmount,
       net_paid: netPaid,
-      settled_at: settledAt,
-      settled_by: user.sub,
       settlement_notes: dto.notes ?? null,
     };
+    const settlementData = { ...editableSettlement, settled_at: settledAt, settled_by: user.sub };
 
     const [updatedLine] = await this.prisma.$transaction([
       this.prisma.payroll_run_lines.update({
         where: { id: line.id },
-        data: {
-          disbursed_at: settledAt,
-          disbursed_by: user.sub,
-          disbursement_notes: dto.notes ?? null,
-        },
+        data: alreadyPaid
+          ? { disbursement_notes: dto.notes ?? line.disbursement_notes }
+          : {
+              disbursed_at: settledAt,
+              disbursed_by: user.sub,
+              disbursement_notes: dto.notes ?? null,
+            },
         include: { employee_profiles: { select: { full_name: true, employee_code: true } } },
       }),
       this.prisma.payroll_settlements.upsert({
         where: { payroll_run_line_id: line.id },
         create: { payroll_run_line_id: line.id, ...settlementData },
-        update: settlementData,
+        update: alreadyPaid ? editableSettlement : settlementData,
       }),
     ]);
 
@@ -3856,12 +3872,14 @@ export class PayrollService {
     void this.auditLogs.log({
       entity_type: 'PAYROLL_RUN',
       entity_id: String(runId),
-      action: 'SETTLED',
+      action: alreadyPaid ? 'SETTLEMENT_EDITED' : 'SETTLED',
       field: 'employee_id',
       new_value: String(employeeId),
       changed_by: auditActorLabel(user),
       note: [
-        `Settlement for ${employeeLabel}.`,
+        alreadyPaid
+          ? `Settlement edited for ${employeeLabel} (paid ${settledAt.toISOString().slice(0, 10)}, date unchanged).`
+          : `Settlement for ${employeeLabel}.`,
         overtimeRewardAmount.greaterThan(0) ? `Overtime reward of ${overtimeRewardAmount.toString()} added.` : null,
         cashBonusAmount.greaterThan(0) ? 'Cash bonus recorded (internal only).' : null,
         dto.notes,
@@ -3873,7 +3891,8 @@ export class PayrollService {
     // Same rationale as finalizeRun: test runs are repeated constantly
     // during testing and shouldn't page the shared test employees each time.
     // TAFSD-478: and nothing reaches staff before the run is released.
-    if (!run.is_test && run.released_to_staff_at && line.employee_profiles.user_id) {
+    // TAFSD-722: an edit to a paid line doesn't tell the employee they were paid again.
+    if (!alreadyPaid && !run.is_test && run.released_to_staff_at && line.employee_profiles.user_id) {
       const periodLabel = `${run.period_start.toISOString().slice(0, 10)} to ${run.period_end.toISOString().slice(0, 10)}`;
       void this.payrollNotice('settled', employeeId, line.employee_profiles.user_id, periodLabel, runId)
         .catch((err) => this.logger.error(`Failed to send payroll-settled notice for employee ${employeeId}`, err));
