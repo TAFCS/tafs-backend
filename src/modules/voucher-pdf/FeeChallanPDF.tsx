@@ -2,7 +2,7 @@ import React from 'react';
 import { Page, Text, View, Document, StyleSheet, Image, Font, Svg, Rect } from '@react-pdf/renderer';
 import QRCode from 'qrcode';
 import { schoolNameFont } from '../documents/school-font';
-import { isUblBank as isUblBankName, ublCc, UBL_FULL_BANK_NAME, UBL_VOUCHER_NUMBER_LINE } from '../../utils/ubl.util';
+import { isUblBank as isUblBankName, ublCc, UBL_FULL_BANK_NAME, UBL_COLLECTION_ACCOUNT } from '../../utils/ubl.util';
 import path from 'path';
 import fs from 'fs';
 import { formatAcademicSessionLabel } from '../../common/utils/academic-labels';
@@ -675,11 +675,11 @@ const ChallanCopy = ({ copyType, student, details, fees, totalAmount, siblings, 
                 <Text style={styles.academicSession}>
                     {formatAcademicSessionLabel(details.academicYear)}
                 </Text>
-                {/* UBL vouchers name the bank in full, print no COLLECTION A/C line
-                    (TAFSD-715), and carry UBL's number on the line below (TAFSD-724). */}
+                {/* UBL vouchers name the bank in full (TAFSD-715) and always print TAFS's
+                    UBL collection account, whatever account the voucher row names (TAFSD-724). */}
                 <Text style={styles.schoolAddress}>{isUblBankName(details.bank?.name) ? UBL_FULL_BANK_NAME : details.bank.name.toUpperCase()}</Text>
                 {isUblBankName(details.bank?.name) ? (
-                    <Text style={styles.schoolAddress}>{UBL_VOUCHER_NUMBER_LINE}</Text>
+                    <Text style={styles.schoolAddress}>COLLECTION A/C # {UBL_COLLECTION_ACCOUNT}</Text>
                 ) : (
                     <Text style={styles.schoolAddress}>COLLECTION A/C {details.bank.account}</Text>
                 )}
@@ -925,7 +925,7 @@ const ChallanCopy = ({ copyType, student, details, fees, totalAmount, siblings, 
         </View>
 
         <View style={styles.footerContainer}>
-            {/* No account to name on a UBL voucher, so no note for the bank (TAFSD-715). */}
+            {/* UBL vouchers carry no NOTE FOR BANK box, as UBL asked (TAFSD-715). */}
             {!isUblBankName(details.bank?.name) && (
                 <View style={styles.bankNoteContainer}>
                     <Text style={styles.bankNoteLabel}>NOTE FOR BANK:</Text>
