@@ -1,6 +1,6 @@
-import { ArrayMaxSize, IsArray, IsBoolean, IsEnum, IsIn, IsInt, IsNumber, IsOptional, IsString, Matches, MaxLength, Min, ValidateNested } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsBoolean, IsEnum, IsIn, IsInt, IsNotEmpty, IsNumber, IsOptional, IsString, Matches, MaxLength, Min, ValidateNested } from 'class-validator';
 import { DEDUCTION_KINDS, type DeductionKind } from '../deduction-waivers.util';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import { OvertimeRateType } from '@prisma/client';
 
 export class DecidePayrollFlagDto {
@@ -122,4 +122,24 @@ export class SettlePayrollLineDto {
   @IsNumber()
   @Min(0)
   cash_bonus_amount?: number;
+
+  /**
+   * TAFSD-722: why a settlement that was already recorded is being changed.
+   * Required when correcting one; kept in the audit log with the old and new
+   * amounts.
+   */
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @MaxLength(500)
+  edit_reason?: string;
+}
+
+/** TAFSD-722: a super admin takes back a payment that was recorded by mistake. */
+export class UndoPayrollPaymentDto {
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @IsNotEmpty({ message: 'Give a reason for undoing this payment.' })
+  @MaxLength(500)
+  reason!: string;
 }

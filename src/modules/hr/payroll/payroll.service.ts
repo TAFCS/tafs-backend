@@ -19,7 +19,7 @@ import {
   PayrollSubtypeFilter,
   SearchPayrollRunsQueryDto,
 } from './dto/payroll.dto';
-import { DisbursePayrollLineDto, ExcludePayrollLineDto, SettlePayrollLineDto } from './dto/payroll-self.dto';
+import { DisbursePayrollLineDto, ExcludePayrollLineDto, SettlePayrollLineDto, UndoPayrollPaymentDto } from './dto/payroll-self.dto';
 import { computePayrollWindow, monthShareOfDay, partialMonthDivisor } from './payroll-period.util';
 import { EmployeeLineColumn, addEmployeeLinesSheet, addMatrixSheet, tagLabels, tenureLabel } from './payroll-excel.util';
 import { PayslipPdfService } from './payslip-pdf/payslip-pdf.service';
@@ -45,9 +45,12 @@ import { ZK_DEVICES } from '../../attendance/zk-device-health.util';
 import { effectiveManualStatus, isLateCheckIn } from '../../attendance/manual-late.util';
 import { manualBreakMinutes, manualDaySegments, parseManualBreaks } from '../../attendance/manual-breaks.util';
 import { clipGapToShift, shiftBreakMinutes } from '../../attendance/shift-breaks.util';
-import { assertMayChangeEmployee } from '../../../common/auth/super-admin';
+import { assertMayChangeEmployee, isSuperAdmin } from '../../../common/auth/super-admin';
 import { todayPkt } from '../employees/employee-timings.service';
 import { renderNotification } from '../../../utils/notification-templates.util';
+
+/** TAFSD-722: audit actions that make up one payroll line's payment history. */
+const PAYMENT_HISTORY_ACTIONS = ['DISBURSED', 'SETTLED', 'SETTLEMENT_ADDED', 'SETTLEMENT_EDITED', 'PAYMENT_UNDONE'] as const;
 
 type StaffCalendarRows = Awaited<ReturnType<CalendarDayResolverService['loadStaffCalendarRows']>>;
 type AttendanceStaffDailyRow = attendance_staff_daily;
@@ -3726,6 +3729,10 @@ export class PayrollService {
    * by Disburse All with no settlement), this edits the settlement instead:
    * overtime, bonus and notes change and the payslip is regenerated, but the
    * paid date and who paid stay as they were, and no second notice is sent.
+   * Changing a settlement that was already recorded is a correction: it needs
+   * edit_reason, the audit log keeps the old and new amounts, and the payslip
+   * is stamped Revised. Filling in a line paid by Disburse All for the first
+   * time is not a correction and needs no reason.
    */
   async settleLine(runId: number, employeeId: number, dto: SettlePayrollLineDto, user: IJwtStaffPayload) {
     await assertMayChangeEmployee(this.prisma, user, employeeId, 'payroll line');
@@ -3741,12 +3748,21 @@ export class PayrollService {
       where: { payroll_run_id_employee_id: { payroll_run_id: runId, employee_id: employeeId } },
       include: {
         employee_profiles: { select: { full_name: true, employee_code: true, job_title: true, user_id: true } },
-        payroll_settlements: { select: { settled_at: true } },
+        payroll_settlements: {
+          select: { settled_at: true, overtime_reward_amount: true, cash_bonus_amount: true, net_paid: true, settlement_notes: true },
+        },
       },
     });
     if (!line) throw new NotFoundException(`Payroll line for employee ${employeeId} not found on run ${runId}`);
     if (!line.finalized_at) {
       throw new BadRequestException("Settlement is only allowed once this employee's payroll line has been finalized");
+    }
+
+    const previous = line.disbursed_at !== null ? line.payroll_settlements : null;
+    const isCorrection = previous !== null;
+    const editReason = dto.edit_reason?.trim() || null;
+    if (isCorrection && !editReason) {
+      throw new BadRequestException('This payment is already settled. Give a reason for the correction.');
     }
 
     // TAFSD-722: once paid, the paid date is fixed; editing the settlement keeps it.
@@ -3858,6 +3874,7 @@ export class PayrollService {
         netPaid: Number(netPaid),
         settledAt: settledAt.toLocaleDateString(),
         generatedByName: user.username,
+        revisedOn: isCorrection ? new Date().toLocaleDateString() : undefined,
       });
 
       const payslipUrl = await this.storage.upload(`payroll/payslips/${runId}/${employeeId}.pdf`, buffer, 'application/pdf');
@@ -3872,20 +3889,28 @@ export class PayrollService {
     void this.auditLogs.log({
       entity_type: 'PAYROLL_RUN',
       entity_id: String(runId),
-      action: alreadyPaid ? 'SETTLEMENT_EDITED' : 'SETTLED',
+      action: isCorrection ? 'SETTLEMENT_EDITED' : alreadyPaid ? 'SETTLEMENT_ADDED' : 'SETTLED',
       field: 'employee_id',
       new_value: String(employeeId),
       changed_by: auditActorLabel(user),
-      note: [
-        alreadyPaid
-          ? `Settlement edited for ${employeeLabel} (paid ${settledAt.toISOString().slice(0, 10)}, date unchanged).`
-          : `Settlement for ${employeeLabel}.`,
-        overtimeRewardAmount.greaterThan(0) ? `Overtime reward of ${overtimeRewardAmount.toString()} added.` : null,
-        cashBonusAmount.greaterThan(0) ? 'Cash bonus recorded (internal only).' : null,
-        dto.notes,
-      ]
-        .filter(Boolean)
-        .join(' '),
+      note: isCorrection
+        ? this.settlementCorrectionNote(employeeLabel, settledAt, previous, {
+            overtimeReward: overtimeRewardAmount,
+            cashBonus: cashBonusAmount,
+            netPaid,
+            notes: dto.notes ?? null,
+            reason: editReason!,
+          })
+        : [
+            alreadyPaid
+              ? `Settlement details added for ${employeeLabel} (paid ${settledAt.toISOString().slice(0, 10)} with Disburse All, date unchanged).`
+              : `Settlement for ${employeeLabel}.`,
+            overtimeRewardAmount.greaterThan(0) ? `Overtime reward of ${overtimeRewardAmount.toString()} added.` : null,
+            cashBonusAmount.greaterThan(0) ? 'Cash bonus recorded (internal only).' : null,
+            dto.notes,
+          ]
+            .filter(Boolean)
+            .join(' '),
     });
 
     // Same rationale as finalizeRun: test runs are repeated constantly
@@ -3899,6 +3924,118 @@ export class PayrollService {
     }
 
     return { ...updatedLine, line_status: this.deriveLineStatus(updatedLine), payroll_settlements: finalSettlement };
+  }
+
+  /**
+   * TAFSD-722: the audit note for a correction, old → new for each amount
+   * that changed. The cash bonus is off the payslip by design, so only the
+   * fact that it changed is written here, not the amounts.
+   */
+  private settlementCorrectionNote(
+    employeeLabel: string,
+    paidOn: Date,
+    before: { overtime_reward_amount: Prisma.Decimal; cash_bonus_amount: Prisma.Decimal; net_paid: Prisma.Decimal; settlement_notes: string | null },
+    after: { overtimeReward: Prisma.Decimal; cashBonus: Prisma.Decimal; netPaid: Prisma.Decimal; notes: string | null; reason: string },
+  ): string {
+    const changes: string[] = [];
+    if (!before.overtime_reward_amount.equals(after.overtimeReward)) {
+      changes.push(`Overtime reward ${before.overtime_reward_amount.toFixed(2)} → ${after.overtimeReward.toFixed(2)}.`);
+    }
+    if (!before.net_paid.equals(after.netPaid)) {
+      changes.push(`Total paid ${before.net_paid.toFixed(2)} → ${after.netPaid.toFixed(2)}.`);
+    }
+    if (!before.cash_bonus_amount.equals(after.cashBonus)) changes.push('Cash bonus changed (internal only).');
+    if ((before.settlement_notes ?? '') !== (after.notes ?? '')) changes.push('Notes changed.');
+    return [
+      `Settlement corrected for ${employeeLabel} (paid ${paidOn.toISOString().slice(0, 10)}, date unchanged).`,
+      changes.length > 0 ? changes.join(' ') : 'No amounts changed; payslip regenerated.',
+      `Reason: ${after.reason}`,
+    ].join(' ');
+  }
+
+  /**
+   * TAFSD-722: takes back a payment recorded by mistake (wrong employee, or
+   * Disburse All caught someone who wasn't paid). Super admin only. The line
+   * goes back to "to pay" and its settlement record is removed, so it can be
+   * settled again properly. Loan and deposit postings belong to finalizing,
+   * not paying, so they stay as they are.
+   */
+  async undoPayment(runId: number, employeeId: number, dto: UndoPayrollPaymentDto, user: IJwtStaffPayload) {
+    if (!isSuperAdmin(user)) {
+      throw new ForbiddenException('Only a super admin can undo a payment.');
+    }
+    const reason = dto.reason?.trim();
+    if (!reason) throw new BadRequestException('Give a reason for undoing this payment.');
+
+    const run = await this.prisma.payroll_runs.findUnique({ where: { id: runId } });
+    if (!run || !this.canSeeRun(user, run.campus_id)) {
+      throw new NotFoundException(`Payroll run ${runId} not found`);
+    }
+    const line = await this.prisma.payroll_run_lines.findUnique({
+      where: { payroll_run_id_employee_id: { payroll_run_id: runId, employee_id: employeeId } },
+      include: {
+        employee_profiles: { select: { full_name: true, employee_code: true } },
+        payroll_settlements: { select: { overtime_reward_amount: true, net_paid: true } },
+      },
+    });
+    if (!line) throw new NotFoundException(`Payroll line for employee ${employeeId} not found on run ${runId}`);
+    if (!line.disbursed_at) {
+      throw new BadRequestException("This employee's salary is not marked as paid, so there is nothing to undo.");
+    }
+    const paidOn = line.disbursed_at;
+
+    await this.prisma.$transaction([
+      this.prisma.payroll_settlements.deleteMany({ where: { payroll_run_line_id: line.id } }),
+      this.prisma.payroll_run_lines.update({
+        where: { id: line.id },
+        data: { disbursed_at: null, disbursed_by: null, disbursement_notes: null },
+      }),
+    ]);
+
+    const employeeLabel = line.employee_profiles.full_name
+      ? `${line.employee_profiles.full_name}${line.employee_profiles.employee_code ? ` (${line.employee_profiles.employee_code})` : ''}`
+      : line.employee_profiles.employee_code ?? `Employee #${employeeId}`;
+    const settlement = line.payroll_settlements;
+    void this.auditLogs.log({
+      entity_type: 'PAYROLL_RUN',
+      entity_id: String(runId),
+      action: 'PAYMENT_UNDONE',
+      field: 'employee_id',
+      old_value: paidOn.toISOString(),
+      new_value: String(employeeId),
+      changed_by: auditActorLabel(user),
+      note: [
+        `Payment undone for ${employeeLabel}; back to "to pay".`,
+        `Was paid ${paidOn.toISOString().slice(0, 10)}`,
+        settlement
+          ? `(total paid ${settlement.net_paid.toFixed(2)}, overtime reward ${settlement.overtime_reward_amount.toFixed(2)}).`
+          : `with Disburse All (net pay ${new Prisma.Decimal(line.net_pay).toFixed(2)}, no settlement details).`,
+        `Reason: ${reason}`,
+      ].join(' '),
+    });
+
+    return this.getRun(runId, user);
+  }
+
+  /** TAFSD-722: the paid / settled / corrected / undone history of one line, newest first. */
+  async getLineHistory(runId: number, employeeId: number, user: IJwtStaffPayload) {
+    const run = await this.prisma.payroll_runs.findUnique({ where: { id: runId }, select: { campus_id: true } });
+    if (!run || !this.canSeeRun(user, run.campus_id)) {
+      throw new NotFoundException(`Payroll run ${runId} not found`);
+    }
+    const rows = await this.prisma.audit_logs.findMany({
+      where: {
+        entity_type: 'PAYROLL_RUN',
+        entity_id: String(runId),
+        field: 'employee_id',
+        new_value: String(employeeId),
+        action: { in: [...PAYMENT_HISTORY_ACTIONS] },
+      },
+      orderBy: { changed_at: 'desc' },
+      take: 50,
+      select: { id: true, action: true, changed_by: true, changed_at: true, note: true },
+    });
+    return rows.map((r) => ({ ...r, changed_at: r.changed_at.toISOString() }));
   }
 
   /** Returns the persisted payslip URL for an already-settled employee line. */

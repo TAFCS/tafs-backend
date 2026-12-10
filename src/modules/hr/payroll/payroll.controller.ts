@@ -12,7 +12,7 @@ import type { IJwtStaffPayload } from '../../auth/interfaces/jwt-payload.interfa
 import { createApiResponse } from '../../../utils/serializer.util';
 import { PayrollService } from './payroll.service';
 import { GenerateCustomPayrollRunDto, GeneratePayrollRunDto, ListPayrollRunsQueryDto, RenamePayrollRunDto, SearchPayrollRunsQueryDto } from './dto/payroll.dto';
-import { BulkStatutoryWaiversDto, DecidePayrollFlagDto, SetDeductionWaiversDto, DisbursePayrollLineDto, ExcludePayrollLineDto, SetFullPayDto, SetStatutoryWaiversDto, SettlePayrollLineDto } from './dto/payroll-self.dto';
+import { BulkStatutoryWaiversDto, DecidePayrollFlagDto, SetDeductionWaiversDto, DisbursePayrollLineDto, ExcludePayrollLineDto, SetFullPayDto, SetStatutoryWaiversDto, SettlePayrollLineDto, UndoPayrollPaymentDto } from './dto/payroll-self.dto';
 
 @ApiTags('HR Payroll')
 @ApiBearerAuth()
@@ -276,6 +276,32 @@ export class PayrollController {
   ) {
     const data = await this.payrollService.settleLine(runId, employeeId, dto, user);
     return createApiResponse(data, HttpStatus.OK, 'Payroll line settled and payslip generated');
+  }
+
+  /** TAFSD-722: super admin only (checked in the service); the line goes back to "to pay". */
+  @Post(':runId/lines/:employeeId/undo-payment')
+  @CheckPolicies((ability) => ability.can(Action.Manage, 'Payroll'))
+  @RequireAction('hr.payroll#disburse')
+  async undoPayment(
+    @Param('runId', ParseIntPipe) runId: number,
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+    @Body() dto: UndoPayrollPaymentDto,
+    @CurrentUser() user: IJwtStaffPayload,
+  ) {
+    const data = await this.payrollService.undoPayment(runId, employeeId, dto, user);
+    return createApiResponse(data, HttpStatus.OK, 'Payment undone; the employee is back on the to-pay list');
+  }
+
+  @Get(':runId/lines/:employeeId/history')
+  @CheckPolicies((ability) => ability.can(Action.Read, 'Payroll'))
+  @RequireAction('hr.payroll#view')
+  async getLineHistory(
+    @Param('runId', ParseIntPipe) runId: number,
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+    @CurrentUser() user: IJwtStaffPayload,
+  ) {
+    const data = await this.payrollService.getLineHistory(runId, employeeId, user);
+    return createApiResponse(data, HttpStatus.OK, 'Payment history retrieved');
   }
 
   @Patch(':runId/lines/:employeeId/flags/:flagId')
