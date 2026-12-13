@@ -32,6 +32,8 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+    // A Run left behind would lock its month for every later spec.
+    await prisma?.$executeRawUnsafe('TRUNCATE TABLE "voucher_run_students", "voucher_runs" RESTART IDENTITY CASCADE');
     await app?.close();
 });
 
