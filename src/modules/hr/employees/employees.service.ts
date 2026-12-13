@@ -43,6 +43,7 @@ import { EMPLOYEE_SELF_SERVICE_PACK } from '../../access/tiles.manifest';
  */
 const SEED_ACTOR_ID = '00000000-0000-0000-0000-000000000001';
 import { TileGrantDto } from '../../access/dto/access.dto';
+import { pktDateKey } from '../../../common/utils/pkt-time.util';
 
 /** Largest value a Postgres INT4 column can hold. */
 const INT4_MAX = 2_147_483_647;
@@ -2139,7 +2140,7 @@ export class EmployeesService {
 
     const leavingNow = nextStatus === EmployeeStatus.LEFT || nextStatus === EmployeeStatus.TERMINATED;
     const nextLeavingDate = leavingNow
-      ? new Date(`${dto.date_of_leaving ?? new Date().toISOString().slice(0, 10)}T00:00:00.000Z`)
+      ? new Date(`${dto.date_of_leaving ?? pktDateKey()}T00:00:00.000Z`)
       : null;
 
     if (existing.employment_status === nextStatus) {

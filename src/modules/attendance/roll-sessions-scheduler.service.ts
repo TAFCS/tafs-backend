@@ -8,8 +8,8 @@ export class RollSessionsSchedulerService {
 
   constructor(private readonly rollSessionsService: RollSessionsService) {}
 
-  /** Every 15 minutes after 3pm — auto-skip draft A-Level sessions past campus cutoff */
-  @Cron('0 */15 15-23 * * *')
+  /** Every 15 minutes from 3pm PKT — auto-skip draft A-Level sessions past campus cutoff */
+  @Cron('0 */15 15-23 * * *', { timeZone: 'Asia/Karachi' })
   async handleMissedRollCallCutoff() {
     try {
       const count = await this.rollSessionsService.autoSkipMissedSessions();

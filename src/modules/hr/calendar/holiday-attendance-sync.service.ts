@@ -6,6 +6,7 @@ import { PrismaService } from '../../../../prisma/prisma.service';
 import { CalendarDayResolverService } from './calendar-day-resolver.service';
 import { CalendarNotificationService } from './calendar-notification.service';
 import { ZkAttendanceProcessorService } from '../../attendance/zk-attendance-processor.service';
+import { pktToday } from '../../../common/utils/pkt-time.util';
 
 export interface HolidaySyncResult {
   students: number;
@@ -48,9 +49,9 @@ export class HolidayAttendanceSyncService {
     return d;
   }
 
+  /** Today's PKT calendar date in the calendar date-key form (00:00 UTC). */
   private todayUtcDate(): Date {
-    const now = new Date();
-    return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+    return pktToday();
   }
 
   /** Runs promise-returning thunks with bounded concurrency instead of either

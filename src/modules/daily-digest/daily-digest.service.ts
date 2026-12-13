@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { MailerService } from '../../common/mailer/mailer.service';
 import { getTodayKeyKarachi } from '../attendance/student-attendance-status.util';
+import { pktDayAfter, pktDayStart } from '../../common/utils/pkt-time.util';
 
 @Injectable()
 export class DailyDigestService {
@@ -99,12 +100,14 @@ export class DailyDigestService {
 
   /** Deposits and clock-ins/outs for one Karachi calendar day. */
   private async dayFigures(year: number, month: number, day: number) {
-    // Deposits use a real timestamp — mirrors FinancialReportsService's
-    // day-range convention so this figure matches the Deposits report.
-    const dayStart = new Date(year, month - 1, day, 0, 0, 0, 0);
-    const dayEnd = new Date(year, month - 1, day + 1, 0, 0, 0, 0);
     // Attendance `date` columns are naive-UTC Karachi wall-clock dates.
+    // Date.UTC rolls day 0 back to the previous month's last day.
     const attendanceDate = new Date(Date.UTC(year, month - 1, day));
+    // Deposits use a real timestamp: the PKT day runs from 00:00 PKT to the
+    // next 00:00 PKT — same range as the Deposits report.
+    const dayKey = attendanceDate.toISOString().slice(0, 10);
+    const dayStart = pktDayStart(dayKey);
+    const dayEnd = pktDayAfter(dayKey);
 
     const [
       depositAgg,

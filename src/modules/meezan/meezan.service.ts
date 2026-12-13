@@ -6,6 +6,7 @@ import { Prisma, fee_status_enum } from '@prisma/client';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { VouchersService } from '../vouchers/vouchers.service';
 import { ExamDocumentsService } from '../exam-documents/exam-documents.service';
+import { dateOnly, pktToday } from '../../common/utils/pkt-time.util';
 
 @Injectable()
 export class MeezanService {
@@ -62,7 +63,9 @@ export class MeezanService {
         return { ResponseCode: '091', ResponseDesc: 'Voucher Id is invalid' };
       }
 
-      const today = new Date();
+      // PKT calendar date at 00:00 UTC — same shape as the @db.Date columns, so a
+      // voucher stays valid (and on time) for the whole of its last day in PKT.
+      const today = pktToday();
       const dueDate = voucher.due_date;
       const validityDate = voucher.validity_date;
 
@@ -80,18 +83,14 @@ export class MeezanService {
         return { ResponseCode: '093', ResponseDesc: 'Voucher is waived' };
       }
 
-      if (validityDate && today > validityDate) {
+      if (validityDate && today > dateOnly(validityDate)) {
         return { ResponseCode: '092', ResponseDesc: 'Voucher date is expired' };
       }
 
       const amountWIDDate = Number(voucher.total_payable_before_due || 0);
       const amountADDate = Number(voucher.total_payable_after_due || 0);
 
-      const tNormalized = new Date(today);
-      tNormalized.setHours(0, 0, 0, 0);
-      const dNormalized = new Date(dueDate);
-      dNormalized.setHours(0, 0, 0, 0);
-      const isOverdue = tNormalized > dNormalized;
+      const isOverdue = today > dateOnly(dueDate);
 
       const remarks = voucher.surcharge_waived
         ? 'Surcharge waived'

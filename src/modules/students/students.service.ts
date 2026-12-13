@@ -39,6 +39,7 @@ import {
   configuredGrNumber,
 } from '../../common/utils/gr-number.util';
 import { buildGraduationFilterWhere } from '../../common/utils/graduation-filter.util';
+import { pktToday } from '../../common/utils/pkt-time.util';
 
 type PromotionStatus = 'promoted' | 'graduated' | 'expelled' | 'left' | 'skipped' | 'failed';
 
@@ -233,8 +234,7 @@ export class StudentsService {
     let outstanding = new Prisma.Decimal(0);
     let anyOverdue = false;
     let anyPartial = false;
-    const now = new Date();
-    now.setHours(0, 0, 0, 0);
+    const now = pktToday();
 
     for (const fee of fees) {
       // Waived heads are a permanent write-off — never counted as outstanding.
@@ -927,8 +927,7 @@ export class StudentsService {
     const financialBadges = new Map<number, string>();
 
     if (studentIds.length > 0) {
-      const now = new Date();
-      now.setHours(0, 0, 0, 0);
+      const now = pktToday();
       const allFees = await this.prisma.student_fees.findMany({
         // Waived heads are a permanent write-off — excluded from the badge math.
         where: { student_id: { in: studentIds }, status: { not: 'WAIVED' } },

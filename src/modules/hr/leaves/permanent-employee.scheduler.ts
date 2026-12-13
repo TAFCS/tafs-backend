@@ -25,7 +25,8 @@ export class PermanentEmployeeScheduler {
    * with no subtype who haven't served their period yet become NON_PERMANENT
    * (TAFSD-376). CONTRACTUAL and LEFT / TERMINATED staff are never touched.
    */
-  @Cron('0 1 * * *')
+  // 6:00 AM PKT, when the UTC date (read by permanenceCutoff) equals the PKT date.
+  @Cron('0 6 * * *', { timeZone: 'Asia/Karachi' })
   async markPermanentEmployees(now: Date = new Date()) {
     const departments = await this.prisma.departments.findMany({ select: { id: true, name: true } });
 

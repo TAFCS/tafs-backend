@@ -16,13 +16,13 @@ export class VouchersSchedulerService {
   ) {}
 
   /**
-   * Cron job that runs at midnight (00:00:00) every day.
+   * Cron job that runs at PKT midnight (00:00:00) every day.
    * Updates voucher statuses based on due_date and validity_date:
    * 1. Mark UNPAID vouchers as OVERDUE if due_date has passed
    * 2. Mark UNPAID/OVERDUE vouchers as EXPIRED if validity_date has passed
    * 3. NOTIF-02: notify families when vouchers become overdue
    */
-  @Cron('0 0 * * *')
+  @Cron('0 0 * * *', { timeZone: 'Asia/Karachi' })
   async handleVoucherStatusUpdate() {
     try {
       const todayKey = pktDateKey(new Date());

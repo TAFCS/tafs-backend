@@ -9,6 +9,7 @@ import { createApiResponse } from '../../../utils/serializer.util';
 import type { IJwtStaffPayload } from '../../auth/interfaces/jwt-payload.interface';
 import { EcOutstandingQueryDto, EcPaymentsQueryDto, EcReportFilterDto } from './dto/ec-reports.dto';
 import { EcReportsService } from './ec-reports.service';
+import { pktDateKey } from '../../../common/utils/pkt-time.util';
 
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
@@ -26,7 +27,7 @@ export class EcReportsController {
     private send(res: Response, buffer: Buffer, name: string) {
         res.set({
             'Content-Type': XLSX,
-            'Content-Disposition': `attachment; filename="extracurricular-${name}-${new Date().toISOString().slice(0, 10)}.xlsx"`,
+            'Content-Disposition': `attachment; filename="extracurricular-${name}-${pktDateKey()}.xlsx"`,
             'Content-Length': buffer.length,
         });
         res.send(buffer);

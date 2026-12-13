@@ -19,13 +19,14 @@ import { challanClassLabel } from '../voucher-pdf/challan-class-label';
 import { getMonthYearLabel, getConsolidatedMonthsLabel, deriveAcademicYear, getInstallmentLabel, resolveVoucherAcademicYear, resolveVoucherAcademicYearLabel, buildVoucherMonthsLabel, termOfHead, resolveTermStartMonth, monthAbsoluteIndex, termRelativeSlot, DEFAULT_TERM_START_MONTH, isEligibleForDisciplineGroup, type TermContext } from '../../common/utils/academic-labels';
 import { getClassTermMap } from '../../common/utils/class-terms.util';
 import { buildGraduationFilterWhere } from '../../common/utils/graduation-filter.util';
+import { dateOnly, pktDateKey, pktToday } from '../../common/utils/pkt-time.util';
 import { voucherNumberFor } from '../../utils/ubl.util';
 import { buildVoucherFilename } from '../../utils/voucher-filename.util';
 import { BulkVoucherLogicService } from './bulk-voucher-logic.service';
 import { BatchPreviewDto } from './dto/batch-preview.dto';
 import { getMonthlyFeeDates } from '../bulk-voucher-jobs/utils/bulk-date.utils';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
-import { VoucherNotificationService, dateFromPktKey, pktDateKey } from './voucher-notification.service';
+import { VoucherNotificationService, dateFromPktKey } from './voucher-notification.service';
 import archiver from 'archiver';
 import { PDFDocument } from 'pdf-lib';
 import { orderVoucherHeads, OrderableHead } from './voucher-head-order.util';
@@ -841,7 +842,7 @@ export class VouchersService {
         if (!(await this.splitPayImmediate(this.prisma, original, heads))) {
             return { pay_immediately: false, due_date: null, validity_date: null };
         }
-        const issueDate = new Date(issueDateStr ?? new Date().toISOString().slice(0, 10));
+        const issueDate = new Date(issueDateStr ?? pktDateKey());
         const due = payImmediateDueDate(issueDate).toISOString().slice(0, 10);
         return { pay_immediately: true, due_date: due, validity_date: due };
     }
@@ -866,7 +867,7 @@ export class VouchersService {
         if (!(isPayImmediate(arrears) && (await this.isPayImmediateEnabled(this.prisma)))) {
             return { pay_immediately: false, due_date: null, validity_date: null };
         }
-        const issueDate = new Date(issueDateStr ?? new Date().toISOString().slice(0, 10));
+        const issueDate = new Date(issueDateStr ?? pktDateKey());
         const due = payImmediateDueDate(issueDate).toISOString().slice(0, 10);
         return { pay_immediately: true, due_date: due, validity_date: due };
     }
@@ -1399,7 +1400,7 @@ export class VouchersService {
             try {
                 const feeDateStrCreate = feeDate
                     ? feeDate.toISOString().slice(0, 10)
-                    : new Date().toISOString().slice(0, 10);
+                    : pktDateKey();
                 const studentRec = await this.prisma.students.findUnique({
                     where: { cc: dto.student_id },
                     select: { gr_number: true },
@@ -2562,7 +2563,7 @@ export class VouchersService {
 
         const feeDateStr = voucher.fee_date
             ? new Date(voucher.fee_date).toISOString().slice(0, 10)
-            : new Date().toISOString().slice(0, 10);
+            : pktDateKey();
         const grOrCc = voucher.students?.gr_number || `CC${voucher.student_id}`;
         // SPECIAL ADMIN WORKFLOW: distinct suffix when forceHeadsAsCurrent is on,
         // so this alternate receipt never collides with / overwrites the
@@ -3665,10 +3666,8 @@ export class VouchersService {
                 const depositedLS = new Prisma.Decimal((refreshed as any).late_fee_deposited ?? 0);
                 const remainingLS = Prisma.Decimal.max(totalLateSurcharge.sub(depositedLS), 0);
 
-                const today = new Date();
-                today.setHours(0, 0, 0, 0);
-                const dueDate = new Date(refreshed.due_date);
-                dueDate.setHours(0, 0, 0, 0);
+                const today = pktToday();
+                const dueDate = dateOnly(refreshed.due_date);
                 const isOverdue = today > dueDate;
 
                 // Rule: If all main heads are paid, the voucher is marked as PAID.
@@ -4289,10 +4288,8 @@ export class VouchersService {
 
                 const hasAnyDeposit = anyHeadDeposited || lateFeeDeposited.gt(0) || anySurchargeDep;
 
-                const today = new Date();
-                today.setHours(0, 0, 0, 0);
-                const dueDate = new Date(refreshed.due_date);
-                dueDate.setHours(0, 0, 0, 0);
+                const today = pktToday();
+                const dueDate = dateOnly(refreshed.due_date);
                 const isOverdue = today > dueDate;
 
                 let nextStatus: string;
@@ -4586,10 +4583,8 @@ export class VouchersService {
                 const hasAnyDeposit = anyHeadDeposited || lateFeeDeposited.gt(0) || anySurchargeDep;
                 const allSurchargesPaid = surchargeRem.lte(0);
 
-                const today = new Date();
-                today.setHours(0, 0, 0, 0);
-                const dueDate = new Date(refreshed.due_date);
-                dueDate.setHours(0, 0, 0, 0);
+                const today = pktToday();
+                const dueDate = dateOnly(refreshed.due_date);
                 const isOverdue = today > dueDate;
 
                 let nextStatus: string;
@@ -7263,10 +7258,8 @@ export class VouchersService {
         const totalLS = Prisma.Decimal.max(tAfter.sub(tBefore), new Prisma.Decimal(0));
         const remLS = Prisma.Decimal.max(totalLS.sub(depLS), new Prisma.Decimal(0));
 
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        const dueDate = new Date(voucher.due_date);
-        dueDate.setHours(0, 0, 0, 0);
+        const today = pktToday();
+        const dueDate = dateOnly(voucher.due_date);
         const isOverdue = today > dueDate;
         const remOverall = isOverdue ? totalRemHeads.add(remLS) : totalRemHeads;
         // A discount never offsets a late payment surcharge — only subtract it from
@@ -7846,8 +7839,6 @@ export class VouchersService {
         // Independent arrear vouchers whose head-sets don't subset each other (e.g.
         // a standalone Feb voucher and a standalone Apr voucher both absorbed into a
         // new combined voucher) are unaffected and all reactivate, as before.
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
         const supersededById = new Map<number, { id: number; issue_date: Date | null; due_date: Date; validity_date: Date | null }>();
 
         if (reactivate) {

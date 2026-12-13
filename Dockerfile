@@ -16,6 +16,11 @@ RUN apt-get update && apt-get install -y wget gnupg2 lsb-release \
     g++ \
     && rm -rf /var/lib/apt/lists/*
 
+# Server clock is UTC, on purpose. Pakistan time is applied explicitly in code
+# (src/common/utils/pkt-time.util.ts, cron timeZone options). Do not switch this
+# to Asia/Karachi: code that builds @db.Date values relies on a UTC process.
+ENV TZ=UTC
+
 # Create app directory
 WORKDIR /app
 

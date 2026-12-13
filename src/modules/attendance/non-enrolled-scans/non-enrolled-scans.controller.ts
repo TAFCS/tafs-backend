@@ -9,6 +9,7 @@ import { createApiResponse } from '../../../utils/serializer.util';
 import type { IJwtStaffPayload } from '../../auth/interfaces/jwt-payload.interface';
 import { NonEnrolledReportQueryDto } from './non-enrolled-scans.dto';
 import { NonEnrolledScansService } from './non-enrolled-scans.service';
+import { pktDateKey } from '../../../common/utils/pkt-time.util';
 
 /**
  * TAFSD-556: the "Not Enrolled Check-ins" tile (attendance.non_enrolled_check_ins).
@@ -32,7 +33,7 @@ export class NonEnrolledScansController {
   @RequireAction('attendance.non_enrolled_check_ins#export')
   async export(@Query() query: NonEnrolledReportQueryDto, @CurrentUser() user: IJwtStaffPayload, @Res() res: Response) {
     const buffer = await this.service.exportExcel(query, user);
-    const stamp = query.from ?? new Date().toISOString().slice(0, 10);
+    const stamp = query.from ?? pktDateKey();
     res.set({
       'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       'Content-Disposition': `attachment; filename="not-enrolled-check-ins-${stamp}.xlsx"`,

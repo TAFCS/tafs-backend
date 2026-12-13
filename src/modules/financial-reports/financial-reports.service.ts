@@ -119,6 +119,7 @@ import {
 } from './fee-position';
 import type { SheetPaper } from './sheet-pdf';
 import { fitSheetToText, headerText, schoolWorkbookFile, writeBanner, writeEmptySheet, writeTitleBlock } from './school-sheet-common';
+import { pktDayAfter, pktDayStart } from '../../common/utils/pkt-time.util';
 
 const EXPORT_ROW_CAP = 25_000;
 /** PDF exports of the school-format reports (TAFSD-306) stop here; Excel goes to EXPORT_ROW_CAP. */
@@ -3531,7 +3532,7 @@ export class FinancialReportsService {
     ]);
 
     const headsByStudent = this.groupHeadsByStudent(heads);
-    const asOfMs = this.parseLocalDayStart(asOfDate).getTime();
+    const asOfMs = this.parsePktDayStart(asOfDate).getTime();
 
     return pageRows.map((row) => {
       const student = row.student;
@@ -3730,9 +3731,9 @@ export class FinancialReportsService {
 
     // deposit_date is a Timestamp, not a Date — an lte on midnight would drop
     // the whole final day. Same bound listDeposits uses.
-    const upper = this.parseLocalDayAfter(asOfDate);
+    const upper = this.parsePktDayAfter(asOfDate);
     const since = (months: number) => {
-      const d = this.parseLocalDayStart(asOfDate);
+      const d = this.parsePktDayStart(asOfDate);
       d.setMonth(d.getMonth() - months);
       return d;
     };
@@ -5991,8 +5992,8 @@ export class FinancialReportsService {
   ): Prisma.depositsWhereInput {
     return {
       deposit_date: {
-        gte: this.parseLocalDayStart(query.from_date),
-        lt: this.parseLocalDayAfter(query.to_date),
+        gte: this.parsePktDayStart(query.from_date),
+        lt: this.parsePktDayAfter(query.to_date),
       },
       students: this.buildStudentWhere(query, user),
       ...(query.payment_method?.length && {
@@ -6506,14 +6507,14 @@ export class FinancialReportsService {
     return new Date(Date.UTC(year, month - 1, day));
   }
 
-  private parseLocalDayStart(value: string): Date {
-    const [year, month, day] = value.split('-').map(Number);
-    return new Date(year, month - 1, day, 0, 0, 0, 0);
+  /** 00:00 PKT on a 'YYYY-MM-DD' day, as a real instant (for timestamp columns). */
+  private parsePktDayStart(value: string): Date {
+    return pktDayStart(value);
   }
 
-  private parseLocalDayAfter(value: string): Date {
-    const [year, month, day] = value.split('-').map(Number);
-    return new Date(year, month - 1, day + 1, 0, 0, 0, 0);
+  /** 00:00 PKT on the day after: the exclusive end of that PKT day. */
+  private parsePktDayAfter(value: string): Date {
+    return pktDayAfter(value);
   }
 
   private formatDateOnly(value: Date | null): string | null {

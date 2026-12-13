@@ -22,6 +22,7 @@ import { EcBulkIssueDto, EcBulkIssueFilterDto } from './dto/ec-bulk.dto';
 import { EcVoucherBulkService } from './ec-voucher-bulk.service';
 import { EcVoucherPdfService } from './ec-voucher-pdf.service';
 import { EcVouchersService } from './ec-vouchers.service';
+import { pktDateKey } from '../../../common/utils/pkt-time.util';
 
 /**
  * TAFSD-605: Extracurricular Fees → Vouchers and Single Voucher (tiles
@@ -53,7 +54,7 @@ export class EcVouchersController {
         const buffer = await this.service.exportExcel(user, query);
         res.set({
             'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-            'Content-Disposition': `attachment; filename="extracurricular-vouchers-${new Date().toISOString().slice(0, 10)}.xlsx"`,
+            'Content-Disposition': `attachment; filename="extracurricular-vouchers-${pktDateKey()}.xlsx"`,
             'Content-Length': buffer.length,
         });
         res.send(buffer);

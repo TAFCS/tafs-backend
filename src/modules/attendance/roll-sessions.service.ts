@@ -25,6 +25,7 @@ import {
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { auditActorLabel } from '../../common/utils/audit-actor.util';
 import { ClassSessionReschedulesService } from './class-session-reschedules.service';
+import { pktDateKey, pktToday, pktWallTime } from '../../common/utils/pkt-time.util';
 
 /** Fallback IDs used only when no class_attendance_modes rows exist yet. */
 const DEFAULT_ROLL_CALL_CLASS_IDS = [21, 22];
@@ -790,8 +791,9 @@ export class RollSessionsService {
   }
 
   async autoSkipMissedSessions(): Promise<number> {
-    const today = new Date();
-    today.setUTCHours(0, 0, 0, 0);
+    // session_date is the PKT calendar date; the cutoff is PKT wall-clock time.
+    const todayKey = pktDateKey();
+    const today = pktToday();
 
     const campuses = await this.prisma.campuses.findMany({ select: { id: true } });
     let skipped = 0;
@@ -799,9 +801,7 @@ export class RollSessionsService {
     for (const campus of campuses) {
       const cutoffTime = await this.getCutoffTime(campus.id);
       const now = new Date();
-      const [h, m] = cutoffTime.split(':').map(Number);
-      const cutoff = new Date(today);
-      cutoff.setHours(h, m ?? 0, 0, 0);
+      const cutoff = pktWallTime(todayKey, cutoffTime);
       if (now < cutoff) continue;
 
       const rollCallClassIds = await this.getRollCallClassIds();

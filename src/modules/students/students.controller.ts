@@ -21,6 +21,7 @@ import { CheckPolicies } from '../../decorators/check-policies.decorator';
 import { Action } from '../auth/casl/actions';
 import { STUDENTS_MESSAGES } from '../../constants/api-response/students.constant';
 import { SearchSimpleQueryDto } from './dto/search-simple-query.dto';
+import { pktDateKey } from '../../common/utils/pkt-time.util';
 
 @Controller('students')
 @UseGuards(JwtStaffGuard, PoliciesGuard, TileActionGuard)
@@ -112,7 +113,7 @@ export class StudentsController {
     const buffer = await this.studentsService.exportExcel(query, user);
     res.set({
       'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      'Content-Disposition': `attachment; filename="student-directory-${new Date().toISOString().slice(0, 10)}.xlsx"`,
+      'Content-Disposition': `attachment; filename="student-directory-${pktDateKey()}.xlsx"`,
       'Content-Length': buffer.length,
     });
     res.send(buffer);

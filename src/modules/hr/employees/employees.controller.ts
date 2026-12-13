@@ -16,6 +16,7 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { createApiResponse } from '../../../utils/serializer.util';
 import { SalaryIncrementsService } from '../salary-increments/salary-increments.service';
 import { UpdateEmployeeIncrementCycleDto } from '../salary-increments/dto/salary-increments.dto';
+import { pktDateKey } from '../../../common/utils/pkt-time.util';
 
 @ApiTags('HR Employees')
 @ApiBearerAuth()
@@ -37,7 +38,7 @@ export class EmployeesController {
   @RequireAction('hr.employee_directory#export')
   async exportExcel(@Query() query: ExportEmployeesDto, @Res() res: Response, @CurrentUser() user: IJwtStaffPayload) {
     const buffer = await this.employeesService.exportExcel(query, user);
-    const filename = `employee-directory-${new Date().toISOString().slice(0, 10)}.xlsx`;
+    const filename = `employee-directory-${pktDateKey()}.xlsx`;
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     res.send(buffer);
@@ -48,7 +49,7 @@ export class EmployeesController {
   @RequireAction('hr.employee_directory#export')
   async exportMasterExcel(@Query() query: ExportEmployeesDto, @Res() res: Response, @CurrentUser() user: IJwtStaffPayload) {
     const buffer = await this.employeesService.exportMasterExcel(query, user);
-    const filename = `TAFS_Master_Employee_Database_${new Date().toISOString().split('T')[0]}.xlsx`;
+    const filename = `TAFS_Master_Employee_Database_${pktDateKey()}.xlsx`;
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     res.send(buffer);

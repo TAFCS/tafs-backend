@@ -8,14 +8,14 @@ export class HolidayAttendanceSchedulerService {
 
   constructor(private readonly holidaySync: HolidayAttendanceSyncService) {}
 
-  /** Run at UTC midnight — matches existing calendar date-key convention */
-  @Cron('5 0 * * *')
+  /** Just after PKT midnight, so today's holiday is applied from the start of the day. */
+  @Cron('5 0 * * *', { timeZone: 'Asia/Karachi' })
   async handleDailyHolidaySyncMidnight() {
     await this.runSync('midnight');
   }
 
-  /** Safety net at 01:00 UTC (~6:00 AM PKT) for holidays added after midnight */
-  @Cron('0 1 * * *')
+  /** Safety net at 6:00 AM PKT for holidays added after midnight */
+  @Cron('0 6 * * *', { timeZone: 'Asia/Karachi' })
   async handleDailyHolidaySyncMorning() {
     await this.runSync('morning');
   }

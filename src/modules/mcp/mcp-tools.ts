@@ -9,6 +9,7 @@ import { FinancialReportsController } from '../financial-reports/financial-repor
 import { ListDefaultersQueryDto } from '../financial-reports/dto/financial-report-query.dto';
 import { EmployeesController } from '../hr/employees/employees.controller';
 import type { McpRoute } from './mcp-access';
+import { pktDateKey } from '../../common/utils/pkt-time.util';
 
 /** JSON Schema for a tool's arguments (always an object). */
 export type McpInputSchema = {
@@ -294,7 +295,7 @@ export const MCP_TOOLS: McpToolDef[] = [
         throw new BadRequestException(
           `property ${unknown[0]} should not exist`,
         );
-      const feeDate = args.fee_date ?? new Date().toISOString().slice(0, 10);
+      const feeDate = args.fee_date ?? pktDateKey();
       if (
         typeof feeDate !== 'string' ||
         !DATE_ONLY.test(feeDate) ||

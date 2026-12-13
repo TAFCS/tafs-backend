@@ -16,6 +16,7 @@ import {
     FamilyCreditUndoDto,
 } from './dto/family-credit.dto';
 import { FamilyCreditService } from './family-credit.service';
+import { pktDateKey } from '../../common/utils/pkt-time.util';
 
 /**
  * TAFSD-504: the Family Credit tile (finance.family_credit). Every route has its
@@ -56,7 +57,7 @@ export class FamilyCreditController {
         const buffer = await this.service.exportExcel(query, user);
         res.set({
             'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-            'Content-Disposition': `attachment; filename="family-credit-${new Date().toISOString().slice(0, 10)}.xlsx"`,
+            'Content-Disposition': `attachment; filename="family-credit-${pktDateKey()}.xlsx"`,
             'Content-Length': buffer.length,
         });
         res.send(buffer);

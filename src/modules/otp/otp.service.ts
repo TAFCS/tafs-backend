@@ -155,7 +155,7 @@ export class OtpService {
     };
   }
 
-  @Cron(CronExpression.EVERY_DAY_AT_3AM)
+  @Cron(CronExpression.EVERY_DAY_AT_3AM, { timeZone: 'Asia/Karachi' })
   async cleanupExpiredCodes() {
     const result = await this.prisma.otp_codes.deleteMany({
       where: {
