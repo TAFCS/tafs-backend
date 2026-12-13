@@ -754,6 +754,8 @@ describe('VouchersService — supersession by fee date', () => {
           findFirst: jest.fn().mockResolvedValue({ id: 999 }),
         },
         deposit_allocations: { findFirst: jest.fn().mockResolvedValue(null) },
+        // TAFSD-729: no voucher Run released anything with this deposit.
+        voucher_run_students: { findMany: jest.fn().mockResolvedValue([]), updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
         $transaction: jest.fn(async (cb: any) => cb(tx)),
       };
 
@@ -834,6 +836,8 @@ describe('VouchersService — supersession by fee date', () => {
           findFirst: jest.fn().mockResolvedValue({ id: 777 }),
         },
         deposit_allocations: { findFirst: jest.fn().mockResolvedValue(null) },
+        // TAFSD-729: no voucher Run released anything with this deposit.
+        voucher_run_students: { findMany: jest.fn().mockResolvedValue([]), updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
         $transaction: jest.fn(async (cb: any) => cb(tx)),
       };
       const service = new VouchersService(
@@ -877,6 +881,8 @@ describe('VouchersService — supersession by fee date', () => {
           findFirst: jest.fn().mockResolvedValue({ id: 888 }),
         },
         deposit_allocations: { findFirst: jest.fn().mockResolvedValue(null) },
+        // TAFSD-729: no voucher Run released anything with this deposit.
+        voucher_run_students: { findMany: jest.fn().mockResolvedValue([]), updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
         $transaction: jest.fn(async (cb: any) => cb({} as any)),
       };
 

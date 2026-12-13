@@ -79,11 +79,15 @@ model bulk_voucher_jobs {
   /// TAFSD-547: the job whose held-back students this job issues.
   source_job_id                Int?
   source_job                   bulk_voucher_jobs?  @relation("bulk_voucher_job_follow_ups", fields: [source_job_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  /// TAFSD-729: the monthly voucher Run this job belongs to (forces hold-back on).
+  voucher_run_id               Int?
+  voucher_run                  voucher_runs?       @relation(fields: [voucher_run_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   follow_up_jobs               bulk_voucher_jobs[] @relation("bulk_voucher_job_follow_ups")
   bank_accounts                bank_accounts       @relation(fields: [bank_account_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
   vouchers                     vouchers[]
 
   @@index([source_job_id], map: "idx_bulk_jobs_source_job_id")
+  @@index([voucher_run_id], map: "idx_bulk_jobs_voucher_run_id")
   @@index([created_at(sort: Desc)], map: "idx_bulk_jobs_created_at")
   @@index([status], map: "idx_bulk_jobs_status")
 }
@@ -4301,4 +4305,61 @@ model sub_campus_classes {
 
   @@id([sub_campus_id, class_id])
   @@unique([campus_id, class_id])
+}
+
+/// TAFSD-729: one month's voucher issuance. Every bulk job for `fee_date` joins
+/// the open Run and holds back students with arrears (computeArrears). Closing
+/// the Run tells held families why, and from then on a held student's voucher
+/// is issued as soon as their arrears reach zero.
+model voucher_runs {
+  id             Int                    @id @default(autoincrement())
+  fee_date       DateTime               @unique @db.Date
+  /// OPEN | CLOSING | CLOSED
+  status         String                 @default("OPEN") @db.VarChar(10)
+  opened_by      String                 @db.VarChar(255)
+  opened_by_name String?                @db.VarChar(255)
+  opened_at      DateTime               @default(now()) @db.Timestamptz(6)
+  closed_by      String?                @db.VarChar(255)
+  closed_by_name String?                @db.VarChar(255)
+  closed_at      DateTime?              @db.Timestamptz(6)
+  /// GOOD/HELD counts per campus and class at the moment of closing.
+  close_snapshot Json?
+  jobs           bulk_voucher_jobs[]
+  students       voucher_run_students[]
+
+  @@index([status], map: "idx_voucher_runs_status")
+}
+
+/// TAFSD-729: one student's outcome in a Run.
+model voucher_run_students {
+  id                    Int          @id @default(autoincrement())
+  run_id                Int
+  student_id            Int
+  /// GOOD (issued by a Run job) | HELD (arrears) | ISSUING | LATE_ISSUED (paid after,
+  /// issued by `late_job_id`) | EXCLUDED (left out of the Run by staff)
+  status                String       @db.VarChar(20)
+  /// The Run job that issued or held this student. Its settings issue a late voucher.
+  job_id                Int?
+  voucher_id            Int?
+  held_arrears          Decimal?     @db.Decimal(12, 2)
+  held_at               DateTime?    @db.Timestamptz(6)
+  late_job_id           Int?
+  cleared_at            DateTime?    @db.Timestamptz(6)
+  /// The deposit after which arrears were zero (null for a waiver or discount).
+  cleared_by_deposit_id Int?
+  cleared_source        String?      @db.VarChar(30)
+  issue_attempts        Int          @default(0)
+  last_error            String?
+  notified_at           DateTime?    @db.Timestamptz(6)
+  notice_post_id        Int?
+  note                  String?
+  updated_by            String?      @db.VarChar(255)
+  created_at            DateTime     @default(now()) @db.Timestamptz(6)
+  updated_at            DateTime     @default(now()) @updatedAt @db.Timestamptz(6)
+  run                   voucher_runs @relation(fields: [run_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([run_id, student_id], map: "voucher_run_students_run_student_key")
+  @@index([student_id, status], map: "idx_voucher_run_students_student_status")
+  @@index([cleared_by_deposit_id], map: "idx_voucher_run_students_deposit")
+  @@index([late_job_id], map: "idx_voucher_run_students_late_job")
 }
