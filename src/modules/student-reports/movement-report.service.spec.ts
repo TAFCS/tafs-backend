@@ -61,7 +61,7 @@ const LEFT = [
   }),
 ];
 
-function service() {
+function service(extra: typeof STUDENTS = []) {
   const prisma = {
     students: {
       findMany: jest.fn(
@@ -70,7 +70,9 @@ function service() {
         }) => {
           const doa = args.where.AND[1].doa!;
           return Promise.resolve(
-            STUDENTS.filter((s) => s.doa >= doa.gte && s.doa <= doa.lte),
+            [...STUDENTS, ...extra].filter(
+              (s) => s.doa >= doa.gte && s.doa <= doa.lte,
+            ),
           );
         },
       ),
@@ -97,8 +99,9 @@ function service() {
     classes: { findMany: jest.fn().mockResolvedValue([]) },
     campus_classes: {
       findMany: jest.fn().mockResolvedValue([
-        { class_id: 3, classes: { description: 'Class 3' } },
-        { class_id: 1, classes: { description: 'PN' } },
+        { campus_id: 1, class_id: 3, classes: { description: 'Class 3' } },
+        { campus_id: 1, class_id: 1, classes: { description: 'PN' } },
+        { campus_id: 2, class_id: 3, classes: { description: 'Class 3' } },
       ]),
     },
   };
@@ -273,5 +276,54 @@ describe('TAFSD-730: Admissions at a Glance', () => {
     expect(all).toContain('12-08-2026 | WED');
     expect(all).toContain('PN');
     expect(all).toContain('CLASS 3');
+  });
+
+  it('exports an all-campuses sheet, then a sheet per campus', async () => {
+    const NORTH = { campus_name: 'North Nazimabad' };
+    const file = await service([
+      {
+        cc: 7,
+        full_name: 'North Student',
+        gr_number: '700',
+        status: 'ENROLLED',
+        doa: new Date('2026-08-12T00:00:00Z'),
+        campus_id: 2,
+        campuses: NORTH,
+        student_progression_periods: [
+          period({
+            valid_from: new Date('2026-08-12T05:00:00Z'),
+            campus_id: 2,
+            campuses: NORTH,
+          }),
+        ],
+      },
+    ]).exportGlance({ from: '2026-08-01', to: '2026-10-31' }, user);
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(file.buffer as any);
+    const sheetText = (i: number) => {
+      const text: string[] = [];
+      wb.worksheets[i].eachRow((r) =>
+        text.push(
+          (r.values as unknown[])
+            .filter((v) => v != null && v !== '')
+            .join(' | '),
+        ),
+      );
+      return text.join('\n');
+    };
+    expect(wb.worksheets.map((w) => w.name)).toEqual([
+      'All Campuses',
+      'GEJ',
+      'North Nazimabad',
+    ]);
+    // All campuses: PN and Class 3 columns, both admissions on 12 Aug.
+    expect(sheetText(0)).toContain('ALL CAMPUSES');
+    expect(sheetText(0)).toContain('12-08-2026 | WED | 0 | 2 | 2');
+    // Gulistan runs PN and Class 3; North only Class 3.
+    expect(sheetText(1)).toContain('GULISTAN-E-JAUHAR CAMPUS');
+    expect(sheetText(1)).toContain('12-08-2026 | WED | 0 | 1 | 1');
+    expect(sheetText(2)).toContain('NORTH NAZIMABAD CAMPUS');
+    expect(sheetText(2)).not.toContain('PN');
+    expect(sheetText(2)).toContain('12-08-2026 | WED | 1 | 1');
   });
 });

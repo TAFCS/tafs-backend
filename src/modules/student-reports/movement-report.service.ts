@@ -77,6 +77,57 @@ const sessionsLine = (from: string, to: string) => {
 /** "03-11-2026". */
 const dmy = (date: string) => date.split('-').reverse().join('-');
 
+type GlanceLink = {
+  campus_id: number;
+  class_id: number;
+  classes: { description: string };
+};
+
+/** The classes run at one campus (or any campus), in class order. */
+function glanceClassesOf(
+  links: GlanceLink[],
+  campusId?: number,
+): GlanceClass[] {
+  const out = new Map<number, string>();
+  for (const l of links)
+    if (campusId == null || l.campus_id === campusId)
+      out.set(l.class_id, l.classes.description.trim());
+  return [...out].sort(([a], [b]) => a - b).map(([id, name]) => ({ id, name }));
+}
+
+/** TAFSD-730: one Admissions at a Glance sheet: DATE, DAY, a column per class, TOTAL. */
+function glanceSheet(
+  grid: ReturnType<typeof buildGlanceGrid>,
+  tab: string,
+  campus: string,
+): SchoolSheet {
+  return {
+    tab,
+    campus,
+    columns: [
+      { header: 'DATE', key: 'date', width: 12 },
+      { header: 'DAY', key: 'day', width: 6 },
+      ...grid.columns.map((c) => ({
+        header: c.label.toUpperCase(),
+        key: c.key,
+        width: 6,
+        total: true,
+      })),
+      { header: 'TOTAL', key: 'total', width: 7, total: true },
+    ],
+    rows: grid.rows.map((r) => {
+      const out: Record<string, string | number> = {
+        date: dmy(r.date),
+        day: weekday(r.date).toUpperCase(),
+        total: r.total,
+      };
+      for (const c of grid.columns) out[c.key] = r.counts[c.key] ?? 0;
+      return out;
+    }),
+    rowNoun: ['DAY', 'DAYS'],
+  };
+}
+
 /**
  * TAFSD-453: Admissions and Withdrawals (report C).
  *
@@ -192,7 +243,10 @@ export class MovementReportService {
   async glance(query: GlanceQueryDto, user: IJwtStaffPayload) {
     const { opts, events, notes } = await this.loadGlance(query, user);
     return {
-      ...buildGlanceGrid(events, await this.glanceClasses(query)),
+      ...buildGlanceGrid(
+        events,
+        glanceClassesOf(await this.glanceLinks(query)),
+      ),
       from: opts.from,
       to: opts.to,
       notes,
@@ -218,13 +272,19 @@ export class MovementReportService {
     };
   }
 
+  /**
+   * The register as a workbook: an "All Campuses" sheet (every campus chosen,
+   * added together), then a sheet per campus with the classes that campus runs.
+   * With admissions at one campus only, just that campus's sheet.
+   */
   async exportGlance(query: ExportGlanceQueryDto, user: IJwtStaffPayload) {
     const { opts, events, notes, today } = await this.loadGlance(query, user);
     const title = 'ADMISSIONS AT A GLANCE';
     const basename = `admissions-at-a-glance-${opts.from}-to-${opts.to}`;
     const workbook = new ExcelJS.Workbook();
     workbook.creator = 'The American Foundation School';
-    const grid = buildGlanceGrid(events, await this.glanceClasses(query));
+    const links = await this.glanceLinks(query);
+    const grid = buildGlanceGrid(events, glanceClassesOf(links));
     if (!grid.student_count) {
       writeEmptySheet(
         workbook,
@@ -234,14 +294,43 @@ export class MovementReportService {
       return schoolWorkbookFile(workbook, query, basename, title);
     }
 
-    let campus = 'ALL CAMPUSES';
+    // One sheet per campus with admissions, A–Z.
+    const byCampus = new Map<number | null, MovementEvent[]>();
+    for (const e of events)
+      byCampus.set(e.campus_id, [...(byCampus.get(e.campus_id) ?? []), e]);
+    const tabs = await this.reports.campusTabs();
+    const campusSheets = [...byCampus]
+      .map(([campusId, list]) => ({
+        name: list[0].campus ?? 'No campus',
+        sheet: glanceSheet(
+          buildGlanceGrid(
+            list,
+            campusId == null ? [] : glanceClassesOf(links, campusId),
+          ),
+          '',
+          '',
+        ),
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map(({ name, sheet }) => ({
+        ...sheet,
+        tab: tabs.get(name) ?? name.slice(0, 31),
+        campus: campusLine(name),
+      }));
+
+    let allLine = 'ALL CAMPUSES';
     if (query.campus_id?.length) {
       const rows = await this.prisma.campuses.findMany({
         where: { id: { in: query.campus_id } },
         select: { campus_name: true },
       });
-      campus = rows.map((r) => campusLine(r.campus_name)).join(', ');
+      allLine = rows.map((r) => campusLine(r.campus_name)).join(', ');
     }
+    const sheets =
+      campusSheets.length > 1
+        ? [glanceSheet(grid, 'All Campuses', allLine), ...campusSheets]
+        : campusSheets;
+
     const filterLines = ['ADMISSIONS BY DATE OF ADMISSION, DAY BY CLASS'];
     if (query.class_id?.length) {
       const rows = await this.prisma.classes.findMany({
@@ -253,32 +342,7 @@ export class MovementReportService {
       );
     }
 
-    const sheet: SchoolSheet = {
-      tab: 'Admissions at a Glance',
-      campus,
-      columns: [
-        { header: 'DATE', key: 'date', width: 12 },
-        { header: 'DAY', key: 'day', width: 6 },
-        ...grid.columns.map((c) => ({
-          header: c.label.toUpperCase(),
-          key: c.key,
-          width: 6,
-          total: true,
-        })),
-        { header: 'TOTAL', key: 'total', width: 7, total: true },
-      ],
-      rows: grid.rows.map((r) => {
-        const out: Record<string, string | number> = {
-          date: dmy(r.date),
-          day: weekday(r.date).toUpperCase(),
-          total: r.total,
-        };
-        for (const c of grid.columns) out[c.key] = r.counts[c.key] ?? 0;
-        return out;
-      }),
-      rowNoun: ['DAY', 'DAYS'],
-    };
-    writeSchoolSheets(workbook, [sheet], {
+    writeSchoolSheets(workbook, sheets, {
       reportTitle: title,
       heading: {
         ...defaulterSheetHeading(
@@ -325,9 +389,9 @@ export class MovementReportService {
     );
   }
 
-  /** The classes the chosen campuses run (all campuses when none chosen), in class order. */
-  private async glanceClasses(query: GlanceQueryDto): Promise<GlanceClass[]> {
-    const links = await this.prisma.campus_classes.findMany({
+  /** The classes each chosen campus runs (every campus when none chosen). */
+  private glanceLinks(query: GlanceQueryDto): Promise<GlanceLink[]> {
+    return this.prisma.campus_classes.findMany({
       where: {
         OR: [{ is_active: true }, { is_active: null }],
         ...(query.campus_id?.length
@@ -335,13 +399,12 @@ export class MovementReportService {
           : {}),
         ...(query.class_id?.length ? { class_id: { in: query.class_id } } : {}),
       },
-      select: { class_id: true, classes: { select: { description: true } } },
+      select: {
+        campus_id: true,
+        class_id: true,
+        classes: { select: { description: true } },
+      },
     });
-    const out = new Map<number, string>();
-    for (const l of links) out.set(l.class_id, l.classes.description.trim());
-    return [...out]
-      .sort(([a], [b]) => a - b)
-      .map(([id, name]) => ({ id, name }));
   }
 
   // ─── Loading ────────────────────────────────────────────────────────────────
