@@ -1,5 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { getMonthlyFeeDates } from '../bulk-voucher-jobs/utils/bulk-date.utils';
 
 /**
  * TAFSD-729: the writes a bulk job makes to its voucher Run, and the open-Run
@@ -39,8 +40,8 @@ export function runMonthLabel(feeDate: Date | string): string {
  * Decide which Run a new bulk job belongs to, or refuse it.
  *
  * - A Run's month can only be issued from inside that Run: a job whose fee-date
- *   range touches a Run's fee date must belong to that Run, and must be for
- *   exactly that one fee date. That holds for an open Run (join it) and a closed
+ *   range bills a Run's month must belong to that Run, and must bill that month
+ *   only (any range inside the month, e.g. the 1st to the 31st). That holds for an open Run (join it) and a closed
  *   one (refused: held students get their voucher when they pay).
  * - A job inside a Run always holds back students with arrears.
  * - A RUN_LATE job (the Run issuing one student who has paid) is the Run's own
@@ -66,11 +67,11 @@ export async function resolveJobVoucherRun(
     );
   }
 
-  const from = new Date(`${dto.fee_date_from.slice(0, 10)}T00:00:00.000Z`);
-  const to = new Date(`${dto.fee_date_to.slice(0, 10)}T00:00:00.000Z`);
+  // The months the job bills, as bulk jobs count them (1st of each month in range).
+  const months = getMonthlyFeeDates(dto.fee_date_from, dto.fee_date_to);
   const runs: Array<{ id: number; fee_date: Date; status: string }> =
     await db.voucher_runs.findMany({
-      where: { fee_date: { gte: from, lte: to } },
+      where: { fee_date: { in: months.map((m) => new Date(`${m}T00:00:00.000Z`)) } },
       select: { id: true, fee_date: true, status: true },
       orderBy: { fee_date: 'asc' },
     });
@@ -92,13 +93,9 @@ export async function resolveJobVoucherRun(
     );
   }
   const runKey = run.fee_date.toISOString().slice(0, 10);
-  if (
-    runs.length > 1 ||
-    dto.fee_date_from.slice(0, 10) !== runKey ||
-    dto.fee_date_to.slice(0, 10) !== runKey
-  ) {
+  if (months.length !== 1 || months[0] !== runKey) {
     throw new BadRequestException(
-      `A voucher Run is open for ${month}. Jobs inside it must be for fee date ${runKey} only (from and to).`,
+      `A voucher Run is open for ${month}. Jobs inside it must bill ${month} only: set the fee-date range within that month.`,
     );
   }
   if (dto.voucher_run_id != null && dto.voucher_run_id !== run.id) {

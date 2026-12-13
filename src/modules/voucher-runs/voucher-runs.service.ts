@@ -186,7 +186,11 @@ export class VoucherRunsService implements OnModuleInit {
       : null;
   }
 
-  async getRun(id: number, user: IJwtStaffPayload) {
+  async getRun(
+    id: number,
+    user: IJwtStaffPayload,
+    filters: { q?: string; campus_ids?: number[]; class_ids?: number[]; statuses?: string[] } = {},
+  ) {
     const run = await this.prisma.voucher_runs.findUnique({ where: { id } });
     if (!run) throw new NotFoundException(`Voucher Run #${id} not found.`);
 
@@ -308,13 +312,28 @@ export class VoucherRunsService implements OnModuleInit {
       breakdown.set(key, b);
     }
 
+    // Search and filters narrow the student list only; counts and the chart
+    // always describe the whole Run (as far as the caller can see).
+    const q = (filters.q ?? '').trim().toLowerCase();
+    const listed = studentRows.filter(
+      (r) =>
+        (!filters.campus_ids?.length || filters.campus_ids.includes(r.campus_id as number)) &&
+        (!filters.class_ids?.length || filters.class_ids.includes(r.class_id as number)) &&
+        (!filters.statuses?.length || filters.statuses.includes(r.status)) &&
+        (!q ||
+          String(r.cc) === q ||
+          (r.gr_number ?? '').toLowerCase().includes(q) ||
+          (r.student_name ?? '').toLowerCase().includes(q)),
+    );
+
     return {
       ...run,
       fee_date: dateKey(run.fee_date),
       month: runMonthLabel(run.fee_date),
       counts: countRows(studentRows),
       jobs,
-      students: studentRows,
+      students: listed,
+      students_total: studentRows.length,
       breakdown: [...breakdown.values()].sort(
         (a, b) =>
           String(a.campus_name).localeCompare(String(b.campus_name)) ||

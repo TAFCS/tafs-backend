@@ -5,6 +5,7 @@ import {
   Param,
   ParseIntPipe,
   Post,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import { IsNotEmpty, IsString, Matches, MaxLength } from 'class-validator';
@@ -63,13 +64,28 @@ export class VoucherRunsController {
     return { success: true, data: await this.runs.depositOutcome(depositId) };
   }
 
+  /** One Run. `q`, `campus_ids`, `class_ids`, `statuses` (comma-joined) narrow the student list. */
   @Get(':id')
   @RequireAction('finance.voucher_runs#view')
   async get(
     @Param('id', ParseIntPipe) id: number,
     @CurrentUser() user: IJwtStaffPayload,
+    @Query('q') q?: string,
+    @Query('campus_ids') campusIds?: string,
+    @Query('class_ids') classIds?: string,
+    @Query('statuses') statuses?: string,
   ) {
-    return { success: true, data: await this.runs.getRun(id, user) };
+    const ids = (v?: string) =>
+      (v ?? '').split(',').map((x) => Number(x)).filter((n) => Number.isInteger(n) && n > 0);
+    return {
+      success: true,
+      data: await this.runs.getRun(id, user, {
+        q,
+        campus_ids: ids(campusIds),
+        class_ids: ids(classIds),
+        statuses: (statuses ?? '').split(',').map((x) => x.trim().toUpperCase()).filter(Boolean),
+      }),
+    };
   }
 
   @Post()

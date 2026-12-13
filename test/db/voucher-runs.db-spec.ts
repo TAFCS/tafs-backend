@@ -111,7 +111,7 @@ describe('voucher Run (TAFSD-729)', () => {
         const runId = await openRun();
 
         // A range that only touches the Run month is refused.
-        const ranged = await admin.post('/bulk-voucher-jobs').send(jobBody(SEP, [STUDENT.A1], { fee_date_to: '2026-09-28' }));
+        const ranged = await admin.post('/bulk-voucher-jobs').send(jobBody(SEP, [STUDENT.A1], { fee_date_to: '2026-10-28' }));
         expect(ranged.status).toBe(400);
 
         // hold_back_arrears is not sent: the Run forces it on.

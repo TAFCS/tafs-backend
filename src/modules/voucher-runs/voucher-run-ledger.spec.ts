@@ -40,13 +40,22 @@ describe('resolveJobVoucherRun', () => {
     ).resolves.toBe(7);
   });
 
-  it('refuses a range that only touches the Run month', async () => {
+  it('a range inside the Run month joins it too (the 1st to the 31st)', async () => {
+    await expect(
+      resolveJobVoucherRun(db([jan]), {
+        fee_date_from: '2027-01-01',
+        fee_date_to: '2027-01-31',
+      }),
+    ).resolves.toBe(7);
+  });
+
+  it('refuses a range that bills the Run month and another', async () => {
     await expect(
       resolveJobVoucherRun(db([jan]), {
         fee_date_from: '2026-12-01',
         fee_date_to: '2027-01-01',
       }),
-    ).rejects.toThrow(/fee date 2027-01-01 only/);
+    ).rejects.toThrow(/must bill January 2027 only/);
   });
 
   it('refuses a job for a closed Run month', async () => {
