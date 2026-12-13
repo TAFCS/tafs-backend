@@ -42,6 +42,10 @@ const PEER_SELECT = {
   staff_category_id: true,
   join_date: true,
   date_of_leaving: true,
+  // TAFSD-725: 6-day staff work Saturdays by schedule, not by marks.
+  days_per_week: true,
+  check_in_source: true,
+  employee_work_schedules: { select: { day_of_week: true, is_working: true } },
   campuses: { select: { campus_name: true } },
   segments: { select: { name: true } },
 } satisfies Prisma.employee_profilesSelect;

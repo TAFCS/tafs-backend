@@ -1,4 +1,4 @@
-import { peerGroupKey, suggestSaturdays, type SaturdayPeer } from './saturday-suggestions.util';
+import { peerGroupKey, suggestSaturdays, worksSaturdayBySchedule, type SaturdayPeer } from './saturday-suggestions.util';
 
 // TAFSD-445: a mid-cycle joiner gets the Saturdays their segment already works.
 
@@ -44,5 +44,42 @@ describe('suggestSaturdays', () => {
     expect(peerGroupKey({ campus_id: null, segment_id: 5, department_id: 1 })).toBeNull();
     const leaver = peer(9, { date_of_leaving: D('2026-10-20') });
     expect(suggestSaturdays([...peers, leaver], marks).get(9)).toEqual(['2026-10-03', '2026-10-17']);
+  });
+
+  // TAFSD-725: 6-day staff work every Saturday by schedule; marks don't apply to them.
+  it('suggests nothing to staff who work Saturdays by schedule', () => {
+    const sixDay = peer(9, { days_per_week: 6 });
+    const satRow = peer(10, {
+      days_per_week: 5,
+      employee_work_schedules: [1, 2, 3, 4, 5, 6].map((d) => ({ day_of_week: d, is_working: true })),
+    });
+    const out = suggestSaturdays([...peers, sixDay, satRow], marks);
+    expect(out.has(9)).toBe(false);
+    expect(out.has(10)).toBe(false);
+  });
+
+  it('does not count 6-day staff as peers who skipped the Saturday', () => {
+    // Two marked 5-day peers plus three unmarked 6-day peers: the date is still the segment's.
+    const sixDays = [7, 8, 11].map((id) => peer(id, { days_per_week: 6 }));
+    const joiner = peer(9, { join_date: D('2026-10-10') });
+    const twoMarked = [1, 2].flatMap((id) => [mark(id, '2026-10-17')]);
+    expect(suggestSaturdays([peer(1), peer(2), ...sixDays, joiner], twoMarked).get(9)).toEqual(['2026-10-17']);
+  });
+});
+
+describe('worksSaturdayBySchedule', () => {
+  it('follows work-schedule rows first, then days_per_week', () => {
+    expect(worksSaturdayBySchedule({ days_per_week: 6 })).toBe(true);
+    expect(worksSaturdayBySchedule({ days_per_week: 5 })).toBe(false);
+    expect(worksSaturdayBySchedule({ days_per_week: null })).toBe(false);
+    // Rows win over the count.
+    expect(
+      worksSaturdayBySchedule({ days_per_week: 6, employee_work_schedules: [{ day_of_week: 6, is_working: false }] }),
+    ).toBe(false);
+    expect(
+      worksSaturdayBySchedule({ days_per_week: 5, employee_work_schedules: [{ day_of_week: 6, is_working: true }] }),
+    ).toBe(true);
+    // Timetable staff are resolved from their timetable, so they stay on the marks.
+    expect(worksSaturdayBySchedule({ days_per_week: 6, check_in_source: 'TIMETABLE' })).toBe(false);
   });
 });

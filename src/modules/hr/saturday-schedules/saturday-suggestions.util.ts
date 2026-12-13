@@ -13,6 +13,26 @@ export interface SaturdayPeer {
   department_id: number | null;
   join_date: Date | null;
   date_of_leaving: Date | null;
+  /** TAFSD-725: the working pattern, when loaded. Staff whose pattern includes Saturday need no marks. */
+  days_per_week?: number | null;
+  check_in_source?: string | null;
+  employee_work_schedules?: { day_of_week: number; is_working: boolean }[] | null;
+}
+
+/**
+ * TAFSD-725: Saturday is already a working day by the employee's own pattern
+ * (6-day staff), the same rule the calendar resolver applies: explicit
+ * work-schedule rows win, otherwise days_per_week >= 6. TIMETABLE staff are
+ * resolved from their timetable, so they are left to the marks as before.
+ */
+export function worksSaturdayBySchedule(
+  e: Pick<SaturdayPeer, 'days_per_week' | 'check_in_source' | 'employee_work_schedules'>,
+): boolean {
+  if (e.check_in_source === 'TIMETABLE') return false;
+  if (e.employee_work_schedules?.length) {
+    return e.employee_work_schedules.some((s) => s.day_of_week === 6 && s.is_working);
+  }
+  return (e.days_per_week ?? 5) >= 6;
 }
 
 /** Peers need at least this many colleagues employed that day to suggest anything. */
@@ -36,12 +56,15 @@ function employedOn(e: SaturdayPeer, day: string): boolean {
 /**
  * For each employee: the Saturdays (YYYY-MM-DD, ascending) that more than
  * half of their peers employed that day are marked for, on days they were
- * employed themselves, and that they are not marked for yet.
+ * employed themselves, and that they are not marked for yet. Staff who
+ * work every Saturday by schedule are left out on both sides: they get no
+ * suggestions, and they don't count as peers.
  */
 export function suggestSaturdays(
-  employees: SaturdayPeer[],
+  allEmployees: SaturdayPeer[],
   marks: { employee_id: number; date: Date }[],
 ): Map<number, string[]> {
+  const employees = allEmployees.filter((e) => !worksSaturdayBySchedule(e));
   const marked = new Map<number, Set<string>>();
   const days = new Set<string>();
   for (const m of marks) {
