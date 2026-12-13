@@ -484,12 +484,37 @@ export class VoucherRunsService implements OnModuleInit {
                 return { started: false, reason: `gave up after ${MAX_ISSUE_ATTEMPTS} attempts` };
             }
 
+            // Issued by hand meanwhile (Single Voucher Issuance is the override):
+            // nothing left for the Run to bill, so stop holding them.
+            const unbilled = await this.prisma.student_fees.count({
+                where: {
+                    student_id: cc,
+                    fee_date: { in: rows.map((r) => r.run.fee_date) },
+                    status: 'NOT_ISSUED',
+                    is_discount: false,
+                    is_arrear_surcharge: false,
+                } as any,
+            });
+            if (unbilled === 0) {
+                await this.prisma.voucher_run_students.updateMany({
+                    where: { id: { in: rows.map((r) => r.id) }, status: 'HELD' },
+                    data: {
+                        status: 'LATE_ISSUED',
+                        cleared_at: new Date(),
+                        cleared_source: 'ISSUED_ELSEWHERE',
+                        note: 'Issued outside the Run (Single Voucher Issuance); nothing left to bill.',
+                    },
+                });
+                return { started: false, reason: 'already issued outside the Run' };
+            }
+
             const earliest = rows[0].run.fee_date;
             const arrears = await this.vouchers.computeArrears(cc, earliest, false);
             if (arrears.total_arrears > 0) return { started: false, reason: `owes ${pkr(arrears.total_arrears)}` };
 
             const latest = rows[rows.length - 1];
             const ids = rows.map((r) => r.id);
+
             const claimed = await this.prisma.voucher_run_students.updateMany({
                 where: { id: { in: ids }, status: 'HELD' },
                 data: {

@@ -1,4 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { DuesEventsService } from '../../common/dues-events/dues-events.service';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { MeezanBillInquiryDto } from './dto/bill-inquiry.dto';
 import { MeezanBillPaymentDto } from './dto/bill-payment.dto';
@@ -17,6 +18,8 @@ export class MeezanService {
     private readonly auditLogs: AuditLogsService,
     private readonly vouchersService: VouchersService,
     private readonly examDocs: ExamDocumentsService,
+    // TAFSD-729: tells the voucher Run a student's dues may have reached zero.
+    @Optional() private readonly duesEvents?: DuesEventsService,
   ) {}
 
   private validateAuth(serviceUserId: string, userPassword: string, billCompanyCode?: string) {
@@ -373,6 +376,7 @@ export class MeezanService {
       // TAFSD-630: issue and release any exam document this payment cleared. Not awaited:
       // the bank's reply never waits on it, and it never throws.
       void this.examDocs.autoReleaseAfterDeposit(depositId);
+      this.duesEvents?.emit({ studentId: voucher.student_id, source: 'MEEZAN', depositId, actor: 'meezan-bank' });
 
       return { StatusCode: '00', StatusDesc: 'Success' };
     } catch (err) {

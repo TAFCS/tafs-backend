@@ -3,10 +3,12 @@ import {
     ForbiddenException,
     Injectable,
     InternalServerErrorException,
+    Optional,
     Logger,
     NotFoundException,
 } from '@nestjs/common';
 import { Prisma, student_status } from '@prisma/client';
+import { DuesEventsService } from '../../common/dues-events/dues-events.service';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { CreateVoucherDto } from './dto/create-voucher.dto';
 import { UpdateVoucherDto } from './dto/update-voucher.dto';
@@ -401,6 +403,8 @@ export class VouchersService {
         private readonly auditLogs: AuditLogsService,
         private readonly voucherNotificationService: VoucherNotificationService,
         private readonly scope: ScopeService,
+        // TAFSD-729: tells the voucher Run a student's dues may have reached zero.
+        @Optional() private readonly duesEvents?: DuesEventsService,
     ) { }
 
     /**
@@ -3740,6 +3744,16 @@ export class VouchersService {
 
         await this.flushAuditEvents(creditEvents, changedBy);
 
+        // TAFSD-729: a held student's voucher is issued once their dues are clear.
+        if (createdDepositId) {
+            this.duesEvents?.emit({
+                studentId: voucher.student_id,
+                source: payFromCredit ? 'FAMILY_CREDIT' : 'DEPOSIT',
+                depositId: createdDepositId,
+                actor: changedBy,
+            });
+        }
+
         // 3. FINAL FULL FETCH
         return { voucher: await this.findOne(voucherId), depositId: createdDepositId ?? null };
     }
@@ -4107,6 +4121,58 @@ export class VouchersService {
      * the "STEP 2" comment in _destroyVoucherInTx and the split-reversal audit).
      * Throws if `depositId` isn't the student's latest deposit.
      */
+    /**
+     * TAFSD-729: a deposit that cleared a held student's dues released their
+     * voucher from a Run. It cannot be reversed while that voucher stands:
+     * delete the voucher first (newest first, as everywhere else).
+     */
+    private async assertDepositReleasedNoRunVoucher(depositId: number) {
+        const rows = await this.prisma.voucher_run_students.findMany({
+            where: { cleared_by_deposit_id: depositId, status: { in: ['ISSUING', 'LATE_ISSUED'] } },
+            select: { status: true, voucher_id: true, late_job_id: true },
+        });
+        if (rows.length === 0) return;
+        if (rows.some((r) => r.status === 'ISSUING')) {
+            throw new BadRequestException(
+                'This payment cleared a held student\'s dues and their voucher is being issued now. Try again in a minute, then delete that voucher before reversing.',
+            );
+        }
+        const voucherIds = [...new Set(rows.map((r) => r.voucher_id).filter((id): id is number => id != null))];
+        const live = voucherIds.length
+            ? await this.prisma.vouchers.findMany({
+                where: { id: { in: voucherIds }, status: { not: 'VOID' } },
+                select: { id: true, voucher_number: true },
+            })
+            : [];
+        if (live.length > 0) {
+            throw new BadRequestException(
+                `This payment cleared a held student's dues and released voucher ${live.map((v) => `#${v.id}`).join(', ')} from a voucher Run. ` +
+                'Delete that voucher first, then reverse this payment.',
+            );
+        }
+    }
+
+    /** TAFSD-729: after a reversal, the student it had released is held again. */
+    private async reholdRunStudentsForDeposit(depositId: number) {
+        try {
+            await this.prisma.voucher_run_students.updateMany({
+                where: { cleared_by_deposit_id: depositId },
+                data: {
+                    status: 'HELD',
+                    voucher_id: null,
+                    late_job_id: null,
+                    cleared_at: null,
+                    cleared_by_deposit_id: null,
+                    cleared_source: null,
+                    issue_attempts: 0,
+                    note: `Payment (deposit #${depositId}) was reversed; held again.`,
+                },
+            });
+        } catch (err) {
+            this.logger.error(`Could not put Run students back on hold after reversing deposit #${depositId}: ${(err as Error).message}`);
+        }
+    }
+
     private async assertDepositIsLatest(studentId: number, depositId: number) {
         const latest = await this.prisma.deposits.findFirst({
             where: { student_id: studentId },
@@ -4173,6 +4239,7 @@ export class VouchersService {
 
         await this.assertDepositIsLatest(deposit.student_id, depositId);
         await this.assertDepositNotOnWaivedVoucher(depositId);
+        await this.assertDepositReleasedNoRunVoucher(depositId);
 
         const creditEvents: VoucherAuditEvent[] = [];
 
@@ -4329,6 +4396,7 @@ export class VouchersService {
             student_id: deposit.student_id,
             note: `Deposit of Rs. ${new Prisma.Decimal(deposit.total_amount).toFixed(2)} reversed/deleted (Ref: ${deposit.reference_number || 'N/A'}).`,
         });
+        await this.reholdRunStudentsForDeposit(depositId);
 
         return { reversed: true, deposit_id: depositId };
     }
@@ -4372,6 +4440,7 @@ export class VouchersService {
 
         await this.assertDepositIsLatest(deposit.student_id, depositId);
         await this.assertDepositNotOnWaivedVoucher(depositId);
+        await this.assertDepositReleasedNoRunVoucher(depositId);
 
         const isPaidVoucher = voucher.status === 'PAID';
 
@@ -4641,6 +4710,7 @@ export class VouchersService {
         // The PAID + split delete path and the full split-undo both remove this voucher —
         // nothing to fetch back in either case. A split voucher that another deposit still
         // funds took the recompute branch and still exists, so it is fetched back.
+        await this.reholdRunStudentsForDeposit(depositId);
         if (fullUndoHandled) return { voucher: null, outcome: 'SPLIT_UNDONE' };
         if (voucherDestroyed) return { voucher: null, outcome: 'VOUCHER_DELETED' };
 
@@ -8496,6 +8566,9 @@ export class VouchersService {
                 `It will be minted on the next PDF request.`,
             );
         }
+
+        // TAFSD-729: writing off old dues can release a held student's voucher.
+        this.duesEvents?.emit({ studentId: voucher.student_id, source: 'WAIVER', actor: changedBy });
 
         const result: any = await this.findOne(id);
         return { ...result, waived_pdf: waivedPdf };
