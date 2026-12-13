@@ -343,7 +343,7 @@ export class VoucherRunsService implements OnModuleInit {
             SELECT sf.student_id AS cc, COUNT(*) AS heads
               FROM student_fees sf
               JOIN students s ON s.cc = sf.student_id
-             WHERE sf.fee_date = ${feeDate}
+             WHERE sf.fee_date = ${dateKey(feeDate)}::date
                AND sf.status = 'NOT_ISSUED'
                AND sf.is_discount = false
                AND sf.is_arrear_surcharge = false
