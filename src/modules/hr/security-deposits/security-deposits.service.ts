@@ -1,5 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import {
+  PayrollAdjustmentKind,
   Prisma,
   SecurityDepositStatus,
   SecurityDepositTransactionType,
@@ -41,6 +42,8 @@ import {
   UpdateDepositInstallmentScheduleDto,
 } from './dto/security-deposits.dto';
 import { assertMayChangeEmployee } from '../../../common/auth/super-admin';
+import { PayrollAdjustmentsService } from '../payroll/payroll-adjustments.service';
+import type { ChangeNpdDto, NpdChangePreviewQueryDto } from '../payroll/dto/payroll-adjustment.dto';
 
 const ZERO = new Prisma.Decimal(0);
 const OPEN_STATUSES: SecurityDepositStatus[] = [SecurityDepositStatus.ACTIVE, SecurityDepositStatus.COMPLETED];
@@ -77,6 +80,7 @@ export class SecurityDepositsService {
     private readonly prisma: PrismaService,
     private readonly auditLogs: AuditLogsService,
     private readonly scope: ScopeService,
+    private readonly payrollAdjustments: PayrollAdjustmentsService,
   ) {}
 
   async getForEmployee(employeeId: number, user?: IJwtStaffPayload) {
@@ -771,6 +775,254 @@ export class SecurityDepositsService {
       });
     }
     return this.getForEmployee(employeeId);
+  }
+
+  // ── TAFSD-727: change the NPD rate partway through ──
+
+  /**
+   * What a new monthly amount means for the employee's collecting plan, seen
+   * from one payroll line (the given run's, else their latest non-test one):
+   *
+   * - That line's own collection is redone at the new rate unless it's paid.
+   *   A finalized, unpaid line has its DEDUCTION taken back and re-posted.
+   * - Every other cycle already collected is compared with what the new rate
+   *   would have taken (never more than that cycle actually had room for).
+   *   The difference is the over-collection, capped at what's held.
+   */
+  private async rateChangeFacts(employeeId: number, runId: number | undefined, newMonthlyRaw: number | undefined, tx: Tx) {
+    const plan = await this.findCollectingPlan(employeeId, tx);
+    if (!plan) throw new NotFoundException('This employee has no NPD (security deposit) plan that is still collecting.');
+    // No amount yet: describe the plan at its current monthly amount.
+    const current = this.cycleDue(plan).gt(0) ? this.cycleDue(plan) : money(plan.installment_amount);
+    const newMonthly = (newMonthlyRaw === undefined ? current : money(newMonthlyRaw)).toDecimalPlaces(2);
+    if (newMonthly.lte(0)) throw new BadRequestException('The new monthly amount must be more than 0.');
+
+    const lineInclude = { payroll_runs: { select: { id: true, period_start: true, period_end: true, is_test: true } } } as const;
+    const line = runId
+      ? await tx.payroll_run_lines.findUnique({
+          where: { payroll_run_id_employee_id: { payroll_run_id: runId, employee_id: employeeId } },
+          include: lineInclude,
+        })
+      : await tx.payroll_run_lines.findFirst({
+          where: { employee_id: employeeId, payroll_runs: { is_test: false } },
+          orderBy: { payroll_runs: { period_start: 'desc' } },
+          include: lineInclude,
+        });
+    if (runId && !line) throw new NotFoundException(`Payroll line for employee ${employeeId} not found on run ${runId}`);
+    if (line?.payroll_runs.is_test) throw new BadRequestException('NPD cannot be changed from a test run.');
+    const state: 'DRAFT' | 'FINALIZED' | 'PAID' | null = !line ? null : line.disbursed_at ? 'PAID' : line.finalized_at ? 'FINALIZED' : 'DRAFT';
+
+    const txns = await tx.employee_security_deposit_transactions.findMany({
+      where: { deposit_id: plan.id },
+      orderBy: { id: 'asc' },
+      include: { payroll_run_line: { select: { payroll_runs: { select: { period_start: true } } } } },
+    });
+    const redo =
+      state === 'FINALIZED'
+        ? (txns.find((t) => t.type === SecurityDepositTransactionType.DEDUCTION && t.payroll_run_line_id === line!.id) ?? null)
+        : null;
+    const collected = txns.filter((t) => t.type === SecurityDepositTransactionType.DEDUCTION && t.id !== redo?.id);
+    const recovered = money(plan.recovered_amount).minus(redo?.amount ?? ZERO);
+    const shouldHave = collected.reduce((sum, t) => sum.plus(Prisma.Decimal.min(newMonthly, t.amount)), ZERO);
+    const held = recovered.minus(plan.refunded_amount).minus(plan.forfeited_amount);
+    const over = Prisma.Decimal.max(ZERO, Prisma.Decimal.min(recovered.minus(shouldHave), held)).toDecimalPlaces(2);
+    return { plan, line, state, redo, collected, recovered, shouldHave, over, newMonthly };
+  }
+
+  /** Equal months of `monthly`, the last one smaller to land exactly on what's left. */
+  private scheduleAtRate(remaining: Prisma.Decimal, monthly: Prisma.Decimal): number[] {
+    if (remaining.lte(0)) return [];
+    const full = remaining.dividedToIntegerBy(monthly).toNumber();
+    if (full + 1 > 120) {
+      throw new BadRequestException(`At ${monthly.toFixed(2)} a month this would take more than 120 months. Choose a larger amount.`);
+    }
+    const months: number[] = Array.from({ length: full }, () => Number(monthly.toFixed(2)));
+    const rest = remaining.minus(monthly.times(full));
+    if (rest.gt(0)) months.push(Number(rest.toFixed(2)));
+    return assertScheduleMatchesRemaining(months, remaining);
+  }
+
+  async previewRateChange(employeeId: number, dto: NpdChangePreviewQueryDto, user: IJwtStaffPayload) {
+    await this.assertEmployee(employeeId, user);
+    const f = await this.rateChangeFacts(employeeId, dto.run_id, dto.new_monthly, this.prisma);
+    const total = money(f.plan.total_amount);
+    const keepRemaining = total.minus(f.recovered);
+    const returnRemaining = keepRemaining.plus(f.over);
+    const keepSchedule = this.scheduleAtRate(keepRemaining, f.newMonthly);
+    const returnSchedule = f.over.gt(0) ? this.scheduleAtRate(returnRemaining, f.newMonthly) : keepSchedule;
+    return {
+      plan_id: f.plan.id,
+      total_amount: Number(total),
+      current_monthly: Number(this.cycleDue(f.plan)),
+      new_monthly: Number(f.newMonthly),
+      run_id: f.line?.payroll_run_id ?? null,
+      cycle_label: f.line ? cycleLabel(f.line.payroll_runs.period_start) : null,
+      line_state: f.state,
+      collected: f.collected.map((t) => ({
+        cycle: t.payroll_run_line ? cycleLabel(t.payroll_run_line.payroll_runs.period_start) : 'Collected outside payroll',
+        amount: Number(t.amount),
+        at_new_rate: Number(Prisma.Decimal.min(f.newMonthly, t.amount)),
+      })),
+      collected_total: Number(f.recovered),
+      should_have_collected: Number(f.shouldHave),
+      over_collected: Number(f.over),
+      keep: { remaining: Number(keepRemaining), months: keepSchedule.length, schedule: keepSchedule },
+      give_back: { remaining: Number(returnRemaining), months: returnSchedule.length, schedule: returnSchedule },
+    };
+  }
+
+  /**
+   * Sets the plan's remaining months to the new monthly amount. Deposit
+   * collected above that rate is kept (the plan finishes sooner) or given
+   * back through a payroll adjustment in this payroll or the next. A RETURN
+   * lowers recovered_amount, so the rest of the plan collects it again and
+   * the target stays one month's salary.
+   */
+  async changeRate(employeeId: number, dto: ChangeNpdDto, user: IJwtStaffPayload) {
+    await assertMayChangeEmployee(this.prisma, user, employeeId, 'security deposit');
+    const reason = dto.reason.trim();
+    const outcome = await this.prisma.$transaction(async (tx) => {
+      await this.assertEmployee(employeeId, user, tx);
+      await this.lockEmployeePlans(employeeId, tx);
+      const f = await this.rateChangeFacts(employeeId, dto.run_id, dto.new_monthly, tx);
+      const giveBack = dto.excess !== 'KEEP' ? f.over : ZERO;
+      if (giveBack.gt(0) && !f.line) {
+        throw new BadRequestException('This employee has no payroll yet to give the extra back in. Keep it in the deposit instead.');
+      }
+      const oldMonthly = this.cycleDue(f.plan);
+
+      // 1. This run's finalized, unpaid collection is redone at the new rate.
+      if (f.redo) await this.reverseDeductionRow(f.redo, tx, 'unfinalize');
+      let plan = await tx.employee_security_deposits.findUniqueOrThrow({ where: { id: f.plan.id } });
+
+      // 2. Give back what was collected above the new rate.
+      let returnTxnId: number | null = null;
+      if (giveBack.gt(0)) {
+        const recovered = money(plan.recovered_amount).minus(giveBack);
+        const heldAfter = recovered.minus(plan.refunded_amount).minus(plan.forfeited_amount);
+        const row = await tx.employee_security_deposit_transactions.create({
+          data: {
+            deposit_id: plan.id,
+            type: SecurityDepositTransactionType.RETURN,
+            due_amount: giveBack,
+            amount: giveBack,
+            running_balance: heldAfter.lt(0) ? ZERO : heldAfter,
+            reason: `NPD changed to ${f.newMonthly.toFixed(2)}/month: over-collection given back. ${reason}`.slice(0, NOTES_MAX),
+            created_by: user.sub,
+          },
+        });
+        returnTxnId = row.id;
+        plan = await tx.employee_security_deposits.update({
+          where: { id: plan.id },
+          data: {
+            recovered_amount: recovered,
+            status: this.nextStatus(plan.total_amount, recovered, plan.refunded_amount, plan.forfeited_amount),
+          },
+        });
+      }
+
+      // 3. What's left, at the new rate.
+      const schedule = this.scheduleAtRate(money(plan.total_amount).minus(plan.recovered_amount), f.newMonthly);
+      await tx.employee_security_deposits.update({
+        where: { id: plan.id },
+        data: {
+          installment_schedule: scheduleJson(schedule),
+          installment_count: schedule.length,
+          installment_amount: money(schedule[0] ?? 0),
+          carried_forward_amount: ZERO,
+        },
+      });
+
+      // 4. This run's line at the new rate: a finalized one is re-posted, drafts recap.
+      if (f.line && f.state === 'FINALIZED') {
+        await this.applySnapshotToLine(f.line.payroll_run_id, employeeId, tx);
+        await this.commitLineDeduction(f.line.id, user.sub, tx);
+      }
+      await this.recapOpenDraftLines(employeeId, tx);
+
+      // 5. The payroll adjustment that hands the extra back.
+      if (returnTxnId !== null && f.line) {
+        await this.payrollAdjustments.create(
+          {
+            id: f.line.payroll_run_id,
+            period_start: f.line.payroll_runs.period_start,
+            period_end: f.line.payroll_runs.period_end,
+            is_test: f.line.payroll_runs.is_test,
+          },
+          employeeId,
+          {
+            amount: Number(giveBack),
+            kind: PayrollAdjustmentKind.NPD_RETURN,
+            reason: `NPD changed from ${oldMonthly.toFixed(2)} to ${f.newMonthly.toFixed(2)} a month; extra collected given back. ${reason}`.slice(0, 500),
+            apply_in: dto.excess === 'RETURN_THIS_RUN' ? 'THIS_RUN' : 'NEXT_RUN',
+          },
+          user,
+          { tx, depositTransactionId: returnTxnId },
+        );
+      }
+      return { oldMonthly, newMonthly: f.newMonthly, giveBack, over: f.over, months: schedule.length, runId: f.line?.payroll_run_id ?? null };
+    });
+
+    void this.auditLogs.log({
+      entity_type: 'EMPLOYEE',
+      entity_id: String(employeeId),
+      action: 'SECURITY_DEPOSIT_RATE_CHANGED',
+      changed_by: auditActorLabel(user),
+      note: [
+        `NPD changed from ${outcome.oldMonthly.toFixed(2)} to ${outcome.newMonthly.toFixed(2)} a month; ${outcome.months} month(s) left.`,
+        outcome.over.gt(0)
+          ? dto.excess === 'KEEP'
+            ? `Over-collected ${outcome.over.toFixed(2)} kept in the deposit.`
+            : `Over-collected ${outcome.giveBack.toFixed(2)} given back in the ${dto.excess === 'RETURN_THIS_RUN' ? 'same' : 'next'} payroll.`
+          : null,
+        `Reason: ${reason}`,
+      ]
+        .filter(Boolean)
+        .join(' '),
+    });
+    return outcome.runId;
+  }
+
+  /**
+   * An NPD return that's cancelled before it's paid: the money stays in the
+   * deposit. Takes the RETURN off the plan and trims the months it had added.
+   * Only the latest entry on the plan can be taken back, like every reversal.
+   */
+  async reverseReturn(transactionId: number, tx: Tx): Promise<void> {
+    const row = await tx.employee_security_deposit_transactions.findUnique({ where: { id: transactionId } });
+    if (!row || row.type !== SecurityDepositTransactionType.RETURN) return;
+    const plan = await tx.employee_security_deposits.findUniqueOrThrow({ where: { id: row.deposit_id } });
+    await this.lockEmployeePlans(plan.employee_id, tx);
+    const later = await tx.employee_security_deposit_transactions.count({ where: { deposit_id: row.deposit_id, id: { gt: row.id } } });
+    if (later > 0) {
+      throw new BadRequestException(
+        "This NPD return can't be cancelled: the deposit has later entries (an installment, refund or forfeit). Undo those first.",
+      );
+    }
+    const recovered = money(plan.recovered_amount).plus(row.amount);
+    // The return widened the schedule by its amount; take that off the end.
+    const schedule = scheduleAsNumbers(plan.installment_schedule, money(plan.installment_amount)).map((n) => money(n));
+    let toTrim = money(row.amount);
+    for (let i = schedule.length - 1; i >= 0 && toTrim.gt(0); i--) {
+      const cut = Prisma.Decimal.min(schedule[i], toTrim);
+      schedule[i] = schedule[i].minus(cut);
+      toTrim = toTrim.minus(cut);
+    }
+    while (schedule.length > 0 && schedule[schedule.length - 1].lte(0)) schedule.pop();
+    const next = schedule.map((n) => Number(n.toFixed(2)));
+    await tx.employee_security_deposit_transactions.delete({ where: { id: row.id } });
+    await tx.employee_security_deposits.update({
+      where: { id: plan.id },
+      data: {
+        recovered_amount: recovered,
+        status: this.nextStatus(plan.total_amount, recovered, plan.refunded_amount, plan.forfeited_amount),
+        installment_schedule: scheduleJson(next),
+        installment_count: next.length,
+        installment_amount: money(next[0] ?? 0),
+        carried_forward_amount: plan.carried_forward_amount,
+      },
+    });
+    await this.recapOpenDraftLines(plan.employee_id, tx);
   }
 
   /**

@@ -17,9 +17,13 @@ const SETTLED_ON = new Date('2026-12-02T00:00:00Z');
 
 function build(line: any) {
   const svc = Object.create(PayrollService.prototype) as any;
+  const stored: { settlement?: any } = {};
   const tx = {
     lineUpdate: jest.fn(async ({ data }: any) => ({ ...line, ...data })),
-    upsert: jest.fn(async (_args: any) => ({})),
+    upsert: jest.fn(async (args: any) => {
+      stored.settlement = { ...(line.payroll_settlements ?? {}), ...args.create, ...(line.payroll_settlements ? args.update : {}) };
+      return stored.settlement;
+    }),
     deleteMany: jest.fn(async (_args: any) => ({ count: 1 })),
   };
   svc.prisma = {
@@ -34,13 +38,18 @@ function build(line: any) {
         campuses: { campus_name: 'Johar' },
       })),
     },
-    payroll_run_lines: { findUnique: jest.fn(async () => line), update: tx.lineUpdate },
+    // regeneratePayslip reads the line back with the settlement just written.
+    payroll_run_lines: {
+      findUnique: jest.fn(async () => ({ ...line, payroll_settlements: stored.settlement ?? line.payroll_settlements })),
+      update: tx.lineUpdate,
+    },
     payroll_settlements: {
       upsert: tx.upsert,
       deleteMany: tx.deleteMany,
       findUnique: jest.fn(async () => ({ payslip_pdf_url: null })),
       update: jest.fn(async () => ({ payslip_pdf_url: 'x.pdf' })),
     },
+    payroll_adjustments: { findMany: jest.fn(async () => []) },
     $transaction: jest.fn(async (ops: Promise<unknown>[]) => Promise.all(ops)),
   };
   svc.canSeeRun = jest.fn(() => true);
@@ -51,6 +60,10 @@ function build(line: any) {
   svc.payrollNotice = jest.fn(async () => undefined);
   svc.deriveLineStatus = jest.fn(() => 'SETTLED');
   svc.getRun = jest.fn(async () => ({ id: 7 }));
+  svc.adjustments = {
+    payWithLine: jest.fn(async () => ({ count: 0 })),
+    unpayWithLine: jest.fn(async () => ({ count: 0 })),
+  };
   return { svc, tx };
 }
 
@@ -138,6 +151,15 @@ describe('settleLine', () => {
     expect(svc.payslipPdf.generatePayslipPdf).toHaveBeenCalledWith(expect.objectContaining({ revisedOn: expect.any(String) }));
   });
 
+  it('TAFSD-726: a first settlement pays the line adjustments with it; a correction does not', async () => {
+    const first = build({ ...baseLine, disbursed_at: null, disbursed_by: null, payroll_settlements: null });
+    await first.svc.settleLine(7, 9, {}, user);
+    expect(first.svc.adjustments.payWithLine).toHaveBeenCalledWith(7, [9], expect.any(Date), 'u-now');
+    const again = build({ ...baseLine, disbursed_at: PAID_ON, disbursed_by: 'u-old', payroll_settlements: settled });
+    await again.svc.settleLine(7, 9, { edit_reason: 'fix' }, user);
+    expect(again.svc.adjustments.payWithLine).not.toHaveBeenCalled();
+  });
+
   it('a first settlement is not stamped Revised', async () => {
     const { svc } = build({ ...baseLine, disbursed_at: null, disbursed_by: null, payroll_settlements: null });
     await svc.settleLine(7, 9, {}, user);
@@ -172,5 +194,6 @@ describe('undoPayment', () => {
     expect(entry.note).toContain('Was paid 2026-12-01');
     expect(entry.note).toContain('total paid 1000.00');
     expect(entry.note).toContain('Reason: Disburse All caught him');
+    expect(svc.adjustments.unpayWithLine).toHaveBeenCalledWith(7, 9);
   });
 });

@@ -111,7 +111,8 @@ function buildList(scopedCampuses: number[] = []) {
   const svc = Object.create(PayrollService.prototype) as any;
   svc.prisma = {
     payroll_runs: { findMany: jest.fn(async () => []) },
-    payroll_run_lines: { groupBy: jest.fn(async () => []) },
+    payroll_run_lines: { groupBy: jest.fn(async () => []), findMany: jest.fn(async () => []) },
+    payroll_adjustments: { findMany: jest.fn(async () => []) },
   };
   svc.scope = { scopeOf: () => ({ campuses: scopedCampuses }), assertCampus: jest.fn() };
   svc.assertCampusAccess = jest.fn();
@@ -153,9 +154,21 @@ describe('listRuns payment progress (TAFSD-720)', () => {
     ]);
     const [withLines, empty] = await svc.listRuns({}, user);
     expect(svc.prisma.payroll_run_lines.groupBy.mock.calls[0][0]._count).toEqual({ _all: true, finalized_at: true, disbursed_at: true });
-    expect(withLines.progress).toEqual({ lines: 32, finalized: 32, paid: 12 });
+    expect(withLines.progress).toEqual({ lines: 32, finalized: 32, paid: 12, adjustments_due: 0 });
     expect(withLines.totals).toEqual({ net_pay: 1000, total_deductions: 50, unresolved_days: 0 });
-    expect(empty.progress).toEqual({ lines: 0, finalized: 0, paid: 0 });
+    expect(empty.progress).toEqual({ lines: 0, finalized: 0, paid: 0, adjustments_due: 0 });
+  });
+
+  it('TAFSD-726: a paid line with an adjustment still to pay is not counted as paid', async () => {
+    const svc = buildList();
+    svc.prisma.payroll_runs.findMany = jest.fn(async () => [{ id: 100 }]);
+    svc.prisma.payroll_run_lines.groupBy = jest.fn(async () => [
+      { payroll_run_id: 100, _sum: {}, _count: { _all: 5, finalized_at: 5, disbursed_at: 5 } },
+    ]);
+    svc.prisma.payroll_adjustments.findMany = jest.fn(async () => [{ payroll_run_id: 100, employee_id: 9 }]);
+    svc.prisma.payroll_run_lines.findMany = jest.fn(async () => [{ payroll_run_id: 100 }]);
+    const [run] = await svc.listRuns({}, user);
+    expect(run.progress).toEqual({ lines: 5, finalized: 5, paid: 4, adjustments_due: 1 });
   });
 });
 

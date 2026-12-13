@@ -49,6 +49,7 @@ function build(found: any) {
       findMany: jest.fn(async () => []),
       findUnique: jest.fn(async () => found),
     },
+    payroll_adjustments: { findMany: jest.fn(async () => []) },
   };
   return svc;
 }

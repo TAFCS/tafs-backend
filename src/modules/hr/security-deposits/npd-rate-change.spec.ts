@@ -1,0 +1,208 @@
+import { Prisma } from '@prisma/client';
+import { SecurityDepositsService } from './security-deposits.service';
+
+// TAFSD-727: change the NPD rate partway through. Salary 40,000, NPD target
+// 40,000 at 25% (10,000 a month), Aug and Sep collected; changed to 4,000.
+
+jest.mock('../../../common/auth/super-admin', () => ({
+  assertMayChangeEmployee: jest.fn(async () => undefined),
+  isSuperAdmin: () => true,
+}));
+
+const user = { sub: 'u1', username: 'admin', role: 'SUPER_ADMIN' } as any;
+const D = (n: number) => new Prisma.Decimal(n);
+const OCT_RUN = { id: 10, period_start: new Date('2026-09-26'), period_end: new Date('2026-10-25'), is_test: false };
+
+function build(opts: { lineState: 'DRAFT' | 'FINALIZED' | 'PAID'; octCollected?: number }) {
+  const plan: any = {
+    id: 1,
+    employee_id: 9,
+    total_amount: D(40000),
+    recovered_amount: D(20000 + (opts.octCollected ?? 0)),
+    refunded_amount: D(0),
+    forfeited_amount: D(0),
+    carried_forward_amount: D(0),
+    installment_amount: D(10000),
+    installment_schedule: opts.octCollected ? [10000] : [10000, 10000],
+    status: 'ACTIVE',
+    start_period_start: new Date('2026-07-26'),
+  };
+  const line = {
+    id: 500,
+    payroll_run_id: 10,
+    employee_id: 9,
+    finalized_at: opts.lineState === 'DRAFT' ? null : new Date('2026-10-27'),
+    disbursed_at: opts.lineState === 'PAID' ? new Date('2026-10-28') : null,
+    payroll_runs: OCT_RUN,
+  };
+  const txns: any[] = [
+    { id: 1, type: 'DEDUCTION', amount: D(10000), payroll_run_line_id: 300, payroll_run_line: { payroll_runs: { period_start: new Date('2026-07-26') } } },
+    { id: 2, type: 'DEDUCTION', amount: D(10000), payroll_run_line_id: 400, payroll_run_line: { payroll_runs: { period_start: new Date('2026-08-26') } } },
+  ];
+  if (opts.octCollected) {
+    txns.push({ id: 3, type: 'DEDUCTION', amount: D(opts.octCollected), payroll_run_line_id: 500, payroll_run_line: { payroll_runs: { period_start: OCT_RUN.period_start } } });
+  }
+
+  const svc = Object.create(SecurityDepositsService.prototype) as any;
+  const createdTxns: any[] = [];
+  const planUpdates: any[] = [];
+  const db: any = {
+    employee_security_deposits: {
+      findFirst: jest.fn(async () => plan),
+      findUniqueOrThrow: jest.fn(async () => plan),
+      update: jest.fn(async ({ data }: any) => {
+        planUpdates.push(data);
+        Object.assign(plan, data);
+        return plan;
+      }),
+    },
+    employee_security_deposit_transactions: {
+      findMany: jest.fn(async () => txns),
+      create: jest.fn(async ({ data }: any) => {
+        const row = { id: 99, ...data };
+        createdTxns.push(row);
+        return row;
+      }),
+    },
+    payroll_run_lines: {
+      findUnique: jest.fn(async () => line),
+      findFirst: jest.fn(async () => line),
+    },
+  };
+  db.$transaction = jest.fn(async (fn: any) => fn(db));
+  svc.prisma = db;
+  svc.auditLogs = { log: jest.fn() };
+  svc.assertEmployee = jest.fn(async () => undefined);
+  svc.lockEmployeePlans = jest.fn(async () => undefined);
+  svc.recapOpenDraftLines = jest.fn(async () => undefined);
+  svc.applySnapshotToLine = jest.fn(async () => undefined);
+  svc.commitLineDeduction = jest.fn(async () => undefined);
+  // Reversing October's posting: take it back off the plan.
+  svc.reverseDeductionRow = jest.fn(async (row: any) => {
+    plan.recovered_amount = plan.recovered_amount.minus(row.amount);
+  });
+  svc.payrollAdjustments = { create: jest.fn(async () => ({ id: 1 })) };
+  return { svc, plan, createdTxns, planUpdates };
+}
+
+describe('previewRateChange', () => {
+  it('October still a draft: 12,000 over-collected; keep = 5 months, give back = 8 months', async () => {
+    const { svc } = build({ lineState: 'DRAFT' });
+    const p = await svc.previewRateChange(9, { run_id: 10, new_monthly: 4000 }, user);
+    expect(p.over_collected).toBe(12000);
+    expect(p.should_have_collected).toBe(8000);
+    expect(p.keep).toEqual({ remaining: 20000, months: 5, schedule: [4000, 4000, 4000, 4000, 4000] });
+    expect(p.give_back.remaining).toBe(32000);
+    expect(p.give_back.months).toBe(8);
+    expect(p.line_state).toBe('DRAFT');
+  });
+
+  it("October finalized (not paid): its 10,000 is redone at the new rate, so it isn't counted as over", async () => {
+    const { svc } = build({ lineState: 'FINALIZED', octCollected: 10000 });
+    const p = await svc.previewRateChange(9, { run_id: 10, new_monthly: 4000 }, user);
+    expect(p.over_collected).toBe(12000);
+    expect(p.collected_total).toBe(20000);
+  });
+
+  it('October paid at 10,000: it counts, so 18,000 is over', async () => {
+    const { svc } = build({ lineState: 'PAID', octCollected: 10000 });
+    const p = await svc.previewRateChange(9, { run_id: 10, new_monthly: 4000 }, user);
+    expect(p.over_collected).toBe(18000);
+    expect(p.keep.remaining).toBe(10000);
+  });
+
+  it('the last month takes what does not divide evenly', async () => {
+    const { svc } = build({ lineState: 'DRAFT' });
+    const p = await svc.previewRateChange(9, { run_id: 10, new_monthly: 3000 }, user);
+    expect(p.keep.schedule).toEqual([3000, 3000, 3000, 3000, 3000, 3000, 2000]);
+  });
+});
+
+describe('changeRate', () => {
+  it('KEEP: no return, the rest at the new rate', async () => {
+    const { svc, plan, createdTxns } = build({ lineState: 'DRAFT' });
+    await svc.changeRate(9, { run_id: 10, new_monthly: 4000, excess: 'KEEP', reason: 'asked' }, user);
+    expect(createdTxns).toHaveLength(0);
+    expect(plan.installment_schedule).toEqual([4000, 4000, 4000, 4000, 4000]);
+    expect(Number(plan.recovered_amount)).toBe(20000);
+    expect(svc.payrollAdjustments.create).not.toHaveBeenCalled();
+    expect(svc.recapOpenDraftLines).toHaveBeenCalled();
+  });
+
+  it('RETURN_NEXT_RUN: posts a RETURN, re-collects it later, and carries +12,000 to next payroll', async () => {
+    const { svc, plan, createdTxns } = build({ lineState: 'DRAFT' });
+    await svc.changeRate(9, { run_id: 10, new_monthly: 4000, excess: 'RETURN_NEXT_RUN', reason: 'asked' }, user);
+    expect(createdTxns[0]).toEqual(expect.objectContaining({ type: 'RETURN' }));
+    expect(Number(createdTxns[0].amount)).toBe(12000);
+    expect(Number(plan.recovered_amount)).toBe(8000);
+    expect(plan.installment_schedule).toEqual(Array(8).fill(4000));
+    expect(svc.payrollAdjustments.create).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 10 }),
+      9,
+      expect.objectContaining({ amount: 12000, kind: 'NPD_RETURN', apply_in: 'NEXT_RUN' }),
+      user,
+      expect.objectContaining({ depositTransactionId: 99 }),
+    );
+  });
+
+  it('a finalized October is reversed, re-snapshotted and re-posted at the new rate', async () => {
+    const { svc } = build({ lineState: 'FINALIZED', octCollected: 10000 });
+    await svc.changeRate(9, { run_id: 10, new_monthly: 4000, excess: 'RETURN_THIS_RUN', reason: 'asked' }, user);
+    expect(svc.reverseDeductionRow).toHaveBeenCalledWith(expect.objectContaining({ id: 3 }), expect.anything(), 'unfinalize');
+    expect(svc.applySnapshotToLine).toHaveBeenCalledWith(10, 9, expect.anything());
+    expect(svc.commitLineDeduction).toHaveBeenCalledWith(500, 'u1', expect.anything());
+    expect(svc.payrollAdjustments.create.mock.calls[0][2]).toEqual(expect.objectContaining({ amount: 12000, apply_in: 'THIS_RUN' }));
+  });
+
+  it('a paid October is left alone; its excess is part of what goes back', async () => {
+    const { svc } = build({ lineState: 'PAID', octCollected: 10000 });
+    await svc.changeRate(9, { run_id: 10, new_monthly: 4000, excess: 'RETURN_THIS_RUN', reason: 'asked' }, user);
+    expect(svc.reverseDeductionRow).not.toHaveBeenCalled();
+    expect(svc.commitLineDeduction).not.toHaveBeenCalled();
+    expect(svc.payrollAdjustments.create.mock.calls[0][2].amount).toBe(18000);
+  });
+});
+
+describe('reverseReturn', () => {
+  function forReturn(laterEntries: number) {
+    const svc = Object.create(SecurityDepositsService.prototype) as any;
+    const plan: any = {
+      id: 1,
+      employee_id: 9,
+      total_amount: D(40000),
+      recovered_amount: D(8000),
+      refunded_amount: D(0),
+      forfeited_amount: D(0),
+      carried_forward_amount: D(0),
+      installment_amount: D(4000),
+      installment_schedule: Array(8).fill(4000),
+    };
+    const tx: any = {
+      employee_security_deposit_transactions: {
+        findUnique: jest.fn(async () => ({ id: 99, deposit_id: 1, type: 'RETURN', amount: D(12000) })),
+        count: jest.fn(async () => laterEntries),
+        delete: jest.fn(async () => ({})),
+      },
+      employee_security_deposits: {
+        findUniqueOrThrow: jest.fn(async () => plan),
+        update: jest.fn(async ({ data }: any) => Object.assign(plan, data)),
+      },
+    };
+    svc.lockEmployeePlans = jest.fn(async () => undefined);
+    svc.recapOpenDraftLines = jest.fn(async () => undefined);
+    return { svc, plan, tx };
+  }
+
+  it('puts the money back in the deposit and trims the months it added', async () => {
+    const { svc, plan, tx } = forReturn(0);
+    await svc.reverseReturn(99, tx);
+    expect(Number(plan.recovered_amount)).toBe(20000);
+    expect(plan.installment_schedule).toEqual(Array(5).fill(4000));
+    expect(tx.employee_security_deposit_transactions.delete).toHaveBeenCalled();
+  });
+
+  it('refuses when something was posted after it', async () => {
+    const { svc, tx } = forReturn(1);
+    await expect(svc.reverseReturn(99, tx)).rejects.toThrow(/later entries/);
+  });
+});

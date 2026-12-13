@@ -35,6 +35,7 @@ import { PayrollController } from './payroll/payroll.controller';
 import { PayrollSelfController } from './payroll/payroll-self.controller';
 import { PayrollMatrixController } from './payroll/payroll-matrix.controller';
 import { PayrollService } from './payroll/payroll.service';
+import { PayrollAdjustmentsService } from './payroll/payroll-adjustments.service';
 import { PayslipPdfService } from './payroll/payslip-pdf/payslip-pdf.service';
 import { EmployeeProfileResolverService } from './employee-profile-resolver.service';
 import { LeavesModule } from './leaves/leaves.module';
@@ -100,6 +101,7 @@ import { ReportingHierarchyService } from './reporting-hierarchy/reporting-hiera
     CalendarNotificationService,
     StaffCalendarNotificationService,
     PayrollService,
+    PayrollAdjustmentsService,
     PayslipPdfService,
     EmployeeProfileResolverService,
     SalaryIncrementsService,

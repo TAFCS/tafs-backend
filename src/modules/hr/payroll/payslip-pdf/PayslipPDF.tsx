@@ -184,7 +184,9 @@ export interface PayslipPDFProps {
     overtimeDays: number;
     rewardAmount: number;
   };
-  /** monthly net pay + overtime reward. Cash bonus is intentionally never a prop of this component. */
+  /** TAFSD-726: paid adjustments, + paid to the employee, - recovered. */
+  adjustments?: { label: string; amount: number; carriedIn: boolean }[];
+  /** monthly net pay + overtime reward + paid adjustments. Cash bonus is intentionally never a prop of this component. */
   netPaid: number;
   settledAt: string;
   generatedByName?: string;
@@ -192,7 +194,7 @@ export interface PayslipPDFProps {
   revisedOn?: string;
 }
 
-export const PayslipPDF = ({ employee, period, attendance, pay, overtime, netPaid, settledAt, generatedByName, revisedOn }: PayslipPDFProps) => (
+export const PayslipPDF = ({ employee, period, attendance, pay, overtime, adjustments, netPaid, settledAt, generatedByName, revisedOn }: PayslipPDFProps) => (
   <Document>
     <Page size="A4" style={styles.page}>
       <View style={styles.header}>
@@ -378,6 +380,24 @@ export const PayslipPDF = ({ employee, period, attendance, pay, overtime, netPai
             <Text style={styles.overtimeLabel}>Overtime Reward Amount</Text>
             <Text style={styles.overtimeValue}>{money(overtime.rewardAmount)}</Text>
           </View>
+        </View>
+      )}
+
+      {adjustments && adjustments.length > 0 && (
+        <View style={styles.overtimeBox}>
+          <Text style={styles.overtimeTitle}>Adjustments</Text>
+          {adjustments.map((a, i) => (
+            <View key={i} style={styles.overtimeRow}>
+              <Text style={styles.overtimeLabel}>
+                {a.label}
+                {a.carriedIn ? ' (from an earlier payroll)' : ''}
+              </Text>
+              <Text style={styles.overtimeValue}>
+                {a.amount < 0 ? '-' : '+'}
+                {money(Math.abs(a.amount))}
+              </Text>
+            </View>
+          ))}
         </View>
       )}
 

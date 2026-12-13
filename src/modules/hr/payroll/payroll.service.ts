@@ -1,7 +1,7 @@
 import { PeriodTimingsRow, coveringPeriodIndex, scheduleFromSnapshot, timingsOnDate } from '../employees/timings-history.util';
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import ExcelJS from 'exceljs';
-import { AttendanceSource, CheckInSource, Prisma, PayrollRunKind, PayrollRunStatus, OvertimeRateType, PayrollFlagType, PayrollFlagStatus, StaffAttendanceStatus, attendance_staff_daily, zk_attendance_scans } from '@prisma/client';
+import { AttendanceSource, CheckInSource, Prisma, PayrollAdjustmentKind, PayrollAdjustmentStatus, PayrollRunKind, PayrollRunStatus, OvertimeRateType, PayrollFlagType, PayrollFlagStatus, StaffAttendanceStatus, attendance_staff_daily, zk_attendance_scans } from '@prisma/client';
 import { PrismaService } from '../../../../prisma/prisma.service';
 import type { IJwtStaffPayload } from '../../auth/interfaces/jwt-payload.interface';
 import { auditActorLabel } from '../../../common/utils/audit-actor.util';
@@ -23,6 +23,8 @@ import { DisbursePayrollLineDto, ExcludePayrollLineDto, SettlePayrollLineDto, Un
 import { computePayrollWindow, monthShareOfDay, partialMonthDivisor } from './payroll-period.util';
 import { EmployeeLineColumn, addEmployeeLinesSheet, addMatrixSheet, tagLabels, tenureLabel } from './payroll-excel.util';
 import { PayslipPdfService } from './payslip-pdf/payslip-pdf.service';
+import { ADJUSTMENT_KIND_LABEL, PayrollAdjustmentsService, cycleMonthLabel } from './payroll-adjustments.service';
+import { ChangeNpdDto, CreatePayrollAdjustmentDto, NpdChangePreviewQueryDto, UpdatePayrollAdjustmentDto } from './dto/payroll-adjustment.dto';
 import {
   applyDeductionWaiverChange,
   DEDUCTION_KINDS,
@@ -50,7 +52,20 @@ import { todayPkt } from '../employees/employee-timings.service';
 import { renderNotification } from '../../../utils/notification-templates.util';
 
 /** TAFSD-722: audit actions that make up one payroll line's payment history. */
-const PAYMENT_HISTORY_ACTIONS = ['DISBURSED', 'SETTLED', 'SETTLEMENT_ADDED', 'SETTLEMENT_EDITED', 'PAYMENT_UNDONE'] as const;
+const PAYMENT_HISTORY_ACTIONS = [
+  'DISBURSED',
+  'SETTLED',
+  'SETTLEMENT_ADDED',
+  'SETTLEMENT_EDITED',
+  'PAYMENT_UNDONE',
+  // TAFSD-726
+  'ADJUSTMENT_ADDED',
+  'ADJUSTMENT_APPLIED',
+  'ADJUSTMENT_EDITED',
+  'ADJUSTMENT_CANCELLED',
+  'ADJUSTMENT_PAID',
+  'ADJUSTMENT_UNPAID',
+] as const;
 
 type StaffCalendarRows = Awaited<ReturnType<CalendarDayResolverService['loadStaffCalendarRows']>>;
 type AttendanceStaffDailyRow = attendance_staff_daily;
@@ -416,6 +431,7 @@ export class PayrollService {
     private readonly securityDeposits: SecurityDepositsService,
     private readonly employeeLoans: EmployeeLoansService,
     private readonly scope: ScopeService,
+    private readonly adjustments: PayrollAdjustmentsService,
   ) {}
 
   /**
@@ -431,6 +447,8 @@ export class PayrollService {
     await this.applyStatutoryCapToLine(runId, employeeId, tx);
     await this.employeeLoans.applySnapshotToLine(runId, employeeId, tx);
     await this.securityDeposits.applySnapshotToLine(runId, employeeId, tx);
+    // TAFSD-726: adjustments carried to this cycle land on the line now.
+    await this.adjustments.bindPendingToLine(runId, employeeId, tx);
   }
 
   /**
@@ -2075,6 +2093,8 @@ export class PayrollService {
         await tx.payroll_run_lines.delete({ where: { id: line.id } });
       }
       await tx.payroll_flags.deleteMany({ where: { payroll_run_id: runId, employee_id: employeeId } });
+      // TAFSD-726: their adjustments wait; re-including the employee brings them back.
+      await this.adjustments.unbindFromRun(runId, employeeId, tx);
       await tx.payroll_run_exclusions.upsert({
         where: { payroll_run_id_employee_id: { payroll_run_id: runId, employee_id: employeeId } },
         create: { payroll_run_id: runId, employee_id: employeeId, reason: dto.reason ?? null, excluded_by: user.sub },
@@ -2883,6 +2903,20 @@ export class PayrollService {
       { header: 'Net Pay', width: 14, getValue: (l) => Number(l.net_pay) },
       { header: 'Tags', width: 24, getValue: (l) => tagLabels(l) },
     ];
+    // TAFSD-726: adjustments on top of net pay, and how much of that is paid.
+    if (lines.some((l) => l.adjustments.length > 0)) {
+      const sum = (l: Line, paidOnly: boolean) =>
+        l.adjustments.filter((a) => !paidOnly || a.status === 'PAID').reduce((t, a) => t + a.amount, 0);
+      columns.push(
+        { header: 'Adjustments', width: 14, getValue: (l) => sum(l, false) },
+        { header: 'Adjustments Paid', width: 16, getValue: (l) => sum(l, true) },
+        {
+          header: 'Adjustment Details',
+          width: 36,
+          getValue: (l) => l.adjustments.map((a) => `${a.kind_label} ${a.amount >= 0 ? '+' : ''}${a.amount}: ${a.reason}`).join('; '),
+        },
+      );
+    }
     if (lines.some((l) => l.disbursed_at)) {
       columns.push({
         header: 'Disbursed',
@@ -2995,15 +3029,36 @@ export class PayrollService {
     });
     const sumByRunId = new Map(sums.map((s) => [s.payroll_run_id, s]));
 
+    // TAFSD-726: a paid line with an adjustment still to pay isn't done.
+    const outstanding = await this.prisma.payroll_adjustments.findMany({
+      where: { payroll_run_id: { in: runs.map((r) => r.id) }, status: PayrollAdjustmentStatus.APPLIED },
+      select: { payroll_run_id: true, employee_id: true },
+      distinct: ['payroll_run_id', 'employee_id'],
+    });
+    const paidWithOutstanding = new Map<number, number>();
+    if (outstanding.length > 0) {
+      const paidLines = await this.prisma.payroll_run_lines.findMany({
+        where: {
+          disbursed_at: { not: null },
+          OR: outstanding.map((o) => ({ payroll_run_id: o.payroll_run_id!, employee_id: o.employee_id })),
+        },
+        select: { payroll_run_id: true },
+      });
+      for (const l of paidLines) paidWithOutstanding.set(l.payroll_run_id, (paidWithOutstanding.get(l.payroll_run_id) ?? 0) + 1);
+    }
+
     return runs.map((run) => {
       const s = sumByRunId.get(run.id);
+      const adjustmentsDue = paidWithOutstanding.get(run.id) ?? 0;
       return {
         ...run,
         totals: s?._sum ?? { net_pay: null, total_deductions: null, unresolved_days: null },
         progress: {
           lines: s?._count._all ?? 0,
           finalized: s?._count.finalized_at ?? 0,
-          paid: s?._count.disbursed_at ?? 0,
+          // Fully paid: salary paid and no adjustment left to pay.
+          paid: (s?._count.disbursed_at ?? 0) - adjustmentsDue,
+          adjustments_due: adjustmentsDue,
         },
       };
     });
@@ -3055,23 +3110,73 @@ export class PayrollService {
     return runs;
   }
 
+  /** TAFSD-726: an adjustment as the API returns it. */
+  private adjustmentView(a: {
+    id: number;
+    employee_id: number;
+    payroll_run_id: number | null;
+    created_on_run_id: number | null;
+    apply_period_start: Date;
+    amount: Prisma.Decimal;
+    kind: PayrollAdjustmentKind;
+    reason: string;
+    status: PayrollAdjustmentStatus;
+    paid_at: Date | null;
+    paid_with_line: boolean;
+    carried_from_id: number | null;
+    deposit_transaction_id: number | null;
+    created_at: Date;
+  }) {
+    return {
+      id: a.id,
+      employee_id: a.employee_id,
+      payroll_run_id: a.payroll_run_id,
+      created_on_run_id: a.created_on_run_id,
+      apply_period_start: a.apply_period_start.toISOString().slice(0, 10),
+      apply_month: cycleMonthLabel(a.apply_period_start),
+      amount: Number(a.amount),
+      kind: a.kind,
+      kind_label: ADJUSTMENT_KIND_LABEL[a.kind],
+      reason: a.reason,
+      status: a.status,
+      paid_at: a.paid_at?.toISOString() ?? null,
+      paid_with_line: a.paid_with_line,
+      carried_from_id: a.carried_from_id,
+      linked_to_npd: a.deposit_transaction_id !== null,
+      created_at: a.created_at.toISOString(),
+    };
+  }
+
   async getRun(id: number, user: IJwtStaffPayload) {
     const run = await this.prisma.payroll_runs.findUnique({ where: { id }, include: runInclude });
     if (!run || !this.canSeeRun(user, run.campus_id)) {
       throw new NotFoundException(`Payroll run ${id} not found`);
     }
     const withFields = this.attachDerivedFieldsToLines(run);
-    const tenure = await this.cycleTenureByEmployee(
-      run.payroll_run_lines.map((l) => l.employee_id),
-      run.period_start,
-      run.period_end,
-    );
+    const [tenure, adjustments, carried] = await Promise.all([
+      this.cycleTenureByEmployee(
+        run.payroll_run_lines.map((l) => l.employee_id),
+        run.period_start,
+        run.period_end,
+      ),
+      this.adjustments.forRun(run.id),
+      this.adjustments.carriedFromRun(run.id),
+    ]);
+    const adjustmentsByEmployee = new Map<number, ReturnType<typeof this.adjustmentView>[]>();
+    for (const a of adjustments) {
+      const bucket = adjustmentsByEmployee.get(a.employee_id) ?? [];
+      bucket.push(this.adjustmentView(a));
+      adjustmentsByEmployee.set(a.employee_id, bucket);
+    }
     return {
       ...withFields,
       payroll_run_lines: withFields.payroll_run_lines.map((line) => ({
         ...line,
         tenure: tenure.get(line.employee_id),
+        adjustments: adjustmentsByEmployee.get(line.employee_id) ?? [],
       })),
+      // TAFSD-726: entered here, paid in a later payroll.
+      carried_adjustments: carried.map((a) => this.adjustmentView(a)),
     };
   }
 
@@ -3452,7 +3557,11 @@ export class PayrollService {
         );
       }
     }
-    await this.prisma.payroll_runs.delete({ where: { id } });
+    // TAFSD-726: adjustments due in this run wait for the cycle's next run.
+    await this.prisma.$transaction([
+      this.adjustments.unbindFromRun(id, undefined),
+      this.prisma.payroll_runs.delete({ where: { id } }),
+    ]);
 
     const campus = await this.prisma.campuses.findUnique({ where: { id: run.campus_id }, select: { campus_name: true } });
     const periodLabel = `${run.period_start.toISOString().slice(0, 10)} to ${run.period_end.toISOString().slice(0, 10)}`;
@@ -3504,6 +3613,10 @@ export class PayrollService {
       },
       orderBy: { payroll_runs: { period_start: 'desc' } },
     });
+    const adjustmentsByRun = await this.staffAdjustments(
+      lines.map((l) => l.payroll_run_id),
+      profile.id,
+    );
 
     return lines.map((line) => ({
       payroll_run_id: line.payroll_run_id,
@@ -3532,7 +3645,37 @@ export class PayrollService {
             settled_at: line.payroll_settlements.settled_at.toISOString(),
           }
         : null,
+      adjustments: adjustmentsByRun.get(line.payroll_run_id) ?? [],
     }));
+  }
+
+  /**
+   * TAFSD-726: what an employee sees of their adjustments: type, amount and
+   * whether it's paid. The reason is an internal note and is left out.
+   */
+  private async staffAdjustments(runIds: number[], employeeId: number) {
+    const byRun = new Map<number, { kind: PayrollAdjustmentKind; label: string; amount: number; paid: boolean; paid_at: string | null }[]>();
+    if (runIds.length === 0) return byRun;
+    const rows = await this.prisma.payroll_adjustments.findMany({
+      where: {
+        employee_id: employeeId,
+        payroll_run_id: { in: runIds },
+        status: { in: [PayrollAdjustmentStatus.APPLIED, PayrollAdjustmentStatus.PAID] },
+      },
+      orderBy: { id: 'asc' },
+    });
+    for (const a of rows) {
+      const bucket = byRun.get(a.payroll_run_id!) ?? [];
+      bucket.push({
+        kind: a.kind,
+        label: ADJUSTMENT_KIND_LABEL[a.kind],
+        amount: Number(a.amount),
+        paid: a.status === PayrollAdjustmentStatus.PAID,
+        paid_at: a.paid_at?.toISOString() ?? null,
+      });
+      byRun.set(a.payroll_run_id!, bucket);
+    }
+    return byRun;
   }
 
   async getMyPayrollDetail(userId: string, payrollRunId: number) {
@@ -3579,6 +3722,7 @@ export class PayrollService {
     // cash_bonus_amount handling above for the same pattern.
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
     const { payroll_settlements, eobi_employer_cost, sessi_employer_cost, ...lineFields } = line;
+    const adjustments = (await this.staffAdjustments([payrollRunId], profile.id)).get(payrollRunId) ?? [];
 
     return {
       ...lineFields,
@@ -3614,6 +3758,7 @@ export class PayrollService {
             settled_at: payroll_settlements.settled_at.toISOString(),
           }
         : null,
+      adjustments,
     };
   }
 
@@ -3626,7 +3771,7 @@ export class PayrollService {
 
     const existingLine = await this.prisma.payroll_run_lines.findUnique({
       where: { payroll_run_id_employee_id: { payroll_run_id: runId, employee_id: employeeId } },
-      select: { finalized_at: true },
+      select: { finalized_at: true, disbursed_at: true },
     });
     if (!existingLine) throw new NotFoundException(`Payroll line for employee ${employeeId} not found on run ${runId}`);
     if (!existingLine.finalized_at) {
@@ -3638,15 +3783,22 @@ export class PayrollService {
       throw new BadRequestException('Invalid disbursed_at');
     }
 
-    const line = await this.prisma.payroll_run_lines.update({
-      where: { payroll_run_id_employee_id: { payroll_run_id: runId, employee_id: employeeId } },
-      data: {
-        disbursed_at: disbursedAt,
-        disbursed_by: user.sub,
-        disbursement_notes: dto.notes ?? null,
-      },
-      include: { employee_profiles: { select: { full_name: true, employee_code: true } } },
-    });
+    if (existingLine.disbursed_at) {
+      throw new BadRequestException(`This employee was already paid on ${existingLine.disbursed_at.toISOString().slice(0, 10)}.`);
+    }
+    const [line] = await this.prisma.$transaction([
+      this.prisma.payroll_run_lines.update({
+        where: { payroll_run_id_employee_id: { payroll_run_id: runId, employee_id: employeeId } },
+        data: {
+          disbursed_at: disbursedAt,
+          disbursed_by: user.sub,
+          disbursement_notes: dto.notes ?? null,
+        },
+        include: { employee_profiles: { select: { full_name: true, employee_code: true } } },
+      }),
+      // TAFSD-726: the line's adjustments are paid with the salary.
+      this.adjustments.payWithLine(runId, [employeeId], disbursedAt, user.sub),
+    ]);
 
     const employeeLabel = line.employee_profiles.full_name
       ? `${line.employee_profiles.full_name}${line.employee_profiles.employee_code ? ` (${line.employee_profiles.employee_code})` : ''}`
@@ -3676,13 +3828,37 @@ export class PayrollService {
       throw new BadRequestException('Invalid disbursed_at');
     }
 
-    const { count } = await this.prisma.payroll_run_lines.updateMany({
-      where: { payroll_run_id: runId, disbursed_at: null, finalized_at: { not: null } },
-      data: {
-        disbursed_at: disbursedAt,
-        disbursed_by: user.sub,
-        disbursement_notes: dto.notes ?? null,
-      },
+    // TAFSD-726: unpaid lines are paid with their adjustments; lines already
+    // paid with an adjustment still to pay get that adjustment paid too.
+    const { count, adjustmentsPaid } = await this.prisma.$transaction(async (tx) => {
+      const [toPay, alreadyPaid] = await Promise.all([
+        tx.payroll_run_lines.findMany({
+          where: { payroll_run_id: runId, disbursed_at: null, finalized_at: { not: null } },
+          select: { employee_id: true },
+        }),
+        tx.payroll_run_lines.findMany({
+          where: { payroll_run_id: runId, disbursed_at: { not: null } },
+          select: { employee_id: true },
+        }),
+      ]);
+      const toPayIds = toPay.map((l) => l.employee_id);
+      const { count } = await tx.payroll_run_lines.updateMany({
+        where: { payroll_run_id: runId, employee_id: { in: toPayIds }, disbursed_at: null },
+        data: {
+          disbursed_at: disbursedAt,
+          disbursed_by: user.sub,
+          disbursement_notes: dto.notes ?? null,
+        },
+      });
+      const withLine = await this.adjustments.payWithLine(runId, toPayIds, disbursedAt, user.sub, tx);
+      const separately = await this.adjustments.payOutstandingOnPaidLines(
+        runId,
+        alreadyPaid.map((l) => l.employee_id),
+        disbursedAt,
+        user.sub,
+        tx,
+      );
+      return { count, adjustmentsPaid: withLine.count + separately.count };
     });
 
     const periodLabel = `${run.period_start.toISOString().slice(0, 10)} to ${run.period_end.toISOString().slice(0, 10)}`;
@@ -3691,7 +3867,7 @@ export class PayrollService {
       entity_id: String(runId),
       action: 'DISBURSED_ALL',
       changed_by: auditActorLabel(user),
-      note: `Disbursed ${count} line(s) for period ${periodLabel}.${dto.notes ? ` Notes: ${dto.notes}` : ''}`,
+      note: `Disbursed ${count} line(s) for period ${periodLabel}.${adjustmentsPaid > 0 ? ` ${adjustmentsPaid} adjustment(s) paid with them.` : ''}${dto.notes ? ` Notes: ${dto.notes}` : ''}`,
     });
 
     return this.getRun(runId, user);
@@ -3809,6 +3985,8 @@ export class PayrollService {
         create: { payroll_run_line_id: line.id, ...settlementData },
         update: alreadyPaid ? editableSettlement : settlementData,
       }),
+      // TAFSD-726: a first payment pays the line's adjustments with it.
+      ...(alreadyPaid ? [] : [this.adjustments.payWithLine(runId, [employeeId], settledAt, user.sub)]),
     ]);
 
     const employeeLabel = line.employee_profiles.full_name
@@ -3819,72 +3997,7 @@ export class PayrollService {
     // committed — a failure here shouldn't be able to roll back a
     // successful settlement, it just leaves payslip_pdf_url null and can be
     // retried by settling again.
-    let finalSettlement = await this.prisma.payroll_settlements.findUnique({ where: { payroll_run_line_id: line.id } });
-    try {
-      const buffer = await this.payslipPdf.generatePayslipPdf({
-        employee: {
-          fullName: line.employee_profiles.full_name ?? `Employee #${employeeId}`,
-          employeeCode: line.employee_profiles.employee_code,
-          jobTitle: line.employee_profiles.job_title,
-          campusName: run.campuses?.campus_name ?? `Campus #${run.campus_id}`,
-        },
-        period: {
-          start: run.period_start.toISOString().slice(0, 10),
-          end: run.period_end.toISOString().slice(0, 10),
-        },
-        attendance: {
-          scheduledWorkingDays: line.scheduled_working_days,
-          presentDays: line.present_days,
-          lateDays: line.late_days,
-          halfDays: line.half_days,
-          absentDays: line.absent_days,
-          excusedDays: line.excused_days,
-          unpaidLeaveDays: line.unpaid_leave_days,
-          totalBreakMinutes: line.total_break_minutes,
-          totalLateMinutes: line.total_late_minutes,
-          totalEarlyLeaveMinutes: line.total_early_leave_minutes,
-        },
-        pay: {
-          monthlyPay: Number(line.monthly_pay),
-          dailyRate: Number(line.daily_rate),
-          absenceDeduction: Number(line.absence_deduction),
-          halfDayDeduction: Number(line.half_day_deduction),
-          lateDeduction: Number(line.late_deduction),
-          earlyLeaveDeduction: Number(line.early_leave_deduction),
-          breakDeduction: Number(line.break_deduction),
-          sandwichDeduction: Number(line.sandwich_deduction),
-          afterLeavingDeduction: Number(line.after_leaving_deduction),
-          consecutiveLateDeduction: Number(line.consecutive_late_deduction),
-          eobiDeduction: Number(line.eobi_deduction),
-          incomeTaxDeduction: Number(line.income_tax_deduction),
-          securityDepositDeduction: Number(line.security_deposit_deduction),
-          loanDeduction: Number(line.loan_deduction),
-          totalDeductions: Number(line.total_deductions),
-          netPay: Number(line.net_pay),
-        },
-        overtime: dto.overtime
-          ? {
-              rateType: dto.overtime.rate_type,
-              rateAmount: dto.overtime.rate_amount,
-              overtimeMinutes: line.total_overtime_minutes,
-              overtimeDays: line.overtime_days,
-              rewardAmount: Number(overtimeRewardAmount),
-            }
-          : undefined,
-        netPaid: Number(netPaid),
-        settledAt: settledAt.toLocaleDateString(),
-        generatedByName: user.username,
-        revisedOn: isCorrection ? new Date().toLocaleDateString() : undefined,
-      });
-
-      const payslipUrl = await this.storage.upload(`payroll/payslips/${runId}/${employeeId}.pdf`, buffer, 'application/pdf');
-      finalSettlement = await this.prisma.payroll_settlements.update({
-        where: { payroll_run_line_id: line.id },
-        data: { payslip_pdf_url: payslipUrl },
-      });
-    } catch (error) {
-      this.logger.error(`Failed to generate/upload payslip for run ${runId}, employee ${employeeId}`, error as Error);
-    }
+    const finalSettlement = await this.regeneratePayslip(runId, employeeId, user, isCorrection);
 
     void this.auditLogs.log({
       entity_type: 'PAYROLL_RUN',
@@ -3990,6 +4103,8 @@ export class PayrollService {
         where: { id: line.id },
         data: { disbursed_at: null, disbursed_by: null, disbursement_notes: null },
       }),
+      // TAFSD-726: adjustments paid with the salary are to pay again with it.
+      this.adjustments.unpayWithLine(runId, employeeId),
     ]);
 
     const employeeLabel = line.employee_profiles.full_name
@@ -4036,6 +4151,190 @@ export class PayrollService {
       select: { id: true, action: true, changed_by: true, changed_at: true, note: true },
     });
     return rows.map((r) => ({ ...r, changed_at: r.changed_at.toISOString() }));
+  }
+
+  /**
+   * Builds the payslip from what's stored (line, settlement, paid
+   * adjustments) and uploads it over the previous one. No settlement, no
+   * payslip: a line paid with Disburse All has none until its details are
+   * added. Never throws: a failure is logged and leaves the URL as it was.
+   */
+  private async regeneratePayslip(runId: number, employeeId: number, user: IJwtStaffPayload, revised: boolean) {
+    const run = await this.prisma.payroll_runs.findUnique({
+      where: { id: runId },
+      include: { campuses: { select: { campus_name: true } } },
+    });
+    const line = await this.prisma.payroll_run_lines.findUnique({
+      where: { payroll_run_id_employee_id: { payroll_run_id: runId, employee_id: employeeId } },
+      include: {
+        employee_profiles: { select: { full_name: true, employee_code: true, job_title: true } },
+        payroll_settlements: true,
+      },
+    });
+    const settlement = line?.payroll_settlements ?? null;
+    if (!run || !line || !settlement) return settlement;
+
+    try {
+      const paidAdjustments = await this.prisma.payroll_adjustments.findMany({
+        where: { payroll_run_id: runId, employee_id: employeeId, status: PayrollAdjustmentStatus.PAID },
+        orderBy: { id: 'asc' },
+      });
+      const adjustmentsTotal = paidAdjustments.reduce((sum, a) => sum.plus(a.amount), new Prisma.Decimal(0));
+      const buffer = await this.payslipPdf.generatePayslipPdf({
+        employee: {
+          fullName: line.employee_profiles.full_name ?? `Employee #${employeeId}`,
+          employeeCode: line.employee_profiles.employee_code,
+          jobTitle: line.employee_profiles.job_title,
+          campusName: run.campuses?.campus_name ?? `Campus #${run.campus_id}`,
+        },
+        period: {
+          start: run.period_start.toISOString().slice(0, 10),
+          end: run.period_end.toISOString().slice(0, 10),
+        },
+        attendance: {
+          scheduledWorkingDays: line.scheduled_working_days,
+          presentDays: line.present_days,
+          lateDays: line.late_days,
+          halfDays: line.half_days,
+          absentDays: line.absent_days,
+          excusedDays: line.excused_days,
+          unpaidLeaveDays: line.unpaid_leave_days,
+          totalBreakMinutes: line.total_break_minutes,
+          totalLateMinutes: line.total_late_minutes,
+          totalEarlyLeaveMinutes: line.total_early_leave_minutes,
+        },
+        pay: {
+          monthlyPay: Number(line.monthly_pay),
+          dailyRate: Number(line.daily_rate),
+          absenceDeduction: Number(line.absence_deduction),
+          halfDayDeduction: Number(line.half_day_deduction),
+          lateDeduction: Number(line.late_deduction),
+          earlyLeaveDeduction: Number(line.early_leave_deduction),
+          breakDeduction: Number(line.break_deduction),
+          sandwichDeduction: Number(line.sandwich_deduction),
+          afterLeavingDeduction: Number(line.after_leaving_deduction),
+          consecutiveLateDeduction: Number(line.consecutive_late_deduction),
+          eobiDeduction: Number(line.eobi_deduction),
+          incomeTaxDeduction: Number(line.income_tax_deduction),
+          securityDepositDeduction: Number(line.security_deposit_deduction),
+          loanDeduction: Number(line.loan_deduction),
+          totalDeductions: Number(line.total_deductions),
+          netPay: Number(line.net_pay),
+        },
+        overtime:
+          settlement.overtime_rate_type && settlement.overtime_rate_amount != null
+            ? {
+                rateType: settlement.overtime_rate_type,
+                rateAmount: Number(settlement.overtime_rate_amount),
+                overtimeMinutes: line.total_overtime_minutes,
+                overtimeDays: line.overtime_days,
+                rewardAmount: Number(settlement.overtime_reward_amount),
+              }
+            : undefined,
+        // TAFSD-726: paid adjustments, listed and added to the total.
+        adjustments: paidAdjustments.map((a) => ({
+          label: ADJUSTMENT_KIND_LABEL[a.kind],
+          amount: Number(a.amount),
+          carriedIn: a.created_on_run_id !== null && a.created_on_run_id !== runId,
+        })),
+        netPaid: Number(new Prisma.Decimal(settlement.net_paid).plus(adjustmentsTotal)),
+        settledAt: settlement.settled_at.toLocaleDateString(),
+        generatedByName: user.username,
+        revisedOn: revised ? new Date().toLocaleDateString() : undefined,
+      });
+
+      const payslipUrl = await this.storage.upload(`payroll/payslips/${runId}/${employeeId}.pdf`, buffer, 'application/pdf');
+      return await this.prisma.payroll_settlements.update({
+        where: { payroll_run_line_id: line.id },
+        data: { payslip_pdf_url: payslipUrl },
+      });
+    } catch (error) {
+      this.logger.error(`Failed to generate/upload payslip for run ${runId}, employee ${employeeId}`, error as Error);
+      return settlement;
+    }
+  }
+
+  // ── TAFSD-726: payroll adjustments ──
+
+  private async adjustmentRun(runId: number, employeeId: number, user: IJwtStaffPayload) {
+    await assertMayChangeEmployee(this.prisma, user, employeeId, 'payroll line');
+    const run = await this.prisma.payroll_runs.findUnique({
+      where: { id: runId },
+      select: { id: true, campus_id: true, period_start: true, period_end: true, is_test: true },
+    });
+    if (!run || !this.canSeeRun(user, run.campus_id)) {
+      throw new NotFoundException(`Payroll run ${runId} not found`);
+    }
+    return run;
+  }
+
+  async addAdjustment(runId: number, employeeId: number, dto: CreatePayrollAdjustmentDto, user: IJwtStaffPayload) {
+    const run = await this.adjustmentRun(runId, employeeId, user);
+    await this.adjustments.create(run, employeeId, dto, user);
+    return this.getRun(runId, user);
+  }
+
+  async updateAdjustment(runId: number, employeeId: number, id: number, dto: UpdatePayrollAdjustmentDto, user: IJwtStaffPayload) {
+    const run = await this.adjustmentRun(runId, employeeId, user);
+    await this.adjustments.update(run, employeeId, id, dto, user);
+    return this.getRun(runId, user);
+  }
+
+  async cancelAdjustment(runId: number, employeeId: number, id: number, reason: string, user: IJwtStaffPayload) {
+    const run = await this.adjustmentRun(runId, employeeId, user);
+    await this.prisma.$transaction(async (tx) => {
+      const cancelled = await this.adjustments.cancel(run, employeeId, id, reason, user, tx);
+      // TAFSD-727: an NPD return that's cancelled puts the money back in the deposit.
+      if (cancelled.deposit_transaction_id) {
+        await this.securityDeposits.reverseReturn(cancelled.deposit_transaction_id, tx);
+      }
+    });
+    return this.getRun(runId, user);
+  }
+
+  async markAdjustmentPaid(runId: number, employeeId: number, id: number, user: IJwtStaffPayload) {
+    const run = await this.adjustmentRun(runId, employeeId, user);
+    await this.adjustments.markPaid(run, employeeId, id, user);
+    await this.regeneratePayslip(runId, employeeId, user, true);
+    return this.getRun(runId, user);
+  }
+
+  async undoAdjustmentPaid(runId: number, employeeId: number, id: number, reason: string, user: IJwtStaffPayload) {
+    const run = await this.adjustmentRun(runId, employeeId, user);
+    await this.adjustments.undoPaid(run, employeeId, id, reason, user);
+    await this.regeneratePayslip(runId, employeeId, user, true);
+    return this.getRun(runId, user);
+  }
+
+  // ── TAFSD-727: change NPD from the payroll ──
+
+  private async assertNpdRunVisible(runId: number | undefined, user: IJwtStaffPayload) {
+    if (runId === undefined) return;
+    const run = await this.prisma.payroll_runs.findUnique({ where: { id: runId }, select: { campus_id: true } });
+    if (!run || !this.canSeeRun(user, run.campus_id)) throw new NotFoundException(`Payroll run ${runId} not found`);
+  }
+
+  async previewNpdChange(employeeId: number, query: NpdChangePreviewQueryDto, user: IJwtStaffPayload) {
+    await this.assertNpdRunVisible(query.run_id, user);
+    return this.securityDeposits.previewRateChange(employeeId, query, user);
+  }
+
+  /** Returns the run it was changed from (refreshed), or null when the employee has no payroll yet. */
+  async changeNpd(employeeId: number, dto: ChangeNpdDto, user: IJwtStaffPayload) {
+    await this.assertNpdRunVisible(dto.run_id, user);
+    const runId = await this.securityDeposits.changeRate(employeeId, dto, user);
+    if (runId !== null) await this.recomputeRunStatus(runId);
+    return runId !== null ? this.getRun(runId, user) : null;
+  }
+
+  /** Adjustments waiting for a payroll that hasn't been generated yet, for one employee. */
+  async pendingAdjustments(employeeId: number, user: IJwtStaffPayload) {
+    const employee = await this.prisma.employee_profiles.findUnique({ where: { id: employeeId }, select: { campus_id: true } });
+    if (!employee || (employee.campus_id != null && !this.canSeeRun(user, employee.campus_id))) {
+      throw new NotFoundException(`Employee ${employeeId} not found`);
+    }
+    const rows = await this.adjustments.pendingForEmployee(employeeId);
+    return rows.map((a) => this.adjustmentView(a));
   }
 
   /** Returns the persisted payslip URL for an already-settled employee line. */

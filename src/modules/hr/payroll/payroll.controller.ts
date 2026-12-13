@@ -11,6 +11,7 @@ import { Action } from '../../auth/casl/actions';
 import type { IJwtStaffPayload } from '../../auth/interfaces/jwt-payload.interface';
 import { createApiResponse } from '../../../utils/serializer.util';
 import { PayrollService } from './payroll.service';
+import { ChangeNpdDto, CreatePayrollAdjustmentDto, NpdChangePreviewQueryDto, PayrollAdjustmentReasonDto, UpdatePayrollAdjustmentDto } from './dto/payroll-adjustment.dto';
 import { GenerateCustomPayrollRunDto, GeneratePayrollRunDto, ListPayrollRunsQueryDto, RenamePayrollRunDto, SearchPayrollRunsQueryDto } from './dto/payroll.dto';
 import { BulkStatutoryWaiversDto, DecidePayrollFlagDto, SetDeductionWaiversDto, DisbursePayrollLineDto, ExcludePayrollLineDto, SetFullPayDto, SetStatutoryWaiversDto, SettlePayrollLineDto, UndoPayrollPaymentDto } from './dto/payroll-self.dto';
 
@@ -290,6 +291,112 @@ export class PayrollController {
   ) {
     const data = await this.payrollService.undoPayment(runId, employeeId, dto, user);
     return createApiResponse(data, HttpStatus.OK, 'Payment undone; the employee is back on the to-pay list');
+  }
+
+  // ── TAFSD-726: adjustments ──
+
+  @Post(':runId/lines/:employeeId/adjustments')
+  @CheckPolicies((ability) => ability.can(Action.Manage, 'Payroll'))
+  @RequireAction('hr.payroll#adjust')
+  async addAdjustment(
+    @Param('runId', ParseIntPipe) runId: number,
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+    @Body() dto: CreatePayrollAdjustmentDto,
+    @CurrentUser() user: IJwtStaffPayload,
+  ) {
+    const data = await this.payrollService.addAdjustment(runId, employeeId, dto, user);
+    return createApiResponse(data, HttpStatus.CREATED, 'Adjustment added');
+  }
+
+  @Patch(':runId/lines/:employeeId/adjustments/:adjustmentId')
+  @CheckPolicies((ability) => ability.can(Action.Manage, 'Payroll'))
+  @RequireAction('hr.payroll#adjust')
+  async updateAdjustment(
+    @Param('runId', ParseIntPipe) runId: number,
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+    @Param('adjustmentId', ParseIntPipe) adjustmentId: number,
+    @Body() dto: UpdatePayrollAdjustmentDto,
+    @CurrentUser() user: IJwtStaffPayload,
+  ) {
+    const data = await this.payrollService.updateAdjustment(runId, employeeId, adjustmentId, dto, user);
+    return createApiResponse(data, HttpStatus.OK, 'Adjustment updated');
+  }
+
+  /** POST rather than DELETE: a cancel carries a reason and keeps the row. */
+  @Post(':runId/lines/:employeeId/adjustments/:adjustmentId/cancel')
+  @CheckPolicies((ability) => ability.can(Action.Manage, 'Payroll'))
+  @RequireAction('hr.payroll#adjust')
+  async cancelAdjustment(
+    @Param('runId', ParseIntPipe) runId: number,
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+    @Param('adjustmentId', ParseIntPipe) adjustmentId: number,
+    @Body() dto: PayrollAdjustmentReasonDto,
+    @CurrentUser() user: IJwtStaffPayload,
+  ) {
+    const data = await this.payrollService.cancelAdjustment(runId, employeeId, adjustmentId, dto.reason, user);
+    return createApiResponse(data, HttpStatus.OK, 'Adjustment cancelled');
+  }
+
+  @Post(':runId/lines/:employeeId/adjustments/:adjustmentId/paid')
+  @CheckPolicies((ability) => ability.can(Action.Manage, 'Payroll'))
+  @RequireAction('hr.payroll#disburse')
+  async markAdjustmentPaid(
+    @Param('runId', ParseIntPipe) runId: number,
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+    @Param('adjustmentId', ParseIntPipe) adjustmentId: number,
+    @CurrentUser() user: IJwtStaffPayload,
+  ) {
+    const data = await this.payrollService.markAdjustmentPaid(runId, employeeId, adjustmentId, user);
+    return createApiResponse(data, HttpStatus.OK, 'Adjustment marked paid');
+  }
+
+  /** Super admin only (checked in the service). */
+  @Post(':runId/lines/:employeeId/adjustments/:adjustmentId/undo-paid')
+  @CheckPolicies((ability) => ability.can(Action.Manage, 'Payroll'))
+  @RequireAction('hr.payroll#disburse')
+  async undoAdjustmentPaid(
+    @Param('runId', ParseIntPipe) runId: number,
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+    @Param('adjustmentId', ParseIntPipe) adjustmentId: number,
+    @Body() dto: PayrollAdjustmentReasonDto,
+    @CurrentUser() user: IJwtStaffPayload,
+  ) {
+    const data = await this.payrollService.undoAdjustmentPaid(runId, employeeId, adjustmentId, dto.reason, user);
+    return createApiResponse(data, HttpStatus.OK, 'Adjustment back to to pay');
+  }
+
+  @Get('adjustments/pending/:employeeId')
+  @CheckPolicies((ability) => ability.can(Action.Read, 'Payroll'))
+  @RequireAction('hr.payroll#view')
+  async pendingAdjustments(@Param('employeeId', ParseIntPipe) employeeId: number, @CurrentUser() user: IJwtStaffPayload) {
+    const data = await this.payrollService.pendingAdjustments(employeeId, user);
+    return createApiResponse(data, HttpStatus.OK, 'Pending adjustments retrieved');
+  }
+
+  // ── TAFSD-727: change NPD ──
+
+  @Get('npd-change/:employeeId/preview')
+  @CheckPolicies((ability) => ability.can(Action.Manage, 'Payroll'))
+  @RequireAction('hr.payroll#adjust')
+  async previewNpdChange(
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+    @Query() query: NpdChangePreviewQueryDto,
+    @CurrentUser() user: IJwtStaffPayload,
+  ) {
+    const data = await this.payrollService.previewNpdChange(employeeId, query, user);
+    return createApiResponse(data, HttpStatus.OK, 'NPD change preview');
+  }
+
+  @Post('npd-change/:employeeId')
+  @CheckPolicies((ability) => ability.can(Action.Manage, 'Payroll'))
+  @RequireAction('hr.payroll#adjust')
+  async changeNpd(
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+    @Body() dto: ChangeNpdDto,
+    @CurrentUser() user: IJwtStaffPayload,
+  ) {
+    const data = await this.payrollService.changeNpd(employeeId, dto, user);
+    return createApiResponse(data, HttpStatus.OK, 'NPD changed');
   }
 
   @Get(':runId/lines/:employeeId/history')

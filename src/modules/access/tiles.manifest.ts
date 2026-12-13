@@ -322,6 +322,8 @@ const PAYROLL_ACTIONS: TileAction[] = [
   { id: 'finalize', label: 'Finalize a run or a line', implies: ['view'] },
   { id: 'unfinalize', label: 'Un-finalize a run or a line', description: 'Back to pending, reversing loan and security deposit postings', implies: ['view'] },
   { id: 'disburse', label: 'Disburse salaries', description: 'Single line or the whole run', implies: ['view'] },
+  // TAFSD-726: not granted to any role by default; a super admin hands it out.
+  { id: 'adjust', label: 'Add, change or cancel payroll adjustments', description: 'Pay or recover a difference in this payroll or the next', implies: ['view'] },
   { id: 'flag_review', label: 'Review a payroll flag', implies: ['view'] },
   { id: 'delete', label: 'Delete a run', implies: ['view'] },
   { id: 'export', label: 'Export a run to Excel', implies: ['view'] },

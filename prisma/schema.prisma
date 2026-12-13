@@ -1727,6 +1727,7 @@ model employee_profiles {
   payroll_flags                      payroll_flags[]
   payroll_run_exclusions             payroll_run_exclusions[]
   payroll_run_lines                  payroll_run_lines[]
+  payroll_adjustments                payroll_adjustments[]
   staff_lesson_reschedules           staff_lesson_reschedules[]
   teacher_saturday_schedules         teacher_saturday_schedules[]
   teaching_groups                    teaching_groups[]
@@ -2055,6 +2056,8 @@ model payroll_runs {
   payroll_flags          payroll_flags[]
   payroll_run_exclusions payroll_run_exclusions[]
   payroll_run_lines      payroll_run_lines[]
+  payroll_adjustments    payroll_adjustments[]    @relation("PayrollAdjustmentRun")
+  adjustments_entered    payroll_adjustments[]    @relation("PayrollAdjustmentEnteredOn")
   campuses               campuses                 @relation(fields: [campus_id], references: [id], onDelete: Cascade)
 
   @@unique([campus_id, period_start, period_end, is_test, kind, group_name], name: "run_slot", map: "payroll_runs_run_slot_key")
@@ -2079,6 +2082,47 @@ model payroll_run_exclusions {
   payroll_runs      payroll_runs      @relation(fields: [payroll_run_id], references: [id], onDelete: Cascade)
 
   @@unique([payroll_run_id, employee_id])
+}
+
+/// TAFSD-726: a difference paid to (+) or recovered from (-) an employee on
+/// top of a payroll line's salary: in the same payroll or a later one. Keyed
+/// to the run + employee, not the line, because a draft regenerate replaces
+/// line ids. net_pay stays salary only; adjustments are summed beside it.
+model payroll_adjustments {
+  id                     Int                     @id @default(autoincrement())
+  employee_id            Int
+  /// The run it was entered on.
+  created_on_run_id      Int?
+  /// The run it is paid in; null while PENDING.
+  payroll_run_id         Int?
+  /// The 26th-25th cycle it belongs to; binds to that cycle's run when generated.
+  apply_period_start     DateTime                @db.Date
+  amount                 Decimal                 @db.Decimal(12, 2)
+  kind                   PayrollAdjustmentKind
+  reason                 String                  @db.VarChar(500)
+  status                 PayrollAdjustmentStatus
+  paid_at                DateTime?               @db.Timestamp(6)
+  paid_by                String?                 @db.VarChar(255)
+  /// Paid together with the line's salary (Settle / Disburse) rather than on its own.
+  paid_with_line         Boolean                 @default(false)
+  /// The rest of a recovery too large for one month, carried from this one.
+  carried_from_id        Int?
+  /// TAFSD-727: the deposit RETURN this adjustment pays out.
+  deposit_transaction_id Int?                    @unique
+  created_by             String                  @db.VarChar(255)
+  created_at             DateTime                @default(now()) @db.Timestamp(6)
+  updated_at             DateTime                @updatedAt @db.Timestamp(6)
+  cancelled_by           String?                 @db.VarChar(255)
+  cancelled_at           DateTime?               @db.Timestamp(6)
+  cancel_reason          String?                 @db.VarChar(500)
+  employee_profiles      employee_profiles       @relation(fields: [employee_id], references: [id], onDelete: Cascade)
+  payroll_runs           payroll_runs?           @relation("PayrollAdjustmentRun", fields: [payroll_run_id], references: [id], onDelete: SetNull)
+  created_on_run         payroll_runs?           @relation("PayrollAdjustmentEnteredOn", fields: [created_on_run_id], references: [id], onDelete: SetNull)
+  carried_from           payroll_adjustments?    @relation("PayrollAdjustmentCarry", fields: [carried_from_id], references: [id], onDelete: SetNull)
+  carried_to             payroll_adjustments[]   @relation("PayrollAdjustmentCarry")
+
+  @@index([employee_id, status])
+  @@index([payroll_run_id, employee_id])
 }
 
 model payroll_run_lines {
@@ -3397,6 +3441,27 @@ enum SecurityDepositTransactionType {
   DEDUCTION
   REFUND
   FORFEIT
+  /// TAFSD-727: over-collected deposit given back to the employee (through a
+  /// payroll adjustment). Lowers recovered_amount, so the rest of the plan
+  /// collects it again.
+  RETURN
+}
+
+/// TAFSD-726: what a payroll adjustment is for.
+enum PayrollAdjustmentKind {
+  NPD_RETURN
+  OVERTIME
+  DEDUCTION_CORRECTION
+  OTHER
+}
+
+/// TAFSD-726: PENDING waits for a later payroll that doesn't exist yet;
+/// APPLIED is on a run and still to pay; PAID was handed over.
+enum PayrollAdjustmentStatus {
+  PENDING
+  APPLIED
+  PAID
+  CANCELLED
 }
 
 enum AttendanceObjectionStatus {
