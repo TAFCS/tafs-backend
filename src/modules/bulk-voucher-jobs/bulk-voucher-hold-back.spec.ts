@@ -321,3 +321,52 @@ describe('startHeldBackJob (TAFSD-547)', () => {
         await expect(built.service.startHeldBackJob(5, baseDto() as any, scoped)).rejects.toBeInstanceOf(NotFoundException);
     });
 });
+
+describe('bulk job inside a voucher Run (TAFSD-729)', () => {
+    const sqlOf = (call: any[]) => (call[0] as string[]).join('?');
+
+    it('records who it held and who it issued on the Run', async () => {
+        const { service, prisma } = build({
+            workItems: [workItem(1), workItem(2)],
+            arrearsByCc: { 1: arrears(18995, [{ fee_date: '2026-08-01' }], 1) },
+        });
+        prisma.$executeRaw = jest.fn(async () => 1);
+        await runProcessJob(service, baseDto({ hold_back_arrears: true, voucher_run_id: 3 }));
+
+        const calls = prisma.$executeRaw.mock.calls;
+        const held = calls.find((c: any[]) => sqlOf(c).includes("'HELD'") && sqlOf(c).includes('INSERT'));
+        const good = calls.find((c: any[]) => sqlOf(c).includes("'GOOD'"));
+        expect(held.slice(1)).toEqual([3, 1, 7, 18995]);
+        expect(good.slice(1)).toEqual([3, 2, 7, 500]);
+    });
+
+    it('a RUN_LATE job reports the issued voucher back to the held student', async () => {
+        const { service, prisma } = build({ workItems: [workItem(1)] });
+        prisma.$executeRaw = jest.fn(async () => 1);
+        await runProcessJob(service, baseDto({ voucher_run_id: 3, job_type: 'RUN_LATE', student_ccs: [1] }));
+
+        const late = prisma.$executeRaw.mock.calls.find((c: any[]) => sqlOf(c).includes("'LATE_ISSUED'"));
+        expect(late.slice(1)).toEqual([500, 7, 1, 7]);
+    });
+
+    it('an ordinary job writes nothing to any Run', async () => {
+        const { service, prisma } = build({ workItems: [workItem(1)] });
+        prisma.$executeRaw = jest.fn(async () => 1);
+        await runProcessJob(service, baseDto());
+        expect(prisma.$executeRaw).not.toHaveBeenCalled();
+    });
+
+    it("refuses to issue a Run job's held students as a follow-up job", async () => {
+        const { service } = build({
+            workItems: [],
+            jobs: {
+                5: {
+                    id: 5, status: 'DONE', campus_ids: [], created_by: 'tester', voucher_run_id: 3,
+                    report: [{ cc: 1, status: HELD_BACK_ARREARS }],
+                },
+            },
+        });
+        const user: any = { sub: 'u1', username: 'tester', role: 'SUPER_ADMIN' };
+        await expect(service.startHeldBackJob(5, baseDto() as any, user)).rejects.toThrow(/belongs to a voucher Run/);
+    });
+});
