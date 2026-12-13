@@ -31,6 +31,8 @@ import { DocumentsModule } from './modules/documents/documents.module';
 import { ExtracurricularModule } from './modules/extracurricular/extracurricular.module';
 import { VouchersModule } from './modules/vouchers/vouchers.module';
 import { BulkVoucherJobsModule } from './modules/bulk-voucher-jobs/bulk-voucher-jobs.module';
+import { VoucherRunsModule } from './modules/voucher-runs/voucher-runs.module';
+import { DuesEventsModule } from './common/dues-events/dues-events.service';
 import { EnrollmentModule } from './modules/enrollments/enrollment.module';
 import { MediaModule } from './modules/media/media.module';
 import { StudentFlagsModule } from './modules/student-flags/student-flags.module';
@@ -74,6 +76,7 @@ import { McpModule } from './modules/mcp/mcp.module';
     // on any parallel or preview deployment.
     ...(process.env.SCHEDULERS_ENABLED === 'false' ? [] : [ScheduleModule.forRoot()]),
     PrismaModule,
+    DuesEventsModule,
     UsersModule,
     AuthModule,
     IdentityModule,
@@ -99,6 +102,7 @@ import { McpModule } from './modules/mcp/mcp.module';
     ExtracurricularModule,
     VouchersModule,
     BulkVoucherJobsModule,
+    VoucherRunsModule,
     EnrollmentModule,
     MediaModule,
     StudentFlagsModule,

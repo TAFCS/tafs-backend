@@ -132,6 +132,14 @@ export class StartBulkJobDto {
     @IsOptional()
     hold_back_arrears?: boolean;
 
+    /**
+     * TAFSD-729: the open voucher Run for this fee date. Optional: a job for a
+     * month with an open Run joins it anyway (and is refused if it doesn't fit).
+     */
+    @IsInt()
+    @IsOptional()
+    voucher_run_id?: number;
+
     // ── Confirmed student list (from Step 2 preview) ───────────────────────
     /**
      * Explicit CC list confirmed by the admin after preview.

@@ -20,6 +20,13 @@ import { StorageService } from '../../common/storage/storage.service';
 import { deriveAcademicYear } from '../../common/utils/academic-labels';
 import { BulkVoucherLogicService } from '../vouchers/bulk-voucher-logic.service';
 import { getMonthlyFeeDates } from './utils/bulk-date.utils';
+import {
+    RUN_LATE_JOB_TYPE,
+    recordRunGood,
+    recordRunHeld,
+    recordRunLateOutcome,
+    resolveJobVoucherRun,
+} from '../voucher-runs/voucher-run-ledger';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { ScopeService } from '../../common/scope/scope.service';
 import type { IJwtStaffPayload } from '../auth/interfaces/jwt-payload.interface';
@@ -469,12 +476,22 @@ export class BulkVoucherJobsService implements OnModuleInit, BeforeApplicationSh
         createdBy: string,
         createdByDisplayName: string | undefined,
         user: IJwtStaffPayload,
-        opts: { sourceJobId?: number } = {},
+        opts: { sourceJobId?: number; runLateRunId?: number } = {},
     ): Promise<{ job_id: number }> {
         if (!dto.student_ccs || dto.student_ccs.length === 0) {
             throw new BadRequestException('student_ccs cannot be empty.');
         }
         await this.assertStudentsInScope(user, dto.student_ccs);
+
+        // TAFSD-729: a month with a voucher Run is issued only from inside it,
+        // and a job inside a Run always holds back students with arrears.
+        const voucherRunId = await resolveJobVoucherRun(this.prisma, dto, { runLateRunId: opts.runLateRunId });
+        if (voucherRunId != null) {
+            dto.voucher_run_id = voucherRunId;
+            if (opts.runLateRunId == null) dto.hold_back_arrears = true;
+        } else {
+            delete dto.voucher_run_id;
+        }
 
         const academicYear = dto.academic_year || deriveAcademicYear(dto.fee_date_to);
 
@@ -548,6 +565,8 @@ export class BulkVoucherJobsService implements OnModuleInit, BeforeApplicationSh
                         ...(opts.sourceJobId ? { source_job_id: opts.sourceJobId } : {}),
                     }
                     : {}),
+                // TAFSD-729: written only by Run jobs, like the 547 columns above.
+                ...(voucherRunId != null ? { voucher_run_id: voucherRunId } : {}),
             },
         });
 
@@ -567,6 +586,7 @@ export class BulkVoucherJobsService implements OnModuleInit, BeforeApplicationSh
                 `Hold for release=${dto.hold_for_release ? 'Yes' : 'No'}`,
                 ...(dto.hold_back_arrears ? ['Hold back students with arrears=Yes'] : []),
                 ...(opts.sourceJobId ? [`Issues the students held back by job #${opts.sourceJobId}`] : []),
+                ...(voucherRunId != null ? [`Voucher Run #${voucherRunId}`] : []),
             ].join(' | '),
         });
 
@@ -817,6 +837,10 @@ export class BulkVoucherJobsService implements OnModuleInit, BeforeApplicationSh
         if (oldJob.status === 'DONE' && oldJob.fail_count === 0) {
             throw new BadRequestException(`Job #${jobId} is already completed successfully.`);
         }
+        // TAFSD-729: the Run retries its own late issues.
+        if (oldJob.job_type === RUN_LATE_JOB_TYPE) {
+            throw new BadRequestException(`Job #${jobId} was started by a voucher Run, which retries it on its own.`);
+        }
 
         // If it was left PROCESSING, finalize it as INTERRUPTED first
         if (oldJob.status === 'PROCESSING') {
@@ -892,6 +916,7 @@ export class BulkVoucherJobsService implements OnModuleInit, BeforeApplicationSh
                     is_revised: oldJob.is_revised,
                 }
                 : {}),
+            ...((oldJob as any).voucher_run_id != null ? { voucher_run_id: (oldJob as any).voucher_run_id } : {}),
         };
 
         const createdBy = user.username ?? user.sub;
@@ -938,6 +963,13 @@ export class BulkVoucherJobsService implements OnModuleInit, BeforeApplicationSh
             throw new BadRequestException(`Job #${sourceJobId} has not finished yet.`);
         }
 
+        // TAFSD-729: a Run's held students are issued by the Run when they pay.
+        if ((source as any).voucher_run_id != null) {
+            throw new BadRequestException(
+                `Job #${sourceJobId} belongs to a voucher Run. Its held students get their voucher automatically once they clear their dues.`,
+            );
+        }
+
         const heldBack = heldBackCcs(source.report);
         if (heldBack.length === 0) {
             throw new BadRequestException(`Job #${sourceJobId} held back no students.`);
@@ -971,6 +1003,33 @@ export class BulkVoucherJobsService implements OnModuleInit, BeforeApplicationSh
             sourceJobId,
         });
         return { job_id: result.job_id, source_job_id: sourceJobId, student_count: studentCcs.length };
+    }
+
+    /**
+     * TAFSD-729: write one chunk's outcomes to the job's voucher Run. A Run job
+     * records who it issued (GOOD) and who it held (HELD); a RUN_LATE job
+     * records whether the paid-up student got their voucher. Never fatal: the
+     * vouchers are already issued, and the Run's sweep re-derives what it needs.
+     */
+    private async recordRunChunk(
+        jobId: number,
+        dto: StartBulkJobDto,
+        held: Array<{ cc: number; arrears: number }>,
+        issued: Array<{ cc: number; voucherId: number }>,
+        notIssued: Array<{ cc: number; error: string }>,
+    ): Promise<void> {
+        const runId = dto.voucher_run_id!;
+        try {
+            if (dto.job_type === RUN_LATE_JOB_TYPE) {
+                for (const r of issued) await recordRunLateOutcome(this.prisma, jobId, r.cc, { voucherId: r.voucherId });
+                for (const r of notIssued) await recordRunLateOutcome(this.prisma, jobId, r.cc, { error: r.error });
+                return;
+            }
+            for (const r of held) await recordRunHeld(this.prisma, runId, jobId, r.cc, r.arrears);
+            for (const r of issued) await recordRunGood(this.prisma, runId, jobId, r.cc, r.voucherId);
+        } catch (err) {
+            this.logger.error(`[Job #${jobId}] Could not record Run #${runId} outcomes: ${(err as Error).message}`);
+        }
     }
 
     // ── Async Pipeline ──────────────────────────────────────────────────────
@@ -1247,13 +1306,28 @@ export class BulkVoucherJobsService implements OnModuleInit, BeforeApplicationSh
                 let chunkFail = 0;
                 let chunkSkip = 0;
                 let chunkHeldBack = 0;
+                // TAFSD-729: what this chunk means for the job's voucher Run.
+                const runHeld: Array<{ cc: number; arrears: number }> = [];
+                const runIssued: Array<{ cc: number; voucherId: number }> = [];
+                const runNotIssued: Array<{ cc: number; error: string }> = [];
 
                 for (const { perItem, heldBack } of chunkOutcomes) {
                     if (heldBack) {
                         chunkHeldBack++;
                         heldBackTotal++;
                         jobReport.push(heldBack);
+                        runHeld.push({ cc: Number(heldBack.cc), arrears: Number(heldBack.arrears_amount) || 0 });
                         continue;
+                    }
+                    if (perItem.length > 0) {
+                        const winners = perItem.filter((r) => r.outcome === 'SUCCESS');
+                        const cc = perItem[0].workItem.cc;
+                        if (winners.length > 0) {
+                            runIssued.push({ cc, voucherId: winners[winners.length - 1].value!.voucher_id });
+                        } else {
+                            const failed = perItem.find((r) => r.outcome === 'FAILED');
+                            runNotIssued.push({ cc, error: failed?.error ?? perItem[0].error ?? 'No voucher was issued.' });
+                        }
                     }
                     if (holdBackArrears && perItem.length > 0) {
                         const deferred = deferredSkipsByCc.get(perItem[0].workItem.cc) ?? [];
@@ -1315,6 +1389,10 @@ export class BulkVoucherJobsService implements OnModuleInit, BeforeApplicationSh
                             });
                         }
                     }
+                }
+
+                if (dto.voucher_run_id != null) {
+                    await this.recordRunChunk(jobId, dto, runHeld, runIssued, runNotIssued);
                 }
 
                 // Fix 3: Persist report rows alongside counter updates on every batch

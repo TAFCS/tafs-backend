@@ -589,6 +589,12 @@ const BULK_VOUCHER_ACTIONS: TileAction[] = [
   { id: 'start', label: 'Start a bulk voucher job', implies: ['view'] },
 ];
 
+// TAFSD-729: monthly voucher Runs. The tile is granted per person (off by default).
+const VOUCHER_RUNS_ACTIONS: TileAction[] = [
+  { id: 'view', label: 'View voucher Runs', description: 'Each month: who got a voucher, who is held for unpaid dues, by campus and class', default: true },
+  { id: 'manage', label: 'Open and close a Run', description: 'Open a month, leave students out by name, close it (posts held families a notice), retry a late voucher', implies: ['view'] },
+];
+
 // VouchersController is shared by at least 6 tiles (Vouchers, Fee Challan,
 // Receive Deposit, Student Overrides, Payment History, and a Transfers form)
 // with no clean per-route ownership — see the scope/tile-permission handoff.
@@ -1234,6 +1240,7 @@ export const TILES_MANIFEST: TileManifestEntry[] = [
   { id: 'finance.student_overrides', module: 'finance', group: 'Academic Fees', label: 'Student Overrides', description: 'Individual fee adjustments', href: '/studentwise-fees', capabilities: ['fee_admin.studentwise_schedule.view'], actions: STUDENT_OVERRIDES_ACTIONS, legacyFullAccessCapabilities: ['fee_admin.studentwise_schedule.edit'] },
   { id: 'finance.single_voucher', module: 'finance', group: 'Academic Fees', label: 'Single Voucher Issuance', description: 'Print individual fee slips', href: '/fee-challan', capabilities: ['finance.vouchers.view'], actions: SINGLE_VOUCHER_ACTIONS, legacyFullAccessCapabilities: ['finance.vouchers.generate_single'] },
   { id: 'finance.bulk_voucher', module: 'finance', group: 'Academic Fees', label: 'Bulk Voucher Issuance', description: 'Generate multiple vouchers', href: '/bulk-voucher', capabilities: ['finance.vouchers.generate_bulk'], actions: BULK_VOUCHER_ACTIONS, legacyFullAccessCapabilities: ['finance.vouchers.generate_bulk'] },
+  { id: 'finance.voucher_runs', module: 'finance', group: 'Academic Fees', label: 'Voucher Runs', description: 'Monthly issuance: hold vouchers for students with unpaid dues and issue them when they pay', href: '/voucher-runs', capabilities: ['finance.voucher_runs.view'], actions: VOUCHER_RUNS_ACTIONS },
   { id: 'finance.vouchers', module: 'finance', group: 'Academic Fees', label: 'Vouchers', description: 'All issued vouchers', href: '/vouchers', capabilities: ['finance.vouchers.view'], actions: VOUCHERS_ACTIONS, legacyFullAccessCapabilities: ['finance.vouchers.generate_single', 'finance.vouchers.generate_bulk', 'finance.vouchers.download', 'finance.vouchers.split_partial'] },
   { id: 'finance.pending_release', module: 'finance', group: 'Academic Fees', label: 'Pending Release', description: 'Held vouchers awaiting parent visibility', href: '/pending-release', capabilities: ['finance.vouchers.release'], actions: PENDING_RELEASE_ACTIONS, legacyFullAccessCapabilities: ['finance.vouchers.release'] },
   { id: 'finance.payment_history', module: 'finance', group: 'Academic Fees', label: 'Payment History', description: 'Payment transaction log', href: '/payment-history', capabilities: ['finance.vouchers.view'], actions: PAYMENT_HISTORY_ACTIONS, legacyFullAccessCapabilities: ['finance.vouchers.download'] },
