@@ -171,7 +171,7 @@ describe('voucher Run (TAFSD-729)', () => {
         const head = await prisma.voucher_heads.findFirstOrThrow({ where: { voucher_id: aug.id } });
         const paid = await admin.post(`/vouchers/${aug.id}/deposit`).send({ amount: MTF, distributions: { [head.id]: MTF }, payment_method: 'cash' });
         expect(paid.status).toBe(200);
-        const depositId = paid.body.data.depositId ?? (await prisma.deposits.findFirstOrThrow({ where: { student_id: STUDENT.A1 } })).id;
+        const depositId: number = paid.body.deposit_id;
 
         const row = await waitFor(() => runRow(runId, STUDENT.A1), (r) => r?.status === 'LATE_ISSUED');
         expect(row).toMatchObject({ status: 'LATE_ISSUED', cleared_by_deposit_id: depositId, cleared_source: 'DEPOSIT' });
