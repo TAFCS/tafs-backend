@@ -33,8 +33,17 @@ import {
   type MovementEvent,
   type MovementOptions,
 } from './movement.util';
+import {
+  admissionInGlanceCell,
+  buildGlanceGrid,
+  weekday,
+  type GlanceClass,
+} from './glance.util';
 import type {
+  ExportGlanceQueryDto,
   ExportMovementQueryDto,
+  GlanceCellQueryDto,
+  GlanceQueryDto,
   MovementCellQueryDto,
   MovementQueryDto,
 } from './dto/movement-query.dto';
@@ -176,6 +185,163 @@ export class MovementReportService {
       title,
       'Pick sessions instead of months, or a shorter date range.',
     );
+  }
+
+  // ─── Admissions at a Glance (TAFSD-730) ─────────────────────────────────────
+
+  async glance(query: GlanceQueryDto, user: IJwtStaffPayload) {
+    const { opts, events, notes } = await this.loadGlance(query, user);
+    return {
+      ...buildGlanceGrid(events, await this.glanceClasses(query)),
+      from: opts.from,
+      to: opts.to,
+      notes,
+    };
+  }
+
+  async glanceStudents(query: GlanceCellQueryDto, user: IJwtStaffPayload) {
+    const { events } = await this.loadGlance(query, user);
+    const hits = events
+      .filter((e) => admissionInGlanceCell(e, query))
+      .sort(
+        (a, b) =>
+          a.date.localeCompare(b.date) ||
+          (a.full_name ?? '').localeCompare(b.full_name ?? ''),
+      );
+    return {
+      total: hits.length,
+      truncated: hits.length > CELL_STUDENT_CAP,
+      items: hits.slice(0, CELL_STUDENT_CAP).map((e) => ({
+        ...e,
+        type_label: TYPE_LABEL[e.type],
+      })),
+    };
+  }
+
+  async exportGlance(query: ExportGlanceQueryDto, user: IJwtStaffPayload) {
+    const { opts, events, notes, today } = await this.loadGlance(query, user);
+    const title = 'ADMISSIONS AT A GLANCE';
+    const basename = `admissions-at-a-glance-${opts.from}-to-${opts.to}`;
+    const workbook = new ExcelJS.Workbook();
+    workbook.creator = 'The American Foundation School';
+    const grid = buildGlanceGrid(events, await this.glanceClasses(query));
+    if (!grid.student_count) {
+      writeEmptySheet(
+        workbook,
+        'Admissions at a Glance',
+        'No admissions match the current filters.',
+      );
+      return schoolWorkbookFile(workbook, query, basename, title);
+    }
+
+    let campus = 'ALL CAMPUSES';
+    if (query.campus_id?.length) {
+      const rows = await this.prisma.campuses.findMany({
+        where: { id: { in: query.campus_id } },
+        select: { campus_name: true },
+      });
+      campus = rows.map((r) => campusLine(r.campus_name)).join(', ');
+    }
+    const filterLines = ['ADMISSIONS BY DATE OF ADMISSION, DAY BY CLASS'];
+    if (query.class_id?.length) {
+      const rows = await this.prisma.classes.findMany({
+        where: { id: { in: query.class_id } },
+        select: { description: true },
+      });
+      filterLines.unshift(
+        `CLASS: ${rows.map((r) => r.description.toUpperCase()).join(', ')}`,
+      );
+    }
+
+    const sheet: SchoolSheet = {
+      tab: 'Admissions at a Glance',
+      campus,
+      columns: [
+        { header: 'DATE', key: 'date', width: 12 },
+        { header: 'DAY', key: 'day', width: 6 },
+        ...grid.columns.map((c) => ({
+          header: c.label.toUpperCase(),
+          key: c.key,
+          width: 6,
+          total: true,
+        })),
+        { header: 'TOTAL', key: 'total', width: 7, total: true },
+      ],
+      rows: grid.rows.map((r) => {
+        const out: Record<string, string | number> = {
+          date: dmy(r.date),
+          day: weekday(r.date).toUpperCase(),
+          total: r.total,
+        };
+        for (const c of grid.columns) out[c.key] = r.counts[c.key] ?? 0;
+        return out;
+      }),
+      rowNoun: ['DAY', 'DAYS'],
+    };
+    writeSchoolSheets(workbook, [sheet], {
+      reportTitle: title,
+      heading: {
+        ...defaulterSheetHeading(
+          grid.columns
+            .map((c) => ({
+              class_id: Number(c.key.slice(2)),
+              class_name: c.label,
+            }))
+            .filter((c) => Number.isInteger(c.class_id)),
+          Boolean(query.class_id?.length),
+          opts.to,
+        ),
+        session: sessionsLine(opts.from, opts.to),
+      },
+      periodLine: `FROM ${this.reports.longDate(opts.from)} TO ${this.reports.longDate(opts.to)}`,
+      filterLines: [...filterLines, ...notes.map((n) => n.toUpperCase())],
+      exportDate: today,
+      generatedLine: `GENERATED ON ${this.reports.pktDateTime(new Date())} BY ${this.reports.staffLabel(user)}`,
+      columns: [],
+    });
+    return schoolWorkbookFile(
+      workbook,
+      query,
+      basename,
+      title,
+      'Pick fewer classes, or export Excel.',
+    );
+  }
+
+  /** The admissions Admissions and Withdrawals counts, by class joined. */
+  private loadGlance(query: GlanceQueryDto, user: IJwtStaffPayload) {
+    return this.load(
+      {
+        campus_id: query.campus_id,
+        class_id: query.class_id,
+        from: query.from,
+        to: query.to,
+        measure: 'admissions',
+        rows: 'class',
+        // Days aren't months: no month cap on the range.
+        period: 'session',
+      },
+      user,
+    );
+  }
+
+  /** The classes the chosen campuses run (all campuses when none chosen), in class order. */
+  private async glanceClasses(query: GlanceQueryDto): Promise<GlanceClass[]> {
+    const links = await this.prisma.campus_classes.findMany({
+      where: {
+        OR: [{ is_active: true }, { is_active: null }],
+        ...(query.campus_id?.length
+          ? { campus_id: { in: query.campus_id } }
+          : {}),
+        ...(query.class_id?.length ? { class_id: { in: query.class_id } } : {}),
+      },
+      select: { class_id: true, classes: { select: { description: true } } },
+    });
+    const out = new Map<number, string>();
+    for (const l of links) out.set(l.class_id, l.classes.description.trim());
+    return [...out]
+      .sort(([a], [b]) => a - b)
+      .map(([id, name]) => ({ id, name }));
   }
 
   // ─── Loading ────────────────────────────────────────────────────────────────

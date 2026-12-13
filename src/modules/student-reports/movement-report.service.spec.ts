@@ -95,11 +95,22 @@ function service() {
         ]),
     },
     classes: { findMany: jest.fn().mockResolvedValue([]) },
+    campus_classes: {
+      findMany: jest.fn().mockResolvedValue([
+        { class_id: 3, classes: { description: 'Class 3' } },
+        { class_id: 1, classes: { description: 'PN' } },
+      ]),
+    },
   };
   const students = { buildStudentsWhere: jest.fn().mockResolvedValue({}) };
   const reports = new StudentReportsService(prisma as any, students as any);
   const scope = { canSeeStudent: () => true };
-  return new MovementReportService(prisma as any, students as any, reports, scope as any);
+  return new MovementReportService(
+    prisma as any,
+    students as any,
+    reports,
+    scope as any,
+  );
 }
 const user = {
   sub: 'u',
@@ -204,5 +215,63 @@ describe('TAFSD-453: MovementReportService', () => {
       ),
     );
     expect(text.join('\n')).toContain('SESSIONS 2018–2019 TO 2026–2027');
+  });
+});
+
+describe('TAFSD-730: Admissions at a Glance', () => {
+  it('counts admissions by day and class, every class a column', async () => {
+    const g = await service().glance(
+      { from: '2018-08-01', to: '2026-10-31' },
+      user,
+    );
+    expect(g.columns.map((c) => c.label)).toEqual([
+      'PN',
+      'Class 3',
+      'Class not recorded',
+    ]);
+    expect(g.rows.map((r) => [r.label, r.counts, r.total])).toEqual([
+      ['Mon 20 Aug 2018', { 'k:none': 1 }, 1],
+      ['Wed 12 Aug 2026', { 'k:3': 1 }, 1],
+    ]);
+    expect(g.totals.total).toBe(2);
+    expect(g.notes[0]).toMatch(/Class not recorded/);
+  });
+
+  it('lists the students behind a cell', async () => {
+    const r = await service().glanceStudents(
+      {
+        from: '2026-08-01',
+        to: '2026-10-31',
+        row: 'd:2026-08-12',
+        column: 'k:3',
+      },
+      user,
+    );
+    expect(r.items.map((i) => i.cc)).toEqual([1]);
+  });
+
+  it('exports the register in the school format', async () => {
+    const file = await service().exportGlance(
+      { from: '2026-08-01', to: '2026-10-31' },
+      user,
+    );
+    expect(file.filename).toMatch(
+      /^admissions-at-a-glance-2026-08-01-to-2026-10-31/,
+    );
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(file.buffer as any);
+    const text: string[] = [];
+    wb.worksheets[0].eachRow((r) =>
+      text.push(
+        (r.values as unknown[])
+          .filter((v) => v != null && v !== '')
+          .join(' | '),
+      ),
+    );
+    const all = text.join('\n');
+    expect(all).toContain('ADMISSIONS AT A GLANCE');
+    expect(all).toContain('12-08-2026 | WED');
+    expect(all).toContain('PN');
+    expect(all).toContain('CLASS 3');
   });
 });

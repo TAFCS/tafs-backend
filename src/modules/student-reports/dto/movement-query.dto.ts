@@ -97,3 +97,52 @@ export class ExportMovementQueryDto extends MovementQueryDto {
   @IsIn(['summary', 'list'])
   part?: 'summary' | 'list';
 }
+
+/** TAFSD-730: Admissions at a Glance, days by classes. */
+export class GlanceQueryDto {
+  @IsOptional()
+  @Transform(toNumberArray)
+  @IsArray()
+  @IsInt({ each: true })
+  campus_id?: number[];
+
+  @IsOptional()
+  @Transform(toNumberArray)
+  @IsArray()
+  @IsInt({ each: true })
+  class_id?: number[];
+
+  /** YYYY-MM-DD. Omitted: the start of this session. */
+  @IsOptional()
+  @Matches(DATE)
+  from?: string;
+
+  /** YYYY-MM-DD. Omitted: today. */
+  @IsOptional()
+  @Matches(DATE)
+  to?: string;
+}
+
+export class GlanceCellQueryDto extends GlanceQueryDto {
+  /** "d:2026-08-12". */
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  row?: string;
+
+  /** "k:3", or "k:none". */
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  column?: string;
+}
+
+export class ExportGlanceQueryDto extends GlanceQueryDto {
+  @IsOptional()
+  @IsIn(['xlsx', 'pdf'])
+  format?: 'xlsx' | 'pdf';
+
+  @IsOptional()
+  @IsIn(['A4', 'A3'])
+  paper?: 'A4' | 'A3';
+}

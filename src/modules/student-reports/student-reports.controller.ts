@@ -19,7 +19,10 @@ import { Action } from '../auth/casl/actions';
 import { StudentReportsService } from './student-reports.service';
 import { MovementReportService } from './movement-report.service';
 import {
+  ExportGlanceQueryDto,
   ExportMovementQueryDto,
+  GlanceCellQueryDto,
+  GlanceQueryDto,
   MovementCellQueryDto,
   MovementQueryDto,
 } from './dto/movement-query.dto';
@@ -144,6 +147,51 @@ export class StudentReportsController {
     @Res() res: Response,
   ) {
     const file = await this.movementReport.export(query, user);
+    res.set({
+      'Content-Type': file.contentType,
+      'Content-Disposition': `attachment; filename="${file.filename}"`,
+      'Content-Length': file.buffer.length,
+    });
+    res.send(file.buffer);
+  }
+  /** TAFSD-730: Admissions at a Glance, days by classes. */
+  @Get('admissions-glance')
+  @CheckPolicies((ability) => ability.can(Action.Read, 'Student'))
+  @RequireAction('student.directory#view')
+  async admissionsGlance(
+    @Query() query: GlanceQueryDto,
+    @CurrentUser() user: IJwtStaffPayload,
+  ) {
+    return createApiResponse(
+      await this.movementReport.glance(query, user),
+      HttpStatus.OK,
+      'Admissions at a glance retrieved',
+    );
+  }
+
+  @Get('admissions-glance/students')
+  @CheckPolicies((ability) => ability.can(Action.Read, 'Student'))
+  @RequireAction('student.directory#view')
+  async admissionsGlanceStudents(
+    @Query() query: GlanceCellQueryDto,
+    @CurrentUser() user: IJwtStaffPayload,
+  ) {
+    return createApiResponse(
+      await this.movementReport.glanceStudents(query, user),
+      HttpStatus.OK,
+      'Students retrieved',
+    );
+  }
+
+  @Get('admissions-glance/export')
+  @CheckPolicies((ability) => ability.can(Action.Read, 'Student'))
+  @RequireAction('student.directory#export')
+  async exportAdmissionsGlance(
+    @Query() query: ExportGlanceQueryDto,
+    @CurrentUser() user: IJwtStaffPayload,
+    @Res() res: Response,
+  ) {
+    const file = await this.movementReport.exportGlance(query, user);
     res.set({
       'Content-Type': file.contentType,
       'Content-Disposition': `attachment; filename="${file.filename}"`,
