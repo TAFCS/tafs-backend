@@ -11,7 +11,11 @@ import {
   Request,
 } from '@nestjs/common';
 import { ACCOUNT_DELETION_REQUEST_TYPE, ParentChangeRequestsService } from './parent-change-requests.service';
-import { isViewingAsParent, VIEWING_AS_PARENT_BLOCKED_MESSAGE } from '../../common/auth/parent-impersonation';
+import {
+  isViewingAsParent,
+  sentByStaff,
+  VIEWING_AS_PARENT_BLOCKED_MESSAGE,
+} from '../../common/auth/parent-impersonation';
 import { CreateChangeRequestDto } from './dto/create-change-request.dto';
 import { ProcessChangeRequestDto } from './dto/process-change-request.dto';
 import { JwtStaffGuard } from '../../common/guards/jwt-staff.guard';
@@ -38,7 +42,7 @@ export class ParentChangeRequestsController {
     ) {
       throw new ForbiddenException(VIEWING_AS_PARENT_BLOCKED_MESSAGE);
     }
-    return this.service.createRequest(dto);
+    return this.service.createRequest(dto, sentByStaff(user));
   }
 
   @Get()

@@ -65,6 +65,69 @@ describe('ParentChangeRequestsService duplicate prevention', () => {
     expect(res.id).toBe(101);
   });
 
+  it('records the super admin who raised a request while acting as the parent (TAFSD-732)', async () => {
+    prisma.parent_change_requests.findMany.mockResolvedValue([]);
+    prisma.parent_change_requests.create.mockResolvedValue({ id: 103 });
+
+    await service.createRequest(
+      { guardian_id: 7349, family_id: 3637, requested_data: { photo_url: 'https://cdn/photo1.jpg' } },
+      { id: 'admin-1', name: 'Shuja' },
+    );
+
+    expect(prisma.parent_change_requests.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        submitted_by_staff_id: 'admin-1',
+        submitted_by_staff_name: 'Shuja',
+      }),
+    });
+    expect(mockAuditLogs.log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        changed_by: expect.stringContaining('Shuja acting as MUJTABA KHALIL FAROOQUI'),
+      }),
+    );
+  });
+
+  it('leaves the staff columns out of a request a real parent sent', async () => {
+    prisma.parent_change_requests.findMany.mockResolvedValue([]);
+    prisma.parent_change_requests.create.mockResolvedValue({ id: 104 });
+
+    await service.createRequest({
+      guardian_id: 7349,
+      family_id: 3637,
+      requested_data: { photo_url: 'https://cdn/photo1.jpg' },
+    });
+
+    const data = prisma.parent_change_requests.create.mock.calls[0][0].data;
+    expect(data).not.toHaveProperty('submitted_by_staff_id');
+    expect(data).not.toHaveProperty('submitted_by_staff_name');
+  });
+
+  it('tags a pending request when an admin acting as the parent adds to it', async () => {
+    prisma.parent_change_requests.findMany.mockResolvedValue([
+      {
+        id: 100,
+        guardian_id: 7349,
+        family_id: 3637,
+        requested_data: { photo_url: 'https://cdn/photo1.jpg' },
+        status: 'PENDING',
+        created_at: new Date('2026-10-27T10:00:00Z'),
+      },
+    ]);
+    prisma.parent_change_requests.update.mockResolvedValue({ id: 100 });
+
+    await service.createRequest(
+      { guardian_id: 7349, family_id: 3637, requested_data: { photo_url: 'https://cdn/photo2.jpg' } },
+      { id: 'admin-1', name: 'Shuja' },
+    );
+
+    expect(prisma.parent_change_requests.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 100 },
+        data: expect.objectContaining({ submitted_by_staff_name: 'Shuja' }),
+      }),
+    );
+  });
+
   it('updates the existing pending request when submitting a duplicate guardian photo change', async () => {
     const existingPending = {
       id: 100,

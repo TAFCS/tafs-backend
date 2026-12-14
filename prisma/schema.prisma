@@ -431,6 +431,9 @@ model parent_change_requests {
   comment        String?
   processed_by   String?   @db.VarChar(255)
   processed_at   DateTime? @db.Timestamp(6)
+  /// TAFSD-732: set when a super admin raised it while acting as the parent.
+  submitted_by_staff_id   String? @db.VarChar(255)
+  submitted_by_staff_name String? @db.VarChar(255)
   families       families  @relation(fields: [family_id], references: [id])
   guardians      guardians @relation(fields: [guardian_id], references: [id])
   processor      users?    @relation(fields: [processed_by], references: [id])

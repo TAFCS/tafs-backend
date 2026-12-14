@@ -17,6 +17,7 @@ import { resolveTemplate, isTemplateDisabled } from '../../utils/notification-te
 import { invalidateUnpaidVoucherPdfs, isFatherRelationship } from '../vouchers/invalidate-unpaid-pdfs';
 import { ScopeService } from '../../common/scope/scope.service';
 import type { IJwtStaffPayload } from '../auth/interfaces/jwt-payload.interface';
+import type { SentByStaff } from '../../common/auth/parent-impersonation';
 
 export const ACCOUNT_DELETION_REQUEST_TYPE = 'ACCOUNT_DELETION';
 const AUDIT_ENTITY_TYPE = 'PARENT_CHANGE_REQUEST';
@@ -262,7 +263,14 @@ export class ParentChangeRequestsService {
     });
   }
 
-  async createRequest(dto: CreateChangeRequestDto) {
+  /**
+   * `staff` is set when a super admin sends this while acting as the parent
+   * (TAFSD-732): the request then says who really raised it.
+   */
+  async createRequest(
+    dto: CreateChangeRequestDto,
+    staff: SentByStaff | null = null,
+  ) {
     // Check if guardian and family exist
     const guardian = await this.prisma.guardians.findUnique({ where: { id: dto.guardian_id } });
     if (!guardian) throw new NotFoundException('Guardian not found');
@@ -313,9 +321,15 @@ export class ParentChangeRequestsService {
       reqData,
     );
 
-    const actorLabel = guardian.full_name
+    const guardianLabel = guardian.full_name
       ? `${guardian.full_name} (Guardian #${guardian.id}, Family ${family.household_name ?? family.id})`
       : `Guardian #${guardian.id} (Family ${family.household_name ?? family.id})`;
+    const actorLabel = staff
+      ? `${staff.name} acting as ${guardianLabel}`
+      : guardianLabel;
+    const staffColumns = staff
+      ? { submitted_by_staff_id: staff.id, submitted_by_staff_name: staff.name }
+      : {};
 
     if (matchingPending) {
       if (reqData?.request_type === ACCOUNT_DELETION_REQUEST_TYPE) {
@@ -345,6 +359,7 @@ export class ParentChangeRequestsService {
           data: {
             requested_data: updatedRequestedData as any,
             updated_at: new Date(),
+            ...staffColumns,
           },
         });
 
@@ -379,6 +394,7 @@ export class ParentChangeRequestsService {
         data: {
           requested_data: updatedRequestedData as any,
           updated_at: new Date(),
+          ...staffColumns,
         },
       });
 
@@ -403,6 +419,7 @@ export class ParentChangeRequestsService {
         family_id: dto.family_id,
         requested_data: dto.requested_data as any,
         status: 'PENDING',
+        ...staffColumns,
       },
     });
 
