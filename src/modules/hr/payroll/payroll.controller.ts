@@ -11,7 +11,14 @@ import { Action } from '../../auth/casl/actions';
 import type { IJwtStaffPayload } from '../../auth/interfaces/jwt-payload.interface';
 import { createApiResponse } from '../../../utils/serializer.util';
 import { PayrollService } from './payroll.service';
-import { ChangeNpdDto, CreatePayrollAdjustmentDto, NpdChangePreviewQueryDto, PayrollAdjustmentReasonDto, UpdatePayrollAdjustmentDto } from './dto/payroll-adjustment.dto';
+import {
+  ChangeNpdDto,
+  CreatePayrollAdjustmentDto,
+  MarkAdjustmentPaidDto,
+  NpdChangePreviewQueryDto,
+  PayrollAdjustmentReasonDto,
+  UpdatePayrollAdjustmentDto,
+} from './dto/payroll-adjustment.dto';
 import { GenerateCustomPayrollRunDto, GeneratePayrollRunDto, ListPayrollRunsQueryDto, RenamePayrollRunDto, SearchPayrollRunLinesQueryDto, SearchPayrollRunsQueryDto } from './dto/payroll.dto';
 import { BulkStatutoryWaiversDto, DecidePayrollFlagDto, SetDeductionWaiversDto, DisbursePayrollLineDto, ExcludePayrollLineDto, SetFullPayDto, SetStatutoryWaiversDto, SettlePayrollLineDto, UndoPayrollPaymentDto } from './dto/payroll-self.dto';
 
@@ -358,9 +365,10 @@ export class PayrollController {
     @Param('runId', ParseIntPipe) runId: number,
     @Param('employeeId', ParseIntPipe) employeeId: number,
     @Param('adjustmentId', ParseIntPipe) adjustmentId: number,
+    @Body() dto: MarkAdjustmentPaidDto,
     @CurrentUser() user: IJwtStaffPayload,
   ) {
-    const data = await this.payrollService.markAdjustmentPaid(runId, employeeId, adjustmentId, user);
+    const data = await this.payrollService.markAdjustmentPaid(runId, employeeId, adjustmentId, dto ?? {}, user);
     return createApiResponse(data, HttpStatus.OK, 'Adjustment marked paid');
   }
 

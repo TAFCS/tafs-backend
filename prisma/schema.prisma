@@ -2112,6 +2112,9 @@ model payroll_adjustments {
   paid_by                String?                 @db.VarChar(255)
   /// Paid together with the line's salary (Settle / Disburse) rather than on its own.
   paid_with_line         Boolean                 @default(false)
+  /// TAFSD-742: set when it was paid outside payroll (bank transfer, cash, cheque); paid_at is the day it was sent.
+  paid_via               PayrollAdjustmentPaidVia?
+  paid_reference         String?                 @db.VarChar(100)
   /// The rest of a recovery too large for one month, carried from this one.
   carried_from_id        Int?
   /// TAFSD-727: the deposit RETURN this adjustment pays out.
@@ -3469,6 +3472,13 @@ enum PayrollAdjustmentStatus {
   APPLIED
   PAID
   CANCELLED
+}
+
+/// TAFSD-742: how an adjustment paid outside payroll reached the employee.
+enum PayrollAdjustmentPaidVia {
+  IBFT
+  CASH
+  CHEQUE
 }
 
 enum AttendanceObjectionStatus {

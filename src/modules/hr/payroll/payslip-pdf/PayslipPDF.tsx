@@ -185,7 +185,7 @@ export interface PayslipPDFProps {
     rewardAmount: number;
   };
   /** TAFSD-726: paid adjustments, + paid to the employee, - recovered. */
-  adjustments?: { label: string; amount: number; carriedIn: boolean }[];
+  adjustments?: { label: string; amount: number; carriedIn: boolean; note?: string }[];
   /** monthly net pay + overtime reward + paid adjustments. Cash bonus is intentionally never a prop of this component. */
   netPaid: number;
   settledAt: string;
@@ -391,6 +391,7 @@ export const PayslipPDF = ({ employee, period, attendance, pay, overtime, adjust
               <Text style={styles.overtimeLabel}>
                 {a.label}
                 {a.carriedIn ? ' (from an earlier payroll)' : ''}
+                {a.note ? ` (${a.note})` : ''}
               </Text>
               <Text style={styles.overtimeValue}>
                 {a.amount < 0 ? '-' : '+'}

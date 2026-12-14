@@ -885,7 +885,20 @@ export class SecurityDepositsService {
       await this.assertEmployee(employeeId, user, tx);
       await this.lockEmployeePlans(employeeId, tx);
       const f = await this.rateChangeFacts(employeeId, dto.run_id, dto.new_monthly, tx);
-      const giveBack = dto.excess !== 'KEEP' ? f.over : ZERO;
+      // TAFSD-742: give back part of it (what was actually sent); the rest stays in the deposit.
+      if (dto.return_amount !== undefined && dto.excess === 'KEEP') {
+        throw new BadRequestException('An amount to give back only applies when giving the extra back.');
+      }
+      if (dto.paid_outside && dto.excess !== 'RETURN_THIS_RUN') {
+        throw new BadRequestException('Money already sent outside payroll is recorded as given back in this payroll.');
+      }
+      const asked = dto.return_amount !== undefined ? money(dto.return_amount).toDecimalPlaces(2) : null;
+      if (asked && asked.gt(f.over)) {
+        throw new BadRequestException(
+          `Only ${f.over.toFixed(2)} was collected above the new amount, so at most that can be given back.`,
+        );
+      }
+      const giveBack = dto.excess !== 'KEEP' ? (asked ?? f.over) : ZERO;
       if (giveBack.gt(0) && !f.line) {
         throw new BadRequestException('This employee has no payroll yet to give the extra back in. Keep it in the deposit instead.');
       }
@@ -955,6 +968,7 @@ export class SecurityDepositsService {
             kind: PayrollAdjustmentKind.NPD_RETURN,
             reason: `NPD changed from ${oldMonthly.toFixed(2)} to ${f.newMonthly.toFixed(2)} a month; extra collected given back. ${reason}`.slice(0, 500),
             apply_in: dto.excess === 'RETURN_THIS_RUN' ? 'THIS_RUN' : 'NEXT_RUN',
+            paid_outside: dto.paid_outside,
           },
           user,
           { tx, depositTransactionId: returnTxnId },
@@ -973,7 +987,11 @@ export class SecurityDepositsService {
         outcome.over.gt(0)
           ? dto.excess === 'KEEP'
             ? `Over-collected ${outcome.over.toFixed(2)} kept in the deposit.`
-            : `Over-collected ${outcome.giveBack.toFixed(2)} given back in the ${dto.excess === 'RETURN_THIS_RUN' ? 'same' : 'next'} payroll.`
+            : `Over-collected ${outcome.over.toFixed(2)}; ${outcome.giveBack.toFixed(2)} given back ${
+                dto.paid_outside
+                  ? `outside payroll by ${dto.paid_outside.paid_via} on ${dto.paid_outside.paid_on}`
+                  : `in the ${dto.excess === 'RETURN_THIS_RUN' ? 'same' : 'next'} payroll`
+              }${outcome.over.gt(outcome.giveBack) ? `, ${outcome.over.minus(outcome.giveBack).toFixed(2)} kept in the deposit` : ''}.`
           : null,
         `Reason: ${reason}`,
       ]

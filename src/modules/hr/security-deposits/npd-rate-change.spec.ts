@@ -161,6 +161,39 @@ describe('changeRate', () => {
     expect(svc.commitLineDeduction).not.toHaveBeenCalled();
     expect(svc.payrollAdjustments.create.mock.calls[0][2].amount).toBe(18000);
   });
+
+  // TAFSD-742: the extra was already sent back by IBFT.
+  it('a give-back already sent outside payroll is recorded as paid, for the amount actually sent', async () => {
+    const { svc, plan, createdTxns } = build({ lineState: 'PAID', octCollected: 10000 });
+    const paid_outside = { paid_on: '2026-11-05', paid_via: 'IBFT', reference: 'TX-1' } as any;
+    await svc.changeRate(
+      9,
+      { run_id: 10, new_monthly: 4000, excess: 'RETURN_THIS_RUN', return_amount: 15000, paid_outside, reason: 'sent by IBFT' },
+      user,
+    );
+    // 18,000 over; 15,000 sent back, 3,000 stays in the deposit.
+    expect(Number(createdTxns[0].amount)).toBe(15000);
+    expect(Number(plan.recovered_amount)).toBe(30000 - 15000);
+    expect(svc.payrollAdjustments.create.mock.calls[0][2]).toEqual(
+      expect.objectContaining({ amount: 15000, apply_in: 'THIS_RUN', paid_outside }),
+    );
+  });
+
+  it('refuses giving back more than was over-collected, or recording it outside payroll for next month', async () => {
+    const over = build({ lineState: 'PAID', octCollected: 10000 });
+    await expect(
+      over.svc.changeRate(9, { run_id: 10, new_monthly: 4000, excess: 'RETURN_THIS_RUN', return_amount: 18000.01, reason: 'x' }, user),
+    ).rejects.toThrow(/at most/);
+    const next = build({ lineState: 'PAID', octCollected: 10000 });
+    await expect(
+      next.svc.changeRate(
+        9,
+        { run_id: 10, new_monthly: 4000, excess: 'RETURN_NEXT_RUN', paid_outside: { paid_on: '2026-11-05', paid_via: 'IBFT' } as any, reason: 'x' },
+        user,
+      ),
+    ).rejects.toThrow(/this payroll/);
+    expect(next.createdTxns).toHaveLength(0);
+  });
 });
 
 describe('reverseReturn', () => {

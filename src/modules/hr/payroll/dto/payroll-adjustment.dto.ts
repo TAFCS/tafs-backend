@@ -1,11 +1,45 @@
-import { PayrollAdjustmentKind } from '@prisma/client';
+import { PayrollAdjustmentKind, PayrollAdjustmentPaidVia } from '@prisma/client';
 import { Transform, Type } from 'class-transformer';
-import { IsEnum, IsIn, IsNotEmpty, IsNumber, IsOptional, IsString, Max, MaxLength, Min, NotEquals } from 'class-validator';
+import {
+  IsEnum,
+  IsIn,
+  IsNotEmpty,
+  IsNumber,
+  IsOptional,
+  IsString,
+  Matches,
+  Max,
+  MaxLength,
+  Min,
+  NotEquals,
+  ValidateNested,
+} from 'class-validator';
 
 const trim = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value);
 
 export const ADJUSTMENT_APPLY_IN = ['THIS_RUN', 'NEXT_RUN'] as const;
 export type AdjustmentApplyIn = (typeof ADJUSTMENT_APPLY_IN)[number];
+
+/**
+ * TAFSD-742: money that already reached the employee outside payroll (a bank
+ * transfer, cash or a cheque), recorded so payroll shows it paid and never
+ * pays it again.
+ */
+export class PaidOutsideDto {
+  /** The day it was sent, YYYY-MM-DD (Pakistan date). Not in the future. */
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'Give the date it was sent as YYYY-MM-DD.' })
+  paid_on!: string;
+
+  @IsEnum(PayrollAdjustmentPaidVia, { message: 'Choose how it was paid: IBFT, cash or cheque.' })
+  paid_via!: PayrollAdjustmentPaidVia;
+
+  /** Bank transaction id or cheque number. */
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @MaxLength(100)
+  reference?: string;
+}
 
 /** TAFSD-726: + pays the employee more, - recovers from them. */
 export class CreatePayrollAdjustmentDto {
@@ -27,6 +61,20 @@ export class CreatePayrollAdjustmentDto {
 
   @IsIn(ADJUSTMENT_APPLY_IN as unknown as string[])
   apply_in!: AdjustmentApplyIn;
+
+  /** TAFSD-742: already paid outside payroll; saved as paid. This payroll only. */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => PaidOutsideDto)
+  paid_outside?: PaidOutsideDto;
+}
+
+/** Mark paid. With paid_outside: the real date and how it was sent; without: paid now. */
+export class MarkAdjustmentPaidDto {
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => PaidOutsideDto)
+  paid_outside?: PaidOutsideDto;
 }
 
 export class UpdatePayrollAdjustmentDto {
@@ -102,6 +150,23 @@ export class ChangeNpdDto {
   /** What happens to deposit already collected above the new rate. */
   @IsIn(NPD_EXCESS_CHOICES as unknown as string[])
   excess!: NpdExcessChoice;
+
+  /**
+   * TAFSD-742: give back less than the whole over-collection (what was
+   * actually sent); the rest stays in the deposit. Omitted = all of it.
+   */
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
+  @Max(10_000_000)
+  return_amount?: number;
+
+  /** TAFSD-742: the give-back was already sent outside payroll. With RETURN_THIS_RUN only. */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => PaidOutsideDto)
+  paid_outside?: PaidOutsideDto;
 
   @Transform(trim)
   @IsString()

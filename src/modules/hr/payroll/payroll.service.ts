@@ -2,7 +2,7 @@ import { PeriodTimingsRow, coveringPeriodIndex, scheduleFromSnapshot, timingsOnD
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { employeeCodePatternsFromDigits } from '../employees/employee-code.util';
 import ExcelJS from 'exceljs';
-import { AttendanceSource, CheckInSource, Prisma, PayrollAdjustmentKind, PayrollAdjustmentStatus, PayrollRunKind, PayrollRunStatus, OvertimeRateType, PayrollFlagType, PayrollFlagStatus, StaffAttendanceStatus, attendance_staff_daily, zk_attendance_scans } from '@prisma/client';
+import { AttendanceSource, CheckInSource, Prisma, PayrollAdjustmentKind, PayrollAdjustmentPaidVia, PayrollAdjustmentStatus, PayrollRunKind, PayrollRunStatus, OvertimeRateType, PayrollFlagType, PayrollFlagStatus, StaffAttendanceStatus, attendance_staff_daily, zk_attendance_scans } from '@prisma/client';
 import { PrismaService } from '../../../../prisma/prisma.service';
 import type { IJwtStaffPayload } from '../../auth/interfaces/jwt-payload.interface';
 import { auditActorLabel } from '../../../common/utils/audit-actor.util';
@@ -24,8 +24,20 @@ import { DisbursePayrollLineDto, ExcludePayrollLineDto, SettlePayrollLineDto, Un
 import { computePayrollWindow, monthShareOfDay, partialMonthDivisor } from './payroll-period.util';
 import { EmployeeLineColumn, addEmployeeLinesSheet, addMatrixSheet, tagLabels, tenureLabel } from './payroll-excel.util';
 import { PayslipPdfService } from './payslip-pdf/payslip-pdf.service';
-import { ADJUSTMENT_KIND_LABEL, PayrollAdjustmentsService, cycleMonthLabel } from './payroll-adjustments.service';
-import { ChangeNpdDto, CreatePayrollAdjustmentDto, NpdChangePreviewQueryDto, UpdatePayrollAdjustmentDto } from './dto/payroll-adjustment.dto';
+import {
+  ADJUSTMENT_KIND_LABEL,
+  PayrollAdjustmentsService,
+  assertMayRecordPaid,
+  cycleMonthLabel,
+  paidOutsideText,
+} from './payroll-adjustments.service';
+import {
+  ChangeNpdDto,
+  CreatePayrollAdjustmentDto,
+  MarkAdjustmentPaidDto,
+  NpdChangePreviewQueryDto,
+  UpdatePayrollAdjustmentDto,
+} from './dto/payroll-adjustment.dto';
 import {
   applyDeductionWaiverChange,
   DEDUCTION_KINDS,
@@ -2088,6 +2100,12 @@ export class PayrollService {
     if (line?.finalized_at) {
       throw new BadRequestException("This employee's payroll line is already finalized and cannot be excluded.");
     }
+    // TAFSD-742: money already paid against this line (e.g. sent outside payroll) keeps it here.
+    if ((await this.adjustments.countPaid(runId, employeeId)) > 0) {
+      throw new BadRequestException(
+        'This employee has adjustments already paid in this payroll, so the line cannot be excluded. A super admin can undo those payments first.',
+      );
+    }
 
     await this.prisma.$transaction(async (tx) => {
       if (line) {
@@ -2914,7 +2932,10 @@ export class PayrollService {
         {
           header: 'Adjustment Details',
           width: 36,
-          getValue: (l) => l.adjustments.map((a) => `${a.kind_label} ${a.amount >= 0 ? '+' : ''}${a.amount}: ${a.reason}`).join('; '),
+          getValue: (l) =>
+            l.adjustments
+              .map((a) => `${a.kind_label} ${a.amount >= 0 ? '+' : ''}${a.amount}: ${a.reason}${a.paid_outside_text ? ` (paid ${a.paid_outside_text})` : ''}`)
+              .join('; '),
         },
       );
     }
@@ -3175,6 +3196,8 @@ export class PayrollService {
     status: PayrollAdjustmentStatus;
     paid_at: Date | null;
     paid_with_line: boolean;
+    paid_via: PayrollAdjustmentPaidVia | null;
+    paid_reference: string | null;
     carried_from_id: number | null;
     deposit_transaction_id: number | null;
     created_at: Date;
@@ -3193,6 +3216,10 @@ export class PayrollService {
       status: a.status,
       paid_at: a.paid_at?.toISOString() ?? null,
       paid_with_line: a.paid_with_line,
+      // TAFSD-742: paid outside payroll (IBFT, cash, cheque).
+      paid_via: a.paid_via,
+      paid_reference: a.paid_reference,
+      paid_outside_text: paidOutsideText(a) || null,
       carried_from_id: a.carried_from_id,
       linked_to_npd: a.deposit_transaction_id !== null,
       created_at: a.created_at.toISOString(),
@@ -3609,6 +3636,13 @@ export class PayrollService {
         );
       }
     }
+    // TAFSD-742: paid adjustments are money that already went out; the run that records them stays.
+    const paidAdjustments = run.is_test ? 0 : await this.adjustments.countPaid(id, undefined);
+    if (paidAdjustments > 0) {
+      throw new BadRequestException(
+        `This payroll run has ${paidAdjustments} adjustment(s) already paid and cannot be deleted. A super admin can undo those payments first.`,
+      );
+    }
     // TAFSD-726: adjustments due in this run wait for the cycle's next run.
     await this.prisma.$transaction([
       this.adjustments.unbindFromRun(id, undefined),
@@ -3706,7 +3740,10 @@ export class PayrollService {
    * whether it's paid. The reason is an internal note and is left out.
    */
   private async staffAdjustments(runIds: number[], employeeId: number) {
-    const byRun = new Map<number, { kind: PayrollAdjustmentKind; label: string; amount: number; paid: boolean; paid_at: string | null }[]>();
+    const byRun = new Map<
+      number,
+      { kind: PayrollAdjustmentKind; label: string; amount: number; paid: boolean; paid_at: string | null; paid_via: PayrollAdjustmentPaidVia | null }[]
+    >();
     if (runIds.length === 0) return byRun;
     const rows = await this.prisma.payroll_adjustments.findMany({
       where: {
@@ -3724,6 +3761,7 @@ export class PayrollService {
         amount: Number(a.amount),
         paid: a.status === PayrollAdjustmentStatus.PAID,
         paid_at: a.paid_at?.toISOString() ?? null,
+        paid_via: a.paid_via,
       });
       byRun.set(a.payroll_run_id!, bucket);
     }
@@ -4288,6 +4326,7 @@ export class PayrollService {
           label: ADJUSTMENT_KIND_LABEL[a.kind],
           amount: Number(a.amount),
           carriedIn: a.created_on_run_id !== null && a.created_on_run_id !== runId,
+          note: a.paid_via ? `paid ${paidOutsideText(a)}` : undefined,
         })),
         netPaid: Number(new Prisma.Decimal(settlement.net_paid).plus(adjustmentsTotal)),
         settledAt: settlement.settled_at.toLocaleDateString(),
@@ -4323,6 +4362,8 @@ export class PayrollService {
   async addAdjustment(runId: number, employeeId: number, dto: CreatePayrollAdjustmentDto, user: IJwtStaffPayload) {
     const run = await this.adjustmentRun(runId, employeeId, user);
     await this.adjustments.create(run, employeeId, dto, user);
+    // TAFSD-742: recorded as already paid, so it's on the payslip now.
+    if (dto.paid_outside) await this.regeneratePayslip(runId, employeeId, user, true);
     return this.getRun(runId, user);
   }
 
@@ -4344,9 +4385,9 @@ export class PayrollService {
     return this.getRun(runId, user);
   }
 
-  async markAdjustmentPaid(runId: number, employeeId: number, id: number, user: IJwtStaffPayload) {
+  async markAdjustmentPaid(runId: number, employeeId: number, id: number, dto: MarkAdjustmentPaidDto, user: IJwtStaffPayload) {
     const run = await this.adjustmentRun(runId, employeeId, user);
-    await this.adjustments.markPaid(run, employeeId, id, user);
+    await this.adjustments.markPaid(run, employeeId, id, user, dto.paid_outside);
     await this.regeneratePayslip(runId, employeeId, user, true);
     return this.getRun(runId, user);
   }
@@ -4374,8 +4415,11 @@ export class PayrollService {
   /** Returns the run it was changed from (refreshed), or null when the employee has no payroll yet. */
   async changeNpd(employeeId: number, dto: ChangeNpdDto, user: IJwtStaffPayload) {
     await this.assertNpdRunVisible(dto.run_id, user);
+    if (dto.paid_outside) assertMayRecordPaid(user);
     const runId = await this.securityDeposits.changeRate(employeeId, dto, user);
     if (runId !== null) await this.recomputeRunStatus(runId);
+    // TAFSD-742: a give-back already sent outside payroll is paid, so it's on the payslip now.
+    if (runId !== null && dto.paid_outside) await this.regeneratePayslip(runId, employeeId, user, true);
     return runId !== null ? this.getRun(runId, user) : null;
   }
 

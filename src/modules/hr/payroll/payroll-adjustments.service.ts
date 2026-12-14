@@ -1,11 +1,13 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { PayrollAdjustmentKind, PayrollAdjustmentStatus, Prisma, payroll_adjustments } from '@prisma/client';
+import { PayrollAdjustmentKind, PayrollAdjustmentPaidVia, PayrollAdjustmentStatus, Prisma, payroll_adjustments } from '@prisma/client';
 import { PrismaService } from '../../../../prisma/prisma.service';
 import { AuditLogsService } from '../../audit-logs/audit-logs.service';
 import { auditActorLabel } from '../../../common/utils/audit-actor.util';
 import { isSuperAdmin } from '../../../common/auth/super-admin';
 import type { IJwtStaffPayload } from '../../auth/interfaces/jwt-payload.interface';
-import { CreatePayrollAdjustmentDto, UpdatePayrollAdjustmentDto } from './dto/payroll-adjustment.dto';
+import { pktDateKey } from '../../../common/utils/pkt-time.util';
+import { actionsCover } from '../../access/tiles.manifest';
+import { CreatePayrollAdjustmentDto, PaidOutsideDto, UpdatePayrollAdjustmentDto } from './dto/payroll-adjustment.dto';
 
 type Tx = Prisma.TransactionClient;
 type Client = Tx | PrismaService;
@@ -41,6 +43,40 @@ export function cycleMonthLabel(cycleStart: Date): string {
 
 function sameDay(a: Date, b: Date): boolean {
   return a.toISOString().slice(0, 10) === b.toISOString().slice(0, 10);
+}
+
+export const PAID_VIA_LABEL: Record<PayrollAdjustmentPaidVia, string> = {
+  IBFT: 'IBFT',
+  CASH: 'cash',
+  CHEQUE: 'cheque',
+};
+
+/** "by IBFT on 2026-12-05, ref 4471" */
+export function paidOutsideText(a: { paid_via: PayrollAdjustmentPaidVia | null; paid_at: Date | null; paid_reference: string | null }): string {
+  if (!a.paid_via) return '';
+  const on = a.paid_at ? ` on ${pktDateKey(a.paid_at)}` : '';
+  return `by ${PAID_VIA_LABEL[a.paid_via]}${on}${a.paid_reference ? `, ref ${a.paid_reference}` : ''}`;
+}
+
+/**
+ * TAFSD-742: recording money as already paid is paying it, so it needs the
+ * same grant as Mark paid (hr.payroll#disburse), whichever action records it.
+ */
+export function assertMayRecordPaid(user: IJwtStaffPayload): void {
+  if (isSuperAdmin(user)) return;
+  if (!actionsCover(new Set(user.actions ?? []), 'hr.payroll#disburse')) {
+    throw new ForbiddenException('Recording a payment needs the payroll "Mark paid" (disburse) permission.');
+  }
+}
+
+/** The date it was sent, stored at midday Pakistan time so it reads the same day everywhere. */
+function paidOutsideData(p: PaidOutsideDto) {
+  const at = new Date(`${p.paid_on}T12:00:00+05:00`);
+  if (Number.isNaN(at.getTime()) || pktDateKey(at) !== p.paid_on) {
+    throw new BadRequestException(`${p.paid_on} is not a real date.`);
+  }
+  if (p.paid_on > pktDateKey()) throw new BadRequestException('The date it was sent cannot be in the future.');
+  return { paid_at: at, paid_via: p.paid_via, paid_reference: p.reference?.trim() || null };
 }
 
 function signed(amount: Prisma.Decimal | number): string {
@@ -116,6 +152,7 @@ export class PayrollAdjustmentsService {
       select: {
         net_pay: true,
         disbursed_at: true,
+        finalized_at: true,
         employee_profiles: { select: { full_name: true, employee_code: true } },
       },
     });
@@ -159,11 +196,26 @@ export class PayrollAdjustmentsService {
     opts: { tx?: Tx; depositTransactionId?: number } = {},
   ) {
     if (run.is_test) throw new BadRequestException('Adjustments are not available on test runs.');
+    // TAFSD-742: NPD only goes back through Change NPD, which lowers the deposit too.
+    if (dto.kind === PayrollAdjustmentKind.NPD_RETURN && opts.depositTransactionId === undefined) {
+      throw new BadRequestException('To give NPD back, use Change NPD so the security deposit goes down as well.');
+    }
     const line = await this.lineOf(run.id, employeeId, opts.tx ?? this.prisma);
     if (!line) throw new NotFoundException(`Payroll line for employee ${employeeId} not found on run ${run.id}`);
     const amount = new Prisma.Decimal(dto.amount).toDecimalPlaces(2);
     const reason = dto.reason.trim();
     const label = this.employeeLabel(employeeId, line.employee_profiles);
+    const outside = dto.paid_outside ? paidOutsideData(dto.paid_outside) : null;
+    if (outside) {
+      assertMayRecordPaid(user);
+      if (dto.apply_in !== 'THIS_RUN') {
+        throw new BadRequestException('Money already paid outside payroll is recorded in this payroll, not the next one.');
+      }
+      // A draft line can still be excluded or its run deleted; real money shouldn't hang off it.
+      if (!line.finalized_at) {
+        throw new BadRequestException("Finalize this employee's line first, then record what was paid outside payroll.");
+      }
+    }
 
     const body = async (tx: Tx) => {
       const base = {
@@ -175,6 +227,19 @@ export class PayrollAdjustmentsService {
         deposit_transaction_id: opts.depositTransactionId ?? null,
         created_by: user.sub,
       };
+      if (outside) {
+        return tx.payroll_adjustments.create({
+          data: {
+            ...base,
+            payroll_run_id: run.id,
+            apply_period_start: run.period_start,
+            status: PayrollAdjustmentStatus.PAID,
+            paid_by: user.sub,
+            paid_with_line: false,
+            ...outside,
+          },
+        });
+      }
       if (dto.apply_in === 'THIS_RUN') {
         if (amount.isNegative() && !line.disbursed_at) {
           const room = await this.roomOnLine(run.id, employeeId, line.net_pay, tx);
@@ -208,7 +273,11 @@ export class PayrollAdjustmentsService {
       'ADJUSTMENT_ADDED',
       auditActorLabel(user),
       `${ADJUSTMENT_KIND_LABEL[dto.kind]} ${signed(amount)} for ${label}, ${
-        dto.apply_in === 'THIS_RUN' ? 'in this payroll' : `carried to the ${cycleMonthLabel(created.apply_period_start)} payroll`
+        outside
+          ? `already ${amount.isNegative() ? 'recovered' : 'paid'} outside payroll ${paidOutsideText(created)}`
+          : dto.apply_in === 'THIS_RUN'
+            ? 'in this payroll'
+            : `carried to the ${cycleMonthLabel(created.apply_period_start)} payroll`
       }. Reason: ${reason}`,
     );
     return created;
@@ -233,6 +302,9 @@ export class PayrollAdjustmentsService {
       }
     }
     const kind = dto.kind ?? adj.kind;
+    if (kind !== adj.kind && (kind === PayrollAdjustmentKind.NPD_RETURN || adj.deposit_transaction_id)) {
+      throw new BadRequestException('An NPD return is made and changed through Change NPD, so the security deposit stays in step.');
+    }
     const reason = dto.reason?.trim() || adj.reason;
     const updated = await this.prisma.payroll_adjustments.update({ where: { id }, data: { amount, kind, reason } });
 
@@ -279,25 +351,40 @@ export class PayrollAdjustmentsService {
   }
 
   /** Mark one adjustment paid (or recovered) on its own: for a line whose salary was already paid. */
-  async markPaid(run: AdjustmentRunRef, employeeId: number, id: number, user: IJwtStaffPayload) {
+  async markPaid(run: AdjustmentRunRef, employeeId: number, id: number, user: IJwtStaffPayload, paidOutside?: PaidOutsideDto) {
     const adj = await this.findOnRun(run, employeeId, id);
     if (adj.status !== PayrollAdjustmentStatus.APPLIED || adj.payroll_run_id !== run.id) {
       throw new BadRequestException('Only an adjustment that is due in this payroll can be marked paid.');
     }
+    const outside = paidOutside ? paidOutsideData(paidOutside) : null;
     const line = await this.lineOf(run.id, employeeId, this.prisma);
-    if (!line?.disbursed_at) {
+    // TAFSD-742: money sent outside payroll can be recorded before the salary is paid, once the line is final.
+    if (outside) {
+      if (!line?.finalized_at) {
+        throw new BadRequestException("Finalize this employee's line first, then record what was paid outside payroll.");
+      }
+    } else if (!line?.disbursed_at) {
       throw new BadRequestException("This adjustment is paid together with the salary. Settle the employee's payment instead.");
     }
     const paid = await this.prisma.payroll_adjustments.update({
       where: { id },
-      data: { status: PayrollAdjustmentStatus.PAID, paid_at: new Date(), paid_by: user.sub, paid_with_line: false },
+      data: {
+        status: PayrollAdjustmentStatus.PAID,
+        paid_at: new Date(),
+        paid_by: user.sub,
+        paid_with_line: false,
+        ...(outside ?? {}),
+      },
     });
+    const verb = new Prisma.Decimal(adj.amount).isNegative() ? 'recovered' : 'paid';
     this.log(
       run.id,
       employeeId,
       'ADJUSTMENT_PAID',
       auditActorLabel(user),
-      `${ADJUSTMENT_KIND_LABEL[adj.kind]} ${signed(adj.amount)} ${new Prisma.Decimal(adj.amount).isNegative() ? 'recovered' : 'paid'} separately from the salary.`,
+      `${ADJUSTMENT_KIND_LABEL[adj.kind]} ${signed(adj.amount)} ${
+        outside ? `${verb} outside payroll ${paidOutsideText(paid)}` : `${verb} separately from the salary`
+      }.`,
     );
     return paid;
   }
@@ -312,7 +399,7 @@ export class PayrollAdjustmentsService {
     }
     const undone = await this.prisma.payroll_adjustments.update({
       where: { id },
-      data: { status: PayrollAdjustmentStatus.APPLIED, paid_at: null, paid_by: null },
+      data: { status: PayrollAdjustmentStatus.APPLIED, paid_at: null, paid_by: null, paid_via: null, paid_reference: null },
     });
     this.log(
       run.id,
@@ -400,6 +487,13 @@ export class PayrollAdjustmentsService {
       if (room !== null) room = room.plus(amount);
       this.log(run.id, employeeId, 'ADJUSTMENT_APPLIED', actor, `${ADJUSTMENT_KIND_LABEL[adj.kind]} ${signed(amount)} carried in. Reason: ${adj.reason}`);
     }
+  }
+
+  /** TAFSD-742: paid adjustments on a line (or a whole run): it can't be excluded or deleted while there are any. */
+  countPaid(runId: number, employeeId: number | undefined, client: Client = this.prisma): Promise<number> {
+    return client.payroll_adjustments.count({
+      where: { payroll_run_id: runId, status: PayrollAdjustmentStatus.PAID, ...(employeeId !== undefined ? { employee_id: employeeId } : {}) },
+    });
   }
 
   /** The salary was just paid: the line's unpaid adjustments go with it. */

@@ -123,7 +123,7 @@ describe('create', () => {
   it("next payroll: waits as PENDING when next month's run doesn't exist", async () => {
     const db = fakeDb({ lines: [line(10)], runs: [OCT] });
     const { svc } = build(db);
-    const adj = await svc.create(OCT, 9, { amount: 12000, kind: 'NPD_RETURN', reason: 'npd', apply_in: 'NEXT_RUN' } as any, hr);
+    const adj = await svc.create(OCT, 9, { amount: 12000, kind: 'OVERTIME', reason: 'ot', apply_in: 'NEXT_RUN' } as any, hr);
     expect(adj).toEqual(expect.objectContaining({ status: 'PENDING', payroll_run_id: null }));
     expect(adj.apply_period_start).toEqual(NOV_START);
   });
@@ -132,7 +132,7 @@ describe('create', () => {
     const NOV = { id: 11, period_start: NOV_START, period_end: new Date('2026-11-25'), is_test: false };
     const db = fakeDb({ lines: [line(10), line(11)], runs: [OCT, NOV] });
     const { svc } = build(db);
-    const adj = await svc.create(OCT, 9, { amount: 12000, kind: 'NPD_RETURN', reason: 'npd', apply_in: 'NEXT_RUN' } as any, hr);
+    const adj = await svc.create(OCT, 9, { amount: 12000, kind: 'OVERTIME', reason: 'ot', apply_in: 'NEXT_RUN' } as any, hr);
     expect(adj).toEqual(expect.objectContaining({ status: 'APPLIED', payroll_run_id: 11, created_on_run_id: 10 }));
   });
 
@@ -237,5 +237,91 @@ describe('paying', () => {
     await svc.unbindFromRun(10, undefined, db);
     expect(db.adjustments[0]).toEqual(expect.objectContaining({ status: 'PENDING', payroll_run_id: null }));
     expect(db.adjustments[0].apply_period_start).toEqual(OCT.period_start);
+  });
+});
+
+// TAFSD-742: money already sent outside payroll (IBFT, cash, cheque).
+describe('paid outside payroll', () => {
+  const finalized = (extra: Row = {}) => line(10, { finalized_at: new Date('2026-10-27'), ...extra });
+  const ibft = { paid_on: '2026-11-05', paid_via: 'IBFT', reference: ' TX-4471 ' };
+  const clerk = { sub: 'u-clerk', username: 'clerk', role: 'HR_MANAGER', actions: ['hr.payroll#adjust', 'hr.payroll#disburse'] } as any;
+
+  it('is saved as paid in one step, on the day it was sent', async () => {
+    const db = fakeDb({ lines: [finalized({ disbursed_at: new Date('2026-10-30') })], runs: [OCT] });
+    const { svc, log } = build(db);
+    const adj = await svc.create(
+      OCT,
+      9,
+      { amount: 2500, kind: 'DEDUCTION_CORRECTION', reason: 'break false positive', apply_in: 'THIS_RUN', paid_outside: ibft } as any,
+      clerk,
+    );
+    expect(adj).toEqual(
+      expect.objectContaining({ status: 'PAID', paid_with_line: false, paid_via: 'IBFT', paid_reference: 'TX-4471', paid_by: 'u-clerk' }),
+    );
+    expect(adj.paid_at.toISOString()).toBe('2026-11-05T07:00:00.000Z');
+    expect(log.mock.calls[0][0].note).toMatch(/already paid outside payroll by IBFT on 2026-11-05, ref TX-4471/);
+  });
+
+  it('is never paid again with the salary or by Disburse All', async () => {
+    const db = fakeDb({ lines: [finalized()], runs: [OCT] });
+    const { svc } = build(db);
+    await svc.create(OCT, 9, { amount: 2500, kind: 'OTHER', reason: 'x', apply_in: 'THIS_RUN', paid_outside: ibft } as any, clerk);
+    await svc.payWithLine(10, [9], new Date('2026-11-10'), 'u-other');
+    await svc.payOutstandingOnPaidLines(10, [9], new Date('2026-11-10'), 'u-other');
+    expect(db.adjustments[0]).toEqual(expect.objectContaining({ paid_by: 'u-clerk', paid_with_line: false }));
+    expect(db.adjustments[0].paid_at.toISOString()).toBe('2026-11-05T07:00:00.000Z');
+    // Undo payment only takes back what was paid with the salary.
+    await svc.unpayWithLine(10, 9);
+    expect(db.adjustments[0].status).toBe('PAID');
+  });
+
+  it('needs the line finalized, this payroll, a real past date, and the disburse grant', async () => {
+    const draft = fakeDb({ lines: [line(10)], runs: [OCT] });
+    await expect(
+      build(draft).svc.create(OCT, 9, { amount: 100, kind: 'OTHER', reason: 'x', apply_in: 'THIS_RUN', paid_outside: ibft } as any, clerk),
+    ).rejects.toThrow(/Finalize/);
+
+    const db = fakeDb({ lines: [finalized()], runs: [OCT] });
+    const { svc } = build(db);
+    const make = (paid_outside: Row, apply_in = 'THIS_RUN', user = clerk) =>
+      svc.create(OCT, 9, { amount: 100, kind: 'OTHER', reason: 'x', apply_in, paid_outside } as any, user);
+    await expect(make(ibft, 'NEXT_RUN')).rejects.toThrow(/this payroll/);
+    await expect(make({ ...ibft, paid_on: '2099-01-01' })).rejects.toThrow(/future/);
+    await expect(make({ ...ibft, paid_on: '2026-02-30' })).rejects.toThrow(/not a real date/);
+    await expect(make(ibft, 'THIS_RUN', { ...clerk, actions: ['hr.payroll#adjust'] })).rejects.toThrow(/disburse/);
+    expect(db.adjustments).toHaveLength(0);
+  });
+
+  it('mark paid records the real date and method, even before the salary is paid', async () => {
+    const db = fakeDb({ lines: [finalized()], runs: [OCT] });
+    const { svc } = build(db);
+    const adj = await svc.create(OCT, 9, { amount: 900, kind: 'OTHER', reason: 'x', apply_in: 'THIS_RUN' } as any, hr);
+    const paid = await svc.markPaid(OCT, 9, adj.id, hr, { paid_on: '2026-11-01', paid_via: 'CASH' } as any);
+    expect(paid).toEqual(expect.objectContaining({ status: 'PAID', paid_via: 'CASH', paid_reference: null }));
+    expect(paid.paid_at.toISOString().slice(0, 10)).toBe('2026-11-01');
+
+    // A super admin undoing it clears how it was paid.
+    await svc.undoPaid(OCT, 9, adj.id, 'wrong employee', admin);
+    expect(db.adjustments[0]).toEqual(expect.objectContaining({ status: 'APPLIED', paid_via: null, paid_reference: null, paid_at: null }));
+  });
+
+  it('NPD is only given back through Change NPD', async () => {
+    const db = fakeDb({ lines: [finalized()], runs: [OCT] });
+    const { svc } = build(db);
+    await expect(
+      svc.create(OCT, 9, { amount: 500, kind: 'NPD_RETURN', reason: 'x', apply_in: 'THIS_RUN', paid_outside: ibft } as any, clerk),
+    ).rejects.toThrow(/Change NPD/);
+    const adj = await svc.create(OCT, 9, { amount: 500, kind: 'OTHER', reason: 'x', apply_in: 'THIS_RUN' } as any, hr);
+    await expect(svc.update(OCT, 9, adj.id, { kind: 'NPD_RETURN', edit_reason: 'y' } as any, hr)).rejects.toThrow(/Change NPD/);
+  });
+
+  it('countPaid sees only paid adjustments', async () => {
+    const db = fakeDb({ lines: [finalized()], runs: [OCT] });
+    const { svc } = build(db);
+    db.payroll_adjustments.count = jest.fn(async ({ where }: any) => db.adjustments.filter((a: Row) => a.status === where.status && a.payroll_run_id === where.payroll_run_id).length);
+    await svc.create(OCT, 9, { amount: 900, kind: 'OTHER', reason: 'x', apply_in: 'THIS_RUN' } as any, hr);
+    expect(await svc.countPaid(10, 9)).toBe(0);
+    await svc.create(OCT, 9, { amount: 500, kind: 'OTHER', reason: 'x', apply_in: 'THIS_RUN', paid_outside: ibft } as any, clerk);
+    expect(await svc.countPaid(10, 9)).toBe(1);
   });
 });
