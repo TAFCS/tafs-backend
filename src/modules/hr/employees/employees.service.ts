@@ -14,6 +14,7 @@ import { Type } from 'class-transformer';
 import type { IJwtStaffPayload } from '../../auth/interfaces/jwt-payload.interface';
 import {
   composeEmployeeCode,
+  employeeCodePatternsFromDigits,
   parseEmployeeCode,
   resolveEmployeeCodeFields,
   resolveEmployeeCampusPrefix,
@@ -1997,27 +1998,8 @@ export class EmployeesService {
     const isNumeric = /^\d+$/.test(trimmed);
     const results: { id: number; full_name: string | null; employee_code: string | null }[] = [];
 
-    // Helper: generate code patterns from raw PIN digits (e.g. 40050117 -> '04-0050117', 300648 -> '03-00648', 30049 -> '03-0049')
-    const codePatterns: string[] = [];
-    if (isNumeric) {
-      if (trimmed.length >= 5) {
-        const rawDep = trimmed.substring(0, 2);
-        const rawNum = trimmed.substring(2);
-        let convDep = rawDep;
-        if (rawDep.endsWith('0')) {
-          convDep = '0' + rawDep[0];
-        }
-        codePatterns.push(`${convDep}-${rawNum}`);
-        codePatterns.push(`${convDep}-${rawNum.padStart(4, '0')}`);
-        codePatterns.push(`${rawDep}-${rawNum}`);
-      }
-      if (trimmed.length >= 4) {
-        const singleDep = '0' + trimmed[0];
-        const rest = trimmed.substring(1);
-        codePatterns.push(`${singleDep}-${rest}`);
-        codePatterns.push(`${singleDep}-${rest.padStart(4, '0')}`);
-      }
-    }
+    // Code patterns from raw PIN digits (e.g. 40050117 -> '04-0050117', 300648 -> '03-00648', 30049 -> '03-0049')
+    const codePatterns = employeeCodePatternsFromDigits(trimmed);
 
     // An id past INT4 can't exist, and Prisma throws (500) binding it (TAFSD-326).
     if (isNumeric && Number(trimmed) <= INT4_MAX) {

@@ -182,6 +182,14 @@ export class ListPayrollRunsQueryDto {
 }
 
 /** TAFSD-641: GET hr/payroll/runs/search-simple. */
+/** TAFSD-738: GET /hr/payroll/runs/:id/search-simple. An empty q returns []. */
+export class SearchPayrollRunLinesQueryDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  q?: string;
+}
+
 export class SearchPayrollRunsQueryDto {
   @IsOptional()
   @IsString()

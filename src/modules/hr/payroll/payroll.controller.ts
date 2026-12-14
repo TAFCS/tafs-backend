@@ -12,7 +12,7 @@ import type { IJwtStaffPayload } from '../../auth/interfaces/jwt-payload.interfa
 import { createApiResponse } from '../../../utils/serializer.util';
 import { PayrollService } from './payroll.service';
 import { ChangeNpdDto, CreatePayrollAdjustmentDto, NpdChangePreviewQueryDto, PayrollAdjustmentReasonDto, UpdatePayrollAdjustmentDto } from './dto/payroll-adjustment.dto';
-import { GenerateCustomPayrollRunDto, GeneratePayrollRunDto, ListPayrollRunsQueryDto, RenamePayrollRunDto, SearchPayrollRunsQueryDto } from './dto/payroll.dto';
+import { GenerateCustomPayrollRunDto, GeneratePayrollRunDto, ListPayrollRunsQueryDto, RenamePayrollRunDto, SearchPayrollRunLinesQueryDto, SearchPayrollRunsQueryDto } from './dto/payroll.dto';
 import { BulkStatutoryWaiversDto, DecidePayrollFlagDto, SetDeductionWaiversDto, DisbursePayrollLineDto, ExcludePayrollLineDto, SetFullPayDto, SetStatutoryWaiversDto, SettlePayrollLineDto, UndoPayrollPaymentDto } from './dto/payroll-self.dto';
 
 @ApiTags('HR Payroll')
@@ -55,6 +55,20 @@ export class PayrollController {
   async searchSimple(@Query() query: SearchPayrollRunsQueryDto, @CurrentUser() user: IJwtStaffPayload) {
     const data = await this.payrollService.searchSimple(query, user);
     return createApiResponse(data, HttpStatus.OK, 'Payroll runs found');
+  }
+
+  // TAFSD-738: the run page's search box. Employees on this run only, by name,
+  // code, CNIC or device PIN; same guards as opening the run.
+  @Get(':id/search-simple')
+  @CheckPolicies((ability) => ability.can(Action.Read, 'Payroll'))
+  @RequireAction('hr.payroll#view')
+  async searchRunLines(
+    @Param('id', ParseIntPipe) id: number,
+    @Query() query: SearchPayrollRunLinesQueryDto,
+    @CurrentUser() user: IJwtStaffPayload,
+  ) {
+    const data = await this.payrollService.searchRunLines(id, query.q, user);
+    return createApiResponse(data, HttpStatus.OK, 'Employees on this run found');
   }
 
   @Get(':id')

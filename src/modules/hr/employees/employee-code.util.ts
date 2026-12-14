@@ -136,3 +136,33 @@ export function resolveEmployeeCodeFields(input: {
     employee_code_number: null,
   };
 }
+
+/**
+ * Employee code fragments to look for when someone types raw digits, such as a
+ * device PIN: 40050117 -> '04-0050117', 300648 -> '03-00648', 30049 -> '03-0049'.
+ * Shared by every employee search so a PIN finds the same person everywhere
+ * (EmployeesService.searchSimple, the payroll run search, TAFSD-738).
+ */
+export function employeeCodePatternsFromDigits(digits: string): string[] {
+  const trimmed = (digits || '').trim();
+  if (!/^\d+$/.test(trimmed)) return [];
+  const codePatterns: string[] = [];
+  if (trimmed.length >= 5) {
+    const rawDep = trimmed.substring(0, 2);
+    const rawNum = trimmed.substring(2);
+    let convDep = rawDep;
+    if (rawDep.endsWith('0')) {
+      convDep = '0' + rawDep[0];
+    }
+    codePatterns.push(`${convDep}-${rawNum}`);
+    codePatterns.push(`${convDep}-${rawNum.padStart(4, '0')}`);
+    codePatterns.push(`${rawDep}-${rawNum}`);
+  }
+  if (trimmed.length >= 4) {
+    const singleDep = '0' + trimmed[0];
+    const rest = trimmed.substring(1);
+    codePatterns.push(`${singleDep}-${rest}`);
+    codePatterns.push(`${singleDep}-${rest.padStart(4, '0')}`);
+  }
+  return codePatterns;
+}

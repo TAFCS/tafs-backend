@@ -1,5 +1,6 @@
 import { PeriodTimingsRow, coveringPeriodIndex, scheduleFromSnapshot, timingsOnDate } from '../employees/timings-history.util';
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { employeeCodePatternsFromDigits } from '../employees/employee-code.util';
 import ExcelJS from 'exceljs';
 import { AttendanceSource, CheckInSource, Prisma, PayrollAdjustmentKind, PayrollAdjustmentStatus, PayrollRunKind, PayrollRunStatus, OvertimeRateType, PayrollFlagType, PayrollFlagStatus, StaffAttendanceStatus, attendance_staff_daily, zk_attendance_scans } from '@prisma/client';
 import { PrismaService } from '../../../../prisma/prisma.service';
@@ -3108,6 +3109,57 @@ export class PayrollService {
       take: 20,
     });
     return runs;
+  }
+
+  /**
+   * TAFSD-738: find employees on ONE run, for the run page's search box.
+   * Matches what people type: name, employee code, CNIC (with or without
+   * dashes) and raw device PIN digits (rebuilt into code patterns, the same
+   * way as the employee search). Only that run's lines are searched, and the
+   * run must be one the caller may open, so it shows nothing the run page
+   * doesn't. An empty q returns []. Returns a small projection, not lines.
+   */
+  async searchRunLines(runId: number, q: string | undefined, user: IJwtStaffPayload) {
+    const run = await this.prisma.payroll_runs.findUnique({
+      where: { id: runId },
+      select: { id: true, campus_id: true },
+    });
+    if (!run || !this.canSeeRun(user, run.campus_id)) {
+      throw new NotFoundException(`Payroll run ${runId} not found`);
+    }
+    const term = (q ?? '').trim();
+    if (!term) return [];
+
+    const contains = (value: string) => ({ contains: value, mode: Prisma.QueryMode.insensitive });
+    const digits = term.replace(/[\s-]/g, '');
+    const match: Prisma.employee_profilesWhereInput[] = [
+      { full_name: contains(term) },
+      { employee_code: contains(term) },
+      { cnic: contains(term) },
+    ];
+    if (/^\d+$/.test(digits)) {
+      for (const pattern of employeeCodePatternsFromDigits(digits)) {
+        match.push({ employee_code: contains(pattern) });
+      }
+      // CNICs are stored as 12345-1234567-1; people often type the 13 digits.
+      if (digits.length === 13) {
+        match.push({ cnic: contains(`${digits.slice(0, 5)}-${digits.slice(5, 12)}-${digits.slice(12)}`) });
+      }
+    }
+
+    const lines = await this.prisma.payroll_run_lines.findMany({
+      where: { payroll_run_id: run.id, employee_profiles: { OR: match } },
+      select: {
+        employee_id: true,
+        employee_profiles: { select: { full_name: true, employee_code: true } },
+      },
+      orderBy: { employee_profiles: { full_name: 'asc' } },
+    });
+    return lines.map((l) => ({
+      employee_id: l.employee_id,
+      full_name: l.employee_profiles?.full_name ?? null,
+      employee_code: l.employee_profiles?.employee_code ?? null,
+    }));
   }
 
   /** TAFSD-726: an adjustment as the API returns it. */
