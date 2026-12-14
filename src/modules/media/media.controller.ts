@@ -214,6 +214,25 @@ export class MediaController {
     return this.mediaService.getStudentPhotoHistory(cc);
   }
 
+  // TAFSD-737: a previous photo can be deleted from the progression, for
+  // real (row and stored file). SUPER_ADMIN only: it can't be undone. The
+  // current photo is refused in the service.
+  @Delete('student/:cc/photo-history/:id')
+  @ApiBearerAuth()
+  @UseGuards(JwtStaffGuard)
+  @ApiOperation({ summary: 'Delete a previous photo from a student\'s photo history' })
+  async deletePreviousStudentPhoto(
+    @Param('cc', ParseIntPipe) cc: number,
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() user: IJwtStaffPayload,
+  ) {
+    if (!isSuperAdmin(user)) {
+      throw new ForbiddenException('Only a super admin can delete a previous photo.');
+    }
+    await this.assertStudentAccess(user, cc, false);
+    return this.mediaService.deletePreviousStudentPhoto(cc, id, actorOf(user));
+  }
+
   @Post('guardian/:id/photo')
   @UseGuards(JwtStaffOrParentGuard)
   @ApiOperation({ summary: 'Upload guardian photo' })

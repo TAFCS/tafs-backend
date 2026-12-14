@@ -231,6 +231,19 @@ export class StorageService {
     }
 
     /**
+     * The storage key behind a public URL this service handed out, or null
+     * when the URL is not one of ours (another host, or empty). Pair it with
+     * `deleteByKey` when a failed delete must stop the caller (TAFSD-737).
+     */
+    keyForPublicUrl(url: string | null | undefined): string | null {
+        if (!url) return null;
+        const prefix = `${this.cdnEndpoint}/`;
+        if (!url.startsWith(prefix)) return null;
+        const key = url.slice(prefix.length).replace(/^\/+/, '');
+        return key || null;
+    }
+
+    /**
      * Delete an object from DigitalOcean Spaces by its full CDN/public URL.
      * Silently ignores errors (best-effort cleanup).
      */

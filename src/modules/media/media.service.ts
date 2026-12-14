@@ -1,4 +1,9 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  InternalServerErrorException,
+  NotFoundException,
+} from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { StorageService } from '../../common/storage/storage.service';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
@@ -255,6 +260,91 @@ export class MediaService {
     }
 
     return rows;
+  }
+
+  /**
+   * Delete one PREVIOUS photo from a student's photo progression (TAFSD-737).
+   *
+   * - The current photo can't go: not the one on the student record, and not
+   *   the newest history row, which the progression shows as current.
+   * - Delete is a real delete: the history row goes, and so does the stored
+   *   file. The two go together; if storage refuses, the row stays and the
+   *   caller is told nothing changed.
+   * - The file is kept only when another record still points at it, so that
+   *   record doesn't lose its photo. Older uploads used fixed keys that were
+   *   overwritten in place, so two history rows can share one URL.
+   */
+  async deletePreviousStudentPhoto(cc: number, historyId: number, removedBy: string) {
+    const row = await this.prisma.student_photo_history.findFirst({
+      where: { id: historyId, student_id: cc },
+    });
+    if (!row) throw new NotFoundException(`Photo #${historyId} not found for CC ${cc}`);
+
+    const student = await this.prisma.students.findUnique({
+      where: { cc },
+      select: { full_name: true, photograph_url: true, photo_blue_bg_url: true },
+    });
+    if (!student) throw new NotFoundException(`Student with CC ${cc} not found`);
+
+    const newest = await this.prisma.student_photo_history.findFirst({
+      where: { student_id: cc },
+      orderBy: [{ uploaded_at: 'desc' }, { id: 'desc' }],
+      select: { id: true },
+    });
+    if (
+      row.id === newest?.id ||
+      row.url === student.photograph_url ||
+      row.url === student.photo_blue_bg_url
+    ) {
+      throw new BadRequestException(
+        "This is the student's current photo. Only previous photos can be deleted.",
+      );
+    }
+
+    const [otherRows, studentRefs, guardianRefs, admissionRefs] = await Promise.all([
+      this.prisma.student_photo_history.count({ where: { url: row.url, id: { not: row.id } } }),
+      this.prisma.students.count({
+        where: { OR: [{ photograph_url: row.url }, { photo_blue_bg_url: row.url }] },
+      }),
+      this.prisma.guardians.count({ where: { photo_url: row.url } }),
+      this.prisma.unconfirmed_admissions.count({ where: { photograph_url: row.url } }),
+    ]);
+    const stillUsed = otherRows + studentRefs + guardianRefs + admissionRefs > 0;
+    const key = stillUsed ? null : this.storage.keyForPublicUrl(row.url);
+
+    await this.prisma.$transaction(
+      async (tx) => {
+        await tx.student_photo_history.delete({ where: { id: row.id } });
+        if (key) {
+          try {
+            await this.storage.deleteByKey(key);
+          } catch {
+            throw new InternalServerErrorException(
+              'The photo file could not be deleted from storage, so nothing was changed. Try again.',
+            );
+          }
+        }
+      },
+      { timeout: 20_000 },
+    );
+
+    const fileNote = key
+      ? 'The stored file was deleted.'
+      : stillUsed
+        ? 'The stored file was kept because another record still uses it.'
+        : 'The file is not in school storage, so only the record was removed.';
+    await this.auditLogs.log({
+      entity_type: 'STUDENT',
+      entity_id: String(cc),
+      action: 'DELETED',
+      field: 'photo_history',
+      old_value: row.url,
+      changed_by: removedBy,
+      student_id: cc,
+      note: `Deleted a previous photo (uploaded ${row.uploaded_at.toISOString().slice(0, 10)}) from the photo progression of CC ${cc} (${student.full_name || 'N/A'}). ${fileNote}`,
+    });
+
+    return { id: row.id, file_deleted: !!key, file_kept_in_use: stillUsed };
   }
 
   async uploadGuardianPhoto(id: number, file: Express.Multer.File, isTemp = false, uploadedBy = 'system') {
