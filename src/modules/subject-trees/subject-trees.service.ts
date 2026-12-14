@@ -30,6 +30,7 @@ import {
   CopyYearDto,
   CreateNodeDto,
   CreateTreeDto,
+  MoveNodeDto,
   NodeCodeDto,
   NodeSettingsDto,
   OptionGroupDto,
@@ -38,6 +39,26 @@ import {
 } from './subject-trees.dto';
 
 type Tx = Prisma.TransactionClient;
+
+type MatchRow = {
+  id: number;
+  parent_id: number | null;
+  subject_id: number | null;
+  paper_name: string | null;
+  template_node_id: number | null;
+  is_removed: boolean;
+  sort_order: number;
+  overridden_fields: string[];
+};
+type TreeRows = { kind: SubjectTreeKind; rows: MatchRow[] };
+type SpreadTarget = { id: number; kind: SubjectTreeKind; label: string };
+
+/** The settings without the list of other classes. */
+function withoutAlso<T extends { also_tree_ids?: number[] }>(dto: T): T {
+  const out = { ...dto };
+  delete out.also_tree_ids;
+  return out;
+}
 
 /**
  * Building or changing a tree writes one row per node, and a template change
@@ -221,6 +242,14 @@ export class SubjectTreesService {
       }),
     ]);
     const templateNodes = tree.template_id ? await this.loadNodes(tree.template_id) : [];
+    const otherClasses: { id: number; classes: { id: number; description: string; class_code: string | null } | null }[] =
+      tree.kind === 'CLASS' && tree.classes?.segment_id != null
+      ? await this.prisma.subject_trees.findMany({
+          where: { academic_year: tree.academic_year, kind: 'CLASS', id: { not: id }, classes: { segment_id: tree.classes.segment_id } },
+          select: { id: true, classes: { select: { id: true, description: true, class_code: true } } },
+          orderBy: { class_id: 'asc' },
+        })
+      : [];
     const takers = new Map(choiceCounts.map((c) => [c.node_id, c._count._all]));
     const withCounts = nodes.map((n) => ({ ...n, open_choices: takers.get(n.id) ?? 0 }));
     return {
@@ -242,6 +271,8 @@ export class SubjectTreesService {
       option_groups: groups.map((g) => ({ id: g.id, name: g.name, pick_count: g.pick_count, template_group_id: g.template_group_id })),
       template_nodes: templateNodes,
       class_trees: classTrees.map((t) => ({ id: t.id, class: t.classes })),
+      /** Other classes of the same segment and year that a change can also go to. */
+      other_classes: otherClasses.map((t) => ({ tree_id: t.id, class: t.classes })),
       campuses,
       warnings: weightWarnings(
         nodes.map((n) => ({ id: n.id, parent_id: n.parent_id, sort_order: n.sort_order, is_removed: n.is_removed, weight: n.weight, counts_toward_parent: n.counts_toward_parent, label: n.label })),
@@ -574,6 +605,7 @@ export class SubjectTreesService {
   }
 
   async addNode(treeId: number, dto: CreateNodeDto, by: string) {
+    if (dto.also_tree_ids !== undefined) return this.addNodeAcross(treeId, dto, by);
     const created = await this.prisma.$transaction(async (tx) => {
       const tree = await this.treeOr404(treeId, tx);
       const paperName = dto.paper_name?.trim() || null;
@@ -626,27 +658,39 @@ export class SubjectTreesService {
   }
 
   async updateNode(nodeId: number, dto: NodeSettingsDto, by: string) {
+    if (dto.also_tree_ids !== undefined) return this.updateNodeAcross(nodeId, dto, by);
     const treeId = await this.prisma.$transaction(async (tx) => {
       const node = await this.nodeOr404(nodeId, tx);
       const tree = node.subject_trees;
-      if (dto.paper_name !== undefined && node.subject_id == null && !dto.paper_name?.trim()) {
-        throw new BadRequestException('A paper needs a name.');
-      }
-      await this.validateSettings(tx, tree.id, nodeId, dto);
-      const fields = this.changed(node, dto);
-      if (!fields.length) return tree.id;
-      const data = this.scalarData(dto);
-      if (tree.kind === 'CLASS' && node.template_node_id != null) {
-        data.overridden_fields = [...new Set([...node.overridden_fields, ...fields])];
-      }
-      await tx.subject_tree_nodes.update({ where: { id: nodeId }, data });
-      if (dto.codes !== undefined) await this.writeCodes(tx, nodeId, this.cleanCodes(dto.codes));
-      if (dto.excluded_campus_ids !== undefined) await this.writeExclusions(tx, nodeId, dto.excluded_campus_ids);
-      if (tree.kind === 'TEMPLATE') await this.propagate(tx, nodeId, fields);
+      const fields = await this.writeNode(tx, nodeId, dto);
+      if (fields.length && tree.kind === 'TEMPLATE') await this.propagate(tx, nodeId, fields);
       return tree.id;
     }, TREE_TX);
     await this.audit('SUBJECT_TREE', treeId, 'NODE_UPDATED', by, `Node #${nodeId} changed: ${Object.keys(dto).join(', ')}.`);
     return this.getTree(treeId);
+  }
+
+  /**
+   * Writes the settings onto one node, marking them changed-here on a class node
+   * built from the template. Does not reach any other tree. Returns what changed.
+   */
+  private async writeNode(tx: Tx, nodeId: number, dto: NodeSettingsDto): Promise<NodeField[]> {
+    const node = await this.nodeOr404(nodeId, tx);
+    const tree = node.subject_trees;
+    if (dto.paper_name !== undefined && node.subject_id == null && !dto.paper_name?.trim()) {
+      throw new BadRequestException('A paper needs a name.');
+    }
+    await this.validateSettings(tx, tree.id, nodeId, dto);
+    const fields = this.changed(node, dto);
+    if (!fields.length) return fields;
+    const data = this.scalarData(dto);
+    if (tree.kind === 'CLASS' && node.template_node_id != null) {
+      data.overridden_fields = [...new Set([...node.overridden_fields, ...fields])];
+    }
+    await tx.subject_tree_nodes.update({ where: { id: nodeId }, data });
+    if (dto.codes !== undefined) await this.writeCodes(tx, nodeId, this.cleanCodes(dto.codes));
+    if (dto.excluded_campus_ids !== undefined) await this.writeExclusions(tx, nodeId, dto.excluded_campus_ids);
+    return fields;
   }
 
   /** Copies the given settings of a template node onto every class node that has not overridden them. */
@@ -720,7 +764,8 @@ export class SubjectTreesService {
    * Node the class added: deleted with its subtree.
    * Refused while any student has chosen a node that would go.
    */
-  async removeNode(nodeId: number, by: string) {
+  async removeNode(nodeId: number, by: string, alsoTreeIds?: number[]) {
+    if (alsoTreeIds !== undefined) return this.removeNodeAcross(nodeId, alsoTreeIds, by);
     const treeId = await this.prisma.$transaction(async (tx) => {
       const node = await this.nodeOr404(nodeId, tx);
       const tree = node.subject_trees;
@@ -768,6 +813,279 @@ export class SubjectTreesService {
           ? `${n} student(s) are taking this as an elective. End their choices first.`
           : `${n} student subject choice(s) use this. Subjects with student history cannot be deleted; remove it from the class instead, or end the choices.`,
       );
+    }
+  }
+
+  // ------------------------------------------- one change, several classes
+
+  /**
+   * TAFSD-736 (15 Dec): the Subjects page shows no templates. The admin edits
+   * one class and ticks which other classes of the same segment and year get
+   * the same change. When every class is ticked the segment template gets it
+   * too, so a class set up later and next year's copy start from it. Each tree
+   * is written directly; nothing propagates.
+   */
+  private async spreadTargets(tx: Tx, treeId: number, alsoIds: number[]) {
+    const tree = await tx.subject_trees.findUnique({ where: { id: treeId }, include: { classes: { select: { segment_id: true } } } });
+    if (!tree) throw new NotFoundException('Subject tree not found');
+    if (tree.kind !== 'CLASS') throw new BadRequestException('Changes are made on a class.');
+    const segmentId = tree.classes?.segment_id ?? null;
+    const siblings = segmentId == null
+      ? []
+      : await tx.subject_trees.findMany({
+          where: { academic_year: tree.academic_year, kind: 'CLASS', id: { not: treeId }, classes: { segment_id: segmentId } },
+          select: { id: true, classes: { select: { description: true } } },
+        });
+    const want = new Set(alsoIds.filter((id) => id !== treeId));
+    if ([...want].some((id) => !siblings.some((t) => t.id === id))) {
+      throw new BadRequestException('Some of the chosen classes are not in this segment and year.');
+    }
+    const targets: SpreadTarget[] = [];
+    if (segmentId != null && siblings.every((t) => want.has(t.id))) {
+      const tpl = await tx.subject_trees.findFirst({ where: { academic_year: tree.academic_year, kind: 'TEMPLATE', segment_id: segmentId }, select: { id: true } });
+      if (tpl) targets.push({ id: tpl.id, kind: 'TEMPLATE', label: 'template' });
+    }
+    for (const t of siblings) if (want.has(t.id)) targets.push({ id: t.id, kind: 'CLASS', label: t.classes?.description ?? `#${t.id}` });
+    return { source: { id: tree.id, kind: tree.kind as SubjectTreeKind }, targets };
+  }
+
+  private async matchRows(tx: Tx, treeId: number): Promise<MatchRow[]> {
+    return tx.subject_tree_nodes.findMany({
+      where: { tree_id: treeId },
+      select: { id: true, parent_id: true, subject_id: true, paper_name: true, template_node_id: true, is_removed: true, sort_order: true, overridden_fields: true },
+      orderBy: [{ sort_order: 'asc' }, { id: 'asc' }],
+    });
+  }
+
+  /** "s12/p:paper 1": the subjects and papers from the top of the tree down to this node. */
+  private identityPath(rows: MatchRow[], id: number): string {
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    const parts: string[] = [];
+    let cur = byId.get(id);
+    let guard = 0;
+    while (cur && guard++ < 100) {
+      parts.unshift(cur.subject_id != null ? `s${cur.subject_id}` : `p:${(cur.paper_name ?? '').trim().toLowerCase()}`);
+      cur = cur.parent_id != null ? byId.get(cur.parent_id) : undefined;
+    }
+    return parts.join('/');
+  }
+
+  /** The node in another tree that stands for this one: built from the same template node, else the same subjects down the same path. */
+  private matchNode(src: TreeRows, id: number, dst: TreeRows): MatchRow | null {
+    const n = src.rows.find((r) => r.id === id);
+    if (!n) return null;
+    const lineage = n.template_node_id ?? (src.kind === 'TEMPLATE' ? n.id : null);
+    if (lineage != null) {
+      const hit = dst.kind === 'TEMPLATE' ? dst.rows.find((r) => r.id === lineage) : dst.rows.find((r) => r.template_node_id === lineage);
+      if (hit) return hit;
+    }
+    const path = this.identityPath(src.rows, id);
+    const hits = dst.rows.filter((r) => this.identityPath(dst.rows, r.id) === path);
+    return hits.find((r) => !r.is_removed) ?? hits[0] ?? null;
+  }
+
+  /** The same settings for another tree: the parent becomes that tree's matching node; option groups stay per class. Null when the parent is missing there. */
+  private translateSettings<T extends NodeSettingsDto>(dto: T, src: TreeRows, dst: TreeRows): T | null {
+    const out = withoutAlso(dto);
+    delete out.option_group_id;
+    if (dto.parent_id != null) {
+      const p = this.matchNode(src, dto.parent_id, dst);
+      if (!p) return null;
+      out.parent_id = p.id;
+    }
+    return out;
+  }
+
+  private async updateNodeAcross(nodeId: number, dto: NodeSettingsDto, by: string) {
+    const result = await this.prisma.$transaction(async (tx) => {
+      const node = await this.nodeOr404(nodeId, tx);
+      const { source, targets } = await this.spreadTargets(tx, node.tree_id, dto.also_tree_ids ?? []);
+      const src: TreeRows = { kind: source.kind, rows: await this.matchRows(tx, source.id) };
+      const plan: { nodeId: number; dto: NodeSettingsDto }[] = [];
+      const done: string[] = [];
+      const skipped: string[] = [];
+      for (const t of targets) {
+        const dst: TreeRows = { kind: t.kind, rows: await this.matchRows(tx, t.id) };
+        const m = this.matchNode(src, nodeId, dst);
+        const tdto = m ? this.translateSettings(dto, src, dst) : null;
+        if (!m || !tdto) {
+          if (t.kind === 'CLASS') skipped.push(t.label);
+          continue;
+        }
+        plan.push({ nodeId: m.id, dto: tdto });
+        if (t.kind === 'CLASS') done.push(t.label);
+      }
+      await this.writeNode(tx, nodeId, withoutAlso(dto));
+      for (const p of plan) await this.writeNode(tx, p.nodeId, p.dto);
+      return { treeId: source.id, done, skipped };
+    }, TREE_TX);
+    await this.audit('SUBJECT_TREE', result.treeId, 'NODE_UPDATED', by, `Node #${nodeId} changed (${Object.keys(withoutAlso(dto)).join(', ')}); also in: ${result.done.join(', ') || 'no other class'}.`);
+    return { ...(await this.getTree(result.treeId)), spread: { done: result.done, skipped: result.skipped } };
+  }
+
+  /** Adds a node to one tree. A removed node of the same subject under the same parent comes back instead of a second copy. */
+  private async insertNode(tx: Tx, treeId: number, dto: CreateNodeDto, templateNodeId: number | null) {
+    const paperName = dto.paper_name?.trim() || null;
+    const parentId = dto.parent_id ?? null;
+    const same = dto.subject_id != null
+      ? { subject_id: dto.subject_id }
+      : { subject_id: null, paper_name: { equals: paperName ?? '', mode: 'insensitive' as const } };
+    const removed = await tx.subject_tree_nodes.findFirst({ where: { tree_id: treeId, parent_id: parentId, is_removed: true, ...same } });
+    if (removed) {
+      await tx.subject_tree_nodes.update({ where: { id: removed.id }, data: { is_removed: false } });
+      return removed;
+    }
+    await this.validateSettings(tx, treeId, null, dto);
+    const sortOrder = dto.sort_order ?? (await this.nextSortOrder(tx, treeId, parentId));
+    const node = await tx.subject_tree_nodes.create({
+      data: {
+        ...(this.scalarData({ ...withoutAlso(dto), sort_order: sortOrder }) as Prisma.subject_tree_nodesUncheckedCreateInput),
+        subject_id: dto.subject_id ?? null,
+        paper_name: paperName,
+        tree_id: treeId,
+        template_node_id: templateNodeId,
+      },
+    });
+    await this.writeCodes(tx, node.id, this.cleanCodes(dto.codes ?? []));
+    await this.writeExclusions(tx, node.id, dto.excluded_campus_ids ?? []);
+    return node;
+  }
+
+  private async addNodeAcross(treeId: number, dto: CreateNodeDto, by: string) {
+    const result = await this.prisma.$transaction(async (tx) => {
+      const paperName = dto.paper_name?.trim() || null;
+      if (dto.subject_id == null && !paperName) throw new BadRequestException('Pick a subject, or name the paper.');
+      if (dto.subject_id != null && !(await tx.subjects.findUnique({ where: { id: dto.subject_id } }))) {
+        throw new NotFoundException('Subject not found');
+      }
+      const { source, targets } = await this.spreadTargets(tx, treeId, dto.also_tree_ids ?? []);
+      const src: TreeRows = { kind: source.kind, rows: await this.matchRows(tx, source.id) };
+      const key = dto.subject_id != null ? `s${dto.subject_id}` : `p:${(paperName ?? '').toLowerCase()}`;
+      const done: string[] = [];
+      const skipped: string[] = [];
+      let templateNodeId: number | null = null;
+      for (const t of targets) {
+        const dst: TreeRows = { kind: t.kind, rows: await this.matchRows(tx, t.id) };
+        const tdto = this.translateSettings(dto, src, dst);
+        if (!tdto) {
+          if (t.kind === 'CLASS') skipped.push(t.label);
+          continue;
+        }
+        const parentPath = tdto.parent_id != null ? `${this.identityPath(dst.rows, tdto.parent_id)}/` : '';
+        const already = dst.rows.find((r) => !r.is_removed && r.parent_id === (tdto.parent_id ?? null) && this.identityPath(dst.rows, r.id) === parentPath + key);
+        if (already) {
+          if (t.kind === 'TEMPLATE') templateNodeId = already.id;
+          else done.push(t.label);
+          continue;
+        }
+        const linkTo = t.kind === 'CLASS' && templateNodeId != null ? templateNodeId : null;
+        const made = await this.insertNode(tx, t.id, tdto, linkTo);
+        if (t.kind === 'TEMPLATE') templateNodeId = made.id;
+        else done.push(t.label);
+      }
+      const own = await this.insertNode(tx, source.id, withoutAlso(dto), templateNodeId);
+      return { treeId: source.id, nodeId: own.id, done, skipped };
+    }, TREE_TX);
+    await this.audit('SUBJECT_TREE', result.treeId, 'NODE_ADDED', by, `Added node #${result.nodeId}; also in: ${result.done.join(', ') || 'no other class'}.`);
+    return { ...(await this.getTree(result.treeId)), spread: { done: result.done, skipped: result.skipped }, added_node_id: result.nodeId };
+  }
+
+  /**
+   * Takes the node (and what sits under it) out of this class and the ticked ones.
+   * Deleted where no student ever chose it; otherwise kept as removed so the history stays.
+   * Refused while a student is still taking it.
+   */
+  private async removeNodeAcross(nodeId: number, alsoTreeIds: number[], by: string) {
+    const result = await this.prisma.$transaction(async (tx) => {
+      const node = await this.nodeOr404(nodeId, tx);
+      const { source, targets } = await this.spreadTargets(tx, node.tree_id, alsoTreeIds);
+      const src: TreeRows = { kind: source.kind, rows: await this.matchRows(tx, source.id) };
+      const work: { tree: SpreadTarget; rows: MatchRow[]; nodeId: number }[] = [
+        { tree: { id: source.id, kind: source.kind, label: 'this class' }, rows: src.rows, nodeId },
+      ];
+      const skipped: string[] = [];
+      for (const t of targets) {
+        const dst: TreeRows = { kind: t.kind, rows: await this.matchRows(tx, t.id) };
+        const m = this.matchNode(src, nodeId, dst);
+        if (!m || m.is_removed) {
+          if (t.kind === 'CLASS' && !m) skipped.push(t.label);
+          continue;
+        }
+        work.push({ tree: t, rows: dst.rows, nodeId: m.id });
+      }
+      const ids = new Map(work.map((w) => [w, [...subtreeIds(w.rows, w.nodeId)]]));
+      for (const w of work) {
+        const open = await tx.student_subject_choices.count({ where: { node_id: { in: ids.get(w)! }, ends_on: null } });
+        if (open) throw new ConflictException(`${open} student(s) in ${w.tree.label === 'this class' ? 'this class' : w.tree.label} are taking this as an elective. Untick them in Student electives first.`);
+      }
+      for (const w of work.filter((x) => x.tree.kind === 'CLASS')) {
+        const history = await tx.student_subject_choices.count({ where: { node_id: { in: ids.get(w)! } } });
+        if (history) await tx.subject_tree_nodes.update({ where: { id: w.nodeId }, data: { is_removed: true } });
+        else await tx.subject_tree_nodes.delete({ where: { id: w.nodeId } });
+      }
+      for (const w of work.filter((x) => x.tree.kind === 'TEMPLATE')) await tx.subject_tree_nodes.delete({ where: { id: w.nodeId } });
+      const done = work.filter((w) => w.tree.kind === 'CLASS' && w.tree.id !== source.id).map((w) => w.tree.label);
+      return { treeId: source.id, done, skipped };
+    }, TREE_TX);
+    await this.audit('SUBJECT_TREE', result.treeId, 'NODE_REMOVED', by, `Removed node #${nodeId}; also from: ${result.done.join(', ') || 'no other class'}.`);
+    return { ...(await this.getTree(result.treeId)), spread: { done: result.done, skipped: result.skipped } };
+  }
+
+  /** Drag and drop: puts a node under a parent (or at the top), after a sibling (or first), here and in the ticked classes. */
+  async moveNode(nodeId: number, dto: MoveNodeDto, by: string) {
+    const result = await this.prisma.$transaction(async (tx) => {
+      const node = await this.nodeOr404(nodeId, tx);
+      const tree = node.subject_trees;
+      const src: TreeRows = { kind: tree.kind, rows: await this.matchRows(tx, tree.id) };
+      const parentId = dto.parent_id ?? null;
+      const afterId = dto.after_id ?? null;
+      if (parentId != null) {
+        if (!src.rows.some((r) => r.id === parentId)) throw new BadRequestException('The parent is not in this tree.');
+        if (wouldCycle(src.rows, nodeId, parentId)) throw new BadRequestException('A subject cannot go inside itself.');
+      }
+      if (afterId != null) {
+        const a = src.rows.find((r) => r.id === afterId);
+        if (!a || a.id === nodeId || a.parent_id !== parentId) throw new BadRequestException('It can only go after a subject at the same level.');
+      }
+      const targets = dto.also_tree_ids !== undefined ? (await this.spreadTargets(tx, tree.id, dto.also_tree_ids)).targets : [];
+      const done: string[] = [];
+      const skipped: string[] = [];
+      for (const t of targets) {
+        const dst: TreeRows = { kind: t.kind, rows: await this.matchRows(tx, t.id) };
+        const m = this.matchNode(src, nodeId, dst);
+        const p = parentId == null ? null : this.matchNode(src, parentId, dst);
+        if (!m || (parentId != null && !p) || (p && wouldCycle(dst.rows, m.id, p.id))) {
+          if (t.kind === 'CLASS') skipped.push(t.label);
+          continue;
+        }
+        const a = afterId == null ? null : this.matchNode(src, afterId, dst);
+        await this.placeNode(tx, dst, m.id, p?.id ?? null, afterId == null ? null : a && a.parent_id === (p?.id ?? null) ? a.id : 'end');
+        if (t.kind === 'CLASS') done.push(t.label);
+      }
+      await this.placeNode(tx, src, nodeId, parentId, afterId);
+      return { treeId: tree.id, done, skipped };
+    }, TREE_TX);
+    await this.audit('SUBJECT_TREE', result.treeId, 'NODE_MOVED', by, `Moved node #${nodeId}; also in: ${result.done.join(', ') || 'no other class'}.`);
+    return { ...(await this.getTree(result.treeId)), spread: { done: result.done, skipped: result.skipped } };
+  }
+
+  /** Renumbers the siblings 10, 20, 30 … with the node placed after `afterId` (null: first; 'end': last). */
+  private async placeNode(tx: Tx, t: TreeRows, nodeId: number, parentId: number | null, afterId: number | null | 'end') {
+    const node = t.rows.find((r) => r.id === nodeId)!;
+    const sibs = t.rows.filter((r) => r.parent_id === parentId && r.id !== nodeId && !r.is_removed);
+    let at = afterId === 'end' ? sibs.length : afterId == null ? 0 : sibs.findIndex((s) => s.id === afterId) + 1;
+    if (at <= 0 && afterId != null) at = sibs.length;
+    sibs.splice(at, 0, node);
+    for (const [i, r] of sibs.entries()) {
+      const order = (i + 1) * 10;
+      const moved = r.id === nodeId && r.parent_id !== parentId;
+      if (r.sort_order === order && !moved) continue;
+      const data: Prisma.subject_tree_nodesUncheckedUpdateInput = { sort_order: order };
+      if (moved) data.parent_id = parentId;
+      if (t.kind === 'CLASS' && r.template_node_id != null) {
+        data.overridden_fields = [...new Set([...r.overridden_fields, 'sort_order', ...(moved ? ['parent'] : [])])];
+      }
+      await tx.subject_tree_nodes.update({ where: { id: r.id }, data });
     }
   }
 

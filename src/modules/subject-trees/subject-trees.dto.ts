@@ -108,6 +108,34 @@ export class NodeSettingsDto {
   @IsOptional()
   @IsInt()
   parent_id?: number | null;
+
+  /**
+   * Other class trees of the same segment and year that get the same change.
+   * When they cover every class of the segment, the segment template gets it too.
+   */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsInt({ each: true })
+  also_tree_ids?: number[];
+}
+
+export class MoveNodeDto {
+  /** The new parent; null for the top level. */
+  @IsOptional()
+  @IsInt()
+  parent_id?: number | null;
+
+  /** The sibling it goes after; null to go first. */
+  @IsOptional()
+  @IsInt()
+  after_id?: number | null;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsInt({ each: true })
+  also_tree_ids?: number[];
 }
 
 export class CreateNodeDto extends NodeSettingsDto {

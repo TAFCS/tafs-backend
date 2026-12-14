@@ -23,6 +23,7 @@ import {
   CreateNodeDto,
   CreateTreeDto,
   EndChoiceDto,
+  MoveNodeDto,
   NodeSettingsDto,
   OptionGroupDto,
   SetChoiceDto,
@@ -133,8 +134,16 @@ export class SubjectTreesController {
 
   @Delete('nodes/:id')
   @RequireAction('school-setup.subjects#trees.manage')
-  async removeNode(@Param('id', ParseIntPipe) id: number, @CurrentUser() u: IJwtStaffPayload) {
-    return { success: true, data: await this.trees.removeNode(id, by(u)) };
+  async removeNode(@Param('id', ParseIntPipe) id: number, @CurrentUser() u: IJwtStaffPayload, @Query('also') also?: string) {
+    // ?also=12,13 — the other classes that lose it too (an empty value means only this class).
+    const alsoIds = also === undefined ? undefined : also.split(',').map((x) => Number(x.trim())).filter((x) => Number.isInteger(x) && x > 0);
+    return { success: true, data: await this.trees.removeNode(id, by(u), alsoIds) };
+  }
+
+  @Post('nodes/:id/move')
+  @RequireAction('school-setup.subjects#trees.manage')
+  async moveNode(@Param('id', ParseIntPipe) id: number, @Body() dto: MoveNodeDto, @CurrentUser() u: IJwtStaffPayload) {
+    return { success: true, data: await this.trees.moveNode(id, dto, by(u)) };
   }
 
   @Patch('groups/:id')

@@ -212,3 +212,94 @@ describe('subject trees', () => {
         expect(hits.map((h: { name: string }) => h.name)).toEqual(['PAKISTAN STUDIES']);
     });
 });
+
+/**
+ * 15 Dec: the page shows no templates. The admin edits one class and ticks the
+ * other classes of the segment that get the same change; ticking every class
+ * also changes the template, so later classes and next year start from it.
+ */
+describe('one change, several classes', () => {
+    const Y = '2028-2029';
+    type Spread = TreeView & { spread: { done: string[]; skipped: string[] } };
+    let tplId: number;
+    let a: TreeView;
+    let b: TreeView;
+    const get = async (id: number): Promise<TreeView> => (await admin.get(`/subject-trees/${id}`).expect(200)).body.data;
+
+    beforeAll(async () => {
+        tplId = (await admin.post('/subject-trees').send({ academic_year: Y, kind: 'TEMPLATE', segment_id: SEGMENT }).expect(201)).body.data.tree.id;
+        await admin.post(`/subject-trees/${tplId}/nodes`).send({ subject_id: subj.ENGLISH }).expect(201);
+        await admin.post(`/subject-trees/${tplId}/nodes`).send({ subject_id: subj.PHYSICS }).expect(201);
+        a = (await admin.post('/subject-trees').send({ academic_year: Y, kind: 'CLASS', class_id: CLASS_AUG }).expect(201)).body.data;
+        b = (await admin.post('/subject-trees').send({ academic_year: Y, kind: 'CLASS', class_id: CLASS_APR }).expect(201)).body.data;
+    });
+
+    it('lists the other classes of the segment', async () => {
+        const t = (await get(a.tree.id)) as TreeView & { other_classes: { tree_id: number }[] };
+        expect(t.other_classes.map((o) => o.tree_id)).toEqual([b.tree.id]);
+    });
+
+    it('an edit ticked for every class reaches the other class and the template', async () => {
+        const r: Spread = (await admin.patch(`/subject-trees/nodes/${byName(a, 'ENGLISH').id}`).send({ sor_label: 'Eng.', also_tree_ids: [b.tree.id] }).expect(200)).body.data;
+        expect(r.spread).toEqual({ done: ['O-Level I'], skipped: [] });
+        expect(byName(r, 'ENGLISH').sor_label).toBe('Eng.');
+        expect(byName(await get(b.tree.id), 'ENGLISH').sor_label).toBe('Eng.');
+        expect(byName(await get(tplId), 'ENGLISH').sor_label).toBe('Eng.');
+    });
+
+    it('an edit for this class only leaves the other class and the template alone', async () => {
+        await admin.patch(`/subject-trees/nodes/${byName(a, 'ENGLISH').id}`).send({ sor_label: 'English (VI)', also_tree_ids: [] }).expect(200);
+        expect(byName(await get(b.tree.id), 'ENGLISH').sor_label).toBe('Eng.');
+        expect(byName(await get(tplId), 'ENGLISH').sor_label).toBe('Eng.');
+    });
+
+    it('a part added for both lands under each class\'s own English, linked to the template', async () => {
+        const r: Spread = (await admin.post(`/subject-trees/${a.tree.id}/nodes`).send({ parent_id: byName(a, 'ENGLISH').id, paper_name: 'Paper 1', also_tree_ids: [b.tree.id] }).expect(201)).body.data;
+        expect(r.spread.done).toEqual(['O-Level I']);
+        const tpl = await get(tplId);
+        const tplPaper = byName(tpl, 'Paper 1');
+        expect(tplPaper.parent_id).toBe(byName(tpl, 'ENGLISH').id);
+        const bt = await get(b.tree.id);
+        expect(byName(bt, 'Paper 1').parent_id).toBe(byName(bt, 'ENGLISH').id);
+        expect(byName(bt, 'Paper 1').template_node_id).toBe(tplPaper.id);
+        expect(byName(r, 'Paper 1').template_node_id).toBe(tplPaper.id);
+    });
+
+    it('a class without the parent is skipped and named', async () => {
+        await admin.delete(`/subject-trees/nodes/${byName(b, 'PHYSICS').id}?also=`).expect(200);
+        expect((await get(b.tree.id)).nodes.some((n) => n.name === 'PHYSICS')).toBe(false);
+        const r: Spread = (await admin.post(`/subject-trees/${a.tree.id}/nodes`).send({ parent_id: byName(a, 'PHYSICS').id, paper_name: 'Practical', also_tree_ids: [b.tree.id] }).expect(201)).body.data;
+        expect(r.spread).toEqual({ done: [], skipped: ['O-Level I'] });
+        expect((await get(b.tree.id)).nodes.some((n) => n.name === 'Practical')).toBe(false);
+    });
+
+    it('adding back a subject the class removed gives one node, not two', async () => {
+        const physicsBefore = byName(await get(tplId), 'PHYSICS').id;
+        await admin.post(`/subject-trees/${b.tree.id}/nodes`).send({ subject_id: subj.PHYSICS, also_tree_ids: [] }).expect(201);
+        const bt = await get(b.tree.id);
+        expect(bt.nodes.filter((n) => n.name === 'PHYSICS')).toHaveLength(1);
+        expect(byName(bt, 'PHYSICS').is_removed).toBe(false);
+        expect(byName(await get(tplId), 'PHYSICS').id).toBe(physicsBefore);
+    });
+
+    it('dragging a subject to the top does it in the ticked class too', async () => {
+        await admin.post(`/subject-trees/${a.tree.id}/nodes`).send({ subject_id: subj.SINDHI, also_tree_ids: [b.tree.id] }).expect(201);
+        const at = await get(a.tree.id);
+        const r: Spread = (await admin.post(`/subject-trees/nodes/${byName(at, 'SINDHI').id}/move`).send({ parent_id: null, after_id: null, also_tree_ids: [b.tree.id] }).expect(201)).body.data;
+        const top = (t: TreeView) => t.nodes.filter((n) => n.parent_id == null && !n.is_removed).sort((x, y) => (x as unknown as { sort_order: number }).sort_order - (y as unknown as { sort_order: number }).sort_order).map((n) => n.name);
+        expect(top(r)[0]).toBe('SINDHI');
+        expect(top(await get(b.tree.id))[0]).toBe('SINDHI');
+        // Into English, after Paper 1.
+        const p1 = byName(r, 'Paper 1');
+        const r2: Spread = (await admin.post(`/subject-trees/nodes/${byName(r, 'SINDHI').id}/move`).send({ parent_id: byName(r, 'ENGLISH').id, after_id: p1.id, also_tree_ids: [] }).expect(201)).body.data;
+        expect(byName(r2, 'SINDHI').parent_id).toBe(byName(r2, 'ENGLISH').id);
+        await admin.post(`/subject-trees/nodes/${byName(r2, 'ENGLISH').id}/move`).send({ parent_id: byName(r2, 'SINDHI').id, after_id: null }).expect(400);
+    });
+
+    it('removing from both deletes it in the class and the template', async () => {
+        const r: Spread = (await admin.delete(`/subject-trees/nodes/${byName(a, 'ENGLISH').id}?also=${b.tree.id}`).expect(200)).body.data;
+        expect(r.nodes.some((n) => n.name === 'ENGLISH' || n.name === 'Paper 1')).toBe(false);
+        expect((await get(b.tree.id)).nodes.some((n) => n.name === 'ENGLISH')).toBe(false);
+        expect((await get(tplId)).nodes.some((n) => n.name === 'ENGLISH')).toBe(false);
+    });
+});
