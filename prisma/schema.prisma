@@ -134,52 +134,53 @@ model campus_segments {
 }
 
 model campuses {
-  id                            Int                             @id @default(autoincrement())
-  campus_code                   String                          @unique @db.VarChar(10)
-  campus_name                   String                          @db.VarChar(100)
-  address                       String?
+  id                             Int                              @id @default(autoincrement())
+  campus_code                    String                           @unique @db.VarChar(10)
+  campus_name                    String                           @db.VarChar(100)
+  address                        String?
   /// TAFSD-549: the campus's UAN phone number, printed on its statements of entry and admit cards.
-  uan_number                    String?                         @db.VarChar(40)
+  uan_number                     String?                          @db.VarChar(40)
   /// TAFSD-603: the footer the campus's official documents print, one entry a line (at most 3),
   /// set in Setup > Campuses. Empty: each document keeps its own footer (statements of entry and
   /// admit cards: address, UAN and the web line; leaving certificates: the blank's printed footer).
-  document_footer               String[]                        @default([])
-  campus_prefix                 String?                         @db.VarChar(10)
+  document_footer                String[]                         @default([])
+  campus_prefix                  String?                          @db.VarChar(10)
   /// TAFSD-672: the student G.R. series prefix, e.g. "K-1-". Null: the legacy hardcoded series
   /// (`gr-number.util.ts`: Johar digits only, KF-A, A-N, A- for A-Level). Set by the TAFSD-665 renumber.
-  gr_prefix                     String?                         @db.VarChar(20)
-  is_active                     Boolean                         @default(true)
-  academic_calendar_days        academic_calendar_days[]
-  attendance_roll_sessions      attendance_roll_sessions[]
-  attendance_staff_daily        attendance_staff_daily[]
-  attendance_student_daily      attendance_student_daily[]
-  calendar_notification_reports calendar_notification_reports[]
-  campus_classes                campus_classes[]
-  campus_sections               campus_sections[]
-  campus_segments               campus_segments[]
-  class_check_in_schedules      class_check_in_schedules[]
-  class_timing_notifications    class_timing_notifications[]
-  class_fee_schedule            class_fee_schedule[]
-  class_timetable_periods       class_timetable_periods[]
-  employee_profiles             employee_profiles[]
-  employee_progression_periods  employee_progression_periods[]
-  hr_policy_sets                hr_policy_sets[]
-  payroll_runs                  payroll_runs[]
-  staff_lesson_reschedules      staff_lesson_reschedules[]
-  student_academic_history      student_academic_history[]
-  student_progression_periods   student_progression_periods[]
-  students                      students[]
-  teaching_groups               teaching_groups[]
-  timetables                    timetables[]
-  unconfirmed_admissions        unconfirmed_admissions[]
-  users                         users[]
-  vouchers                      vouchers[]
-  exam_schedule_campuses        exam_schedule_campuses[]
-  exam_documents                exam_documents[]
-  attendance_non_enrolled_scans attendance_non_enrolled_scans[]
-  ec_class_fee_schedule         ec_class_fee_schedule[]
-  ec_vouchers                   ec_vouchers[]
-  sub_campuses                  sub_campuses[]
+  gr_prefix                      String?                          @db.VarChar(20)
+  is_active                      Boolean                          @default(true)
+  academic_calendar_days         academic_calendar_days[]
+  attendance_roll_sessions       attendance_roll_sessions[]
+  attendance_staff_daily         attendance_staff_daily[]
+  attendance_student_daily       attendance_student_daily[]
+  calendar_notification_reports  calendar_notification_reports[]
+  campus_classes                 campus_classes[]
+  campus_sections                campus_sections[]
+  campus_segments                campus_segments[]
+  class_check_in_schedules       class_check_in_schedules[]
+  class_timing_notifications     class_timing_notifications[]
+  class_fee_schedule             class_fee_schedule[]
+  class_timetable_periods        class_timetable_periods[]
+  employee_profiles              employee_profiles[]
+  employee_progression_periods   employee_progression_periods[]
+  hr_policy_sets                 hr_policy_sets[]
+  payroll_runs                   payroll_runs[]
+  staff_lesson_reschedules       staff_lesson_reschedules[]
+  student_academic_history       student_academic_history[]
+  student_progression_periods    student_progression_periods[]
+  students                       students[]
+  teaching_groups                teaching_groups[]
+  timetables                     timetables[]
+  unconfirmed_admissions         unconfirmed_admissions[]
+  users                          users[]
+  vouchers                       vouchers[]
+  exam_schedule_campuses         exam_schedule_campuses[]
+  exam_documents                 exam_documents[]
+  attendance_non_enrolled_scans  attendance_non_enrolled_scans[]
+  ec_class_fee_schedule          ec_class_fee_schedule[]
+  ec_vouchers                    ec_vouchers[]
+  sub_campuses                   sub_campuses[]
+  subject_node_campus_exclusions subject_node_campus_exclusions[]
 }
 
 model class_fee_schedule {
@@ -228,6 +229,7 @@ model classes {
   exam_documents                     exam_documents[]
   ec_class_fee_schedule              ec_class_fee_schedule[]
   ec_vouchers                        ec_vouchers[]
+  subject_trees                      subject_trees[]
 }
 
 model segments {
@@ -239,6 +241,7 @@ model segments {
   campus_segments              campus_segments[]
   employee_profiles            employee_profiles[]
   employee_progression_periods employee_progression_periods[]
+  subject_trees                subject_trees[]
 }
 
 model deposit_allocations {
@@ -478,13 +481,184 @@ model subjects {
   id                       Int                        @id @default(autoincrement())
   code                     String?                    @db.VarChar(20)
   name                     String                     @db.VarChar(100)
+  /// TAFSD-736: no longer used to tell subjects apart (one catalogue); kept for old readers, always null after the merge.
   academic_system          String?                    @db.VarChar(20)
   is_active                Boolean                    @default(true)
+  /// TAFSD-736: Academic, Co-curricular or Activity.
+  subject_type             SubjectType                @default(ACADEMIC)
   attendance_roll_sessions attendance_roll_sessions[]
   teaching_groups          teaching_groups[]
   timetable_slots          timetable_slots[]
+  subject_tree_nodes       subject_tree_nodes[]
 
-  @@unique([name, academic_system])
+  @@unique([name])
+}
+
+/// TAFSD-736: a subject tree for one academic year: a segment's template, or one
+/// class's tree. A class tree is a full copy of its template; each of its nodes
+/// remembers the template node it came from, so template edits reach every
+/// setting the class has not overridden.
+model subject_trees {
+  id             Int                     @id @default(autoincrement())
+  academic_year  String                  @db.VarChar(10)
+  kind           SubjectTreeKind
+  /// Set on TEMPLATE trees.
+  segment_id     Int?
+  /// Set on CLASS trees.
+  class_id       Int?
+  /// A CLASS tree's template (same year, the class's segment). Null: a class tree of its own.
+  template_id    Int?
+  /// The tree this one was copied from (last year's), for history.
+  copied_from_id Int?
+  /// Subjects a student should take in this class (counted on top-level taught nodes); warn only.
+  min_subjects   Int?
+  max_subjects   Int?
+  notes          String?                 @db.VarChar(1000)
+  created_by     String?                 @db.VarChar(100)
+  created_at     DateTime                @default(now()) @db.Timestamp(6)
+  updated_at     DateTime                @updatedAt @db.Timestamp(6)
+  segments       segments?               @relation(fields: [segment_id], references: [id], onDelete: Restrict)
+  classes        classes?                @relation(fields: [class_id], references: [id], onDelete: Restrict)
+  template       subject_trees?          @relation("SubjectTreeTemplate", fields: [template_id], references: [id], onDelete: SetNull)
+  class_trees    subject_trees[]         @relation("SubjectTreeTemplate")
+  copied_from    subject_trees?          @relation("SubjectTreeCopy", fields: [copied_from_id], references: [id], onDelete: SetNull)
+  copies         subject_trees[]         @relation("SubjectTreeCopy")
+  nodes          subject_tree_nodes[]
+  option_groups  subject_option_groups[]
+
+  @@index([academic_year])
+}
+
+/// TAFSD-736: electives grouped so a student picks exactly `pick_count` of them (warn only).
+model subject_option_groups {
+  id                Int                     @id @default(autoincrement())
+  tree_id           Int
+  name              String                  @db.VarChar(100)
+  pick_count        Int                     @default(1)
+  /// On a class tree: the template group it was copied from.
+  template_group_id Int?
+  created_at        DateTime                @default(now()) @db.Timestamp(6)
+  subject_trees     subject_trees           @relation(fields: [tree_id], references: [id], onDelete: Cascade)
+  template_group    subject_option_groups?  @relation("SubjectOptionGroupTemplate", fields: [template_group_id], references: [id], onDelete: SetNull)
+  class_groups      subject_option_groups[] @relation("SubjectOptionGroupTemplate")
+  nodes             subject_tree_nodes[]
+
+  @@index([tree_id])
+}
+
+/// TAFSD-736: one node of a subject tree: a catalogue subject, or a paper/part
+/// defined only in this tree (paper_name). Any depth.
+model subject_tree_nodes {
+  id                   Int                              @id @default(autoincrement())
+  tree_id              Int
+  parent_id            Int?
+  /// A catalogue subject; null for a paper/part that exists only in this tree.
+  subject_id           Int?
+  /// The node's name when it is not a catalogue subject ("Paper 1").
+  paper_name           String?                          @db.VarChar(120)
+  /// Printed on the Statement of Result. Null: the subject's or paper's name.
+  sor_label            String?                          @db.VarChar(150)
+  sort_order           Int                              @default(0)
+  /// Children listed under this node on the SOR, or rolled into its line.
+  children_on_sor      SorChildrenMode                  @default(LISTED)
+  /// Share of the parent's result, in percent. Null: split evenly.
+  weight               Decimal?                         @db.Decimal(6, 2)
+  counts_toward_parent Boolean                          @default(true)
+  counts_toward_total  Boolean                          @default(true)
+  grading_kind         SubjectGradingKind               @default(MARKS)
+  is_compulsory        Boolean                          @default(true)
+  option_group_id      Int?
+  /// Timetable / card label ("MA", "PT").
+  short_code           String?                          @db.VarChar(20)
+  /// Component code for papers ("2059/01").
+  paper_code           String?                          @db.VarChar(40)
+  /// Whether teachers, periods and attendance can point at this node.
+  is_taught            Boolean                          @default(true)
+  /// On a class tree: the template node this one came from. Null: added by the class.
+  template_node_id     Int?
+  /// On a class tree: settings the class changed, so template edits skip them.
+  overridden_fields    String[]                         @default([])
+  /// On a class tree: a template node this class does not offer. Kept so template edits do not bring it back.
+  is_removed           Boolean                          @default(false)
+  created_at           DateTime                         @default(now()) @db.Timestamp(6)
+  updated_at           DateTime                         @updatedAt @db.Timestamp(6)
+  subject_trees        subject_trees                    @relation(fields: [tree_id], references: [id], onDelete: Cascade)
+  parent               subject_tree_nodes?              @relation("SubjectTreeNodeParent", fields: [parent_id], references: [id], onDelete: Cascade)
+  children             subject_tree_nodes[]             @relation("SubjectTreeNodeParent")
+  subjects             subjects?                        @relation(fields: [subject_id], references: [id], onDelete: Restrict)
+  option_group         subject_option_groups?           @relation(fields: [option_group_id], references: [id], onDelete: SetNull)
+  template_node        subject_tree_nodes?              @relation("SubjectTreeNodeTemplate", fields: [template_node_id], references: [id], onDelete: SetNull)
+  class_nodes          subject_tree_nodes[]             @relation("SubjectTreeNodeTemplate")
+  codes                subject_node_codes[]
+  campus_exclusions    subject_node_campus_exclusions[]
+  student_choices      student_subject_choices[]
+
+  @@index([tree_id, parent_id])
+  @@index([template_node_id])
+  @@index([subject_id])
+}
+
+/// TAFSD-736: an exam-board code of a node ("Cambridge" 1123, "Local" H). One per board.
+model subject_node_codes {
+  id                 Int                @id @default(autoincrement())
+  node_id            Int
+  board              String             @db.VarChar(40)
+  code               String             @db.VarChar(40)
+  subject_tree_nodes subject_tree_nodes @relation(fields: [node_id], references: [id], onDelete: Cascade)
+
+  @@unique([node_id, board])
+}
+
+/// TAFSD-736: a campus that does not offer a node (and so none of its children).
+model subject_node_campus_exclusions {
+  node_id            Int
+  campus_id          Int
+  subject_tree_nodes subject_tree_nodes @relation(fields: [node_id], references: [id], onDelete: Cascade)
+  campuses           campuses           @relation(fields: [campus_id], references: [id], onDelete: Cascade)
+
+  @@id([node_id, campus_id])
+}
+
+/// TAFSD-736: an elective a student takes, from starts_on until ends_on (null: still taking it).
+/// Compulsory nodes need no row. A switch closes one row and opens another, so history stays.
+model student_subject_choices {
+  id                 Int                @id @default(autoincrement())
+  student_id         Int
+  node_id            Int
+  starts_on          DateTime           @db.Date
+  ends_on            DateTime?          @db.Date
+  note               String?            @db.VarChar(500)
+  created_by         String?            @db.VarChar(100)
+  ended_by           String?            @db.VarChar(100)
+  created_at         DateTime           @default(now()) @db.Timestamp(6)
+  updated_at         DateTime           @updatedAt @db.Timestamp(6)
+  students           students           @relation(fields: [student_id], references: [cc], onDelete: Cascade)
+  subject_tree_nodes subject_tree_nodes @relation(fields: [node_id], references: [id], onDelete: Restrict)
+
+  @@index([student_id])
+  @@index([node_id])
+}
+
+enum SubjectType {
+  ACADEMIC
+  CO_CURRICULAR
+  ACTIVITY
+}
+
+enum SubjectTreeKind {
+  TEMPLATE
+  CLASS
+}
+
+enum SorChildrenMode {
+  LISTED
+  ROLLED_UP
+}
+
+enum SubjectGradingKind {
+  MARKS
+  GRADES
+  REMARKS
 }
 
 model teaching_groups {
@@ -934,9 +1108,10 @@ model students {
   exam_documents          exam_documents[]
   exam_schedule_fee_dates exam_schedule_fee_dates[]
 
-  ec_student_charges ec_student_charges[]
-  ec_vouchers        ec_vouchers[]
-  ec_deposits        ec_deposits[]
+  ec_student_charges      ec_student_charges[]
+  ec_vouchers             ec_vouchers[]
+  ec_deposits             ec_deposits[]
+  student_subject_choices student_subject_choices[]
 
   @@index([campus_id], map: "idx_students_campus_id")
   @@index([class_id], map: "idx_students_class_id")

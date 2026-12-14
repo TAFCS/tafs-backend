@@ -139,3 +139,17 @@ ALTER TABLE "campuses" ADD CONSTRAINT "campuses_gr_prefix_format" CHECK ("gr_pre
 
 -- ── 20261207140000_tafsd697_ec_ubl ──────────────────────────────────────────
 ALTER TABLE "ubl_transactions" ADD CONSTRAINT "ubl_transactions_fee_kind_check" CHECK ("fee_kind" IN ('ACADEMIC', 'EC'));
+
+-- ── 20261214120000_tafsd736_subjects_base_layer ─────────────────────────────
+ALTER TABLE "subject_tree_nodes" ADD CONSTRAINT "subject_tree_nodes_subject_or_paper_chk"
+  CHECK ("subject_id" IS NOT NULL OR NULLIF(BTRIM("paper_name"), '') IS NOT NULL);
+ALTER TABLE "subject_tree_nodes" ADD CONSTRAINT "subject_tree_nodes_weight_chk"
+  CHECK ("weight" IS NULL OR ("weight" >= 0 AND "weight" <= 100));
+ALTER TABLE "subject_trees" ADD CONSTRAINT "subject_trees_kind_chk"
+  CHECK (("kind" = 'TEMPLATE' AND "segment_id" IS NOT NULL AND "class_id" IS NULL AND "template_id" IS NULL)
+      OR ("kind" = 'CLASS' AND "class_id" IS NOT NULL AND "segment_id" IS NULL));
+CREATE UNIQUE INDEX "subject_trees_template_year_key" ON "subject_trees"("academic_year", "segment_id") WHERE "kind" = 'TEMPLATE';
+CREATE UNIQUE INDEX "subject_trees_class_year_key" ON "subject_trees"("academic_year", "class_id") WHERE "kind" = 'CLASS';
+ALTER TABLE "student_subject_choices" ADD CONSTRAINT "student_subject_choices_dates_chk"
+  CHECK ("ends_on" IS NULL OR "ends_on" >= "starts_on");
+CREATE UNIQUE INDEX "student_subject_choices_open_key" ON "student_subject_choices"("student_id", "node_id") WHERE "ends_on" IS NULL;

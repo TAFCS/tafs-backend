@@ -1,0 +1,204 @@
+import { Type } from 'class-transformer';
+import {
+  ArrayMaxSize,
+  IsArray,
+  IsBoolean,
+  IsEnum,
+  IsIn,
+  IsInt,
+  IsNumber,
+  IsOptional,
+  IsString,
+  Matches,
+  Max,
+  MaxLength,
+  Min,
+  MinLength,
+  ValidateNested,
+} from 'class-validator';
+import { SorChildrenMode, SubjectGradingKind } from '@prisma/client';
+
+const YEAR = /^\d{4}-\d{4}$/;
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+export class NodeCodeDto {
+  @IsString()
+  @MinLength(1)
+  @MaxLength(40)
+  board: string;
+
+  @IsString()
+  @MinLength(1)
+  @MaxLength(40)
+  code: string;
+}
+
+/** Settings of a node. Every field optional: only those sent change. */
+export class NodeSettingsDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  paper_name?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(150)
+  sor_label?: string | null;
+
+  @IsOptional()
+  @IsInt()
+  sort_order?: number;
+
+  @IsOptional()
+  @IsEnum(SorChildrenMode)
+  children_on_sor?: SorChildrenMode;
+
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(100)
+  weight?: number | null;
+
+  @IsOptional()
+  @IsBoolean()
+  counts_toward_parent?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  counts_toward_total?: boolean;
+
+  @IsOptional()
+  @IsEnum(SubjectGradingKind)
+  grading_kind?: SubjectGradingKind;
+
+  @IsOptional()
+  @IsBoolean()
+  is_compulsory?: boolean;
+
+  @IsOptional()
+  @IsInt()
+  option_group_id?: number | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  short_code?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  paper_code?: string | null;
+
+  @IsOptional()
+  @IsBoolean()
+  is_taught?: boolean;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(10)
+  @ValidateNested({ each: true })
+  @Type(() => NodeCodeDto)
+  codes?: NodeCodeDto[];
+
+  @IsOptional()
+  @IsArray()
+  @IsInt({ each: true })
+  excluded_campus_ids?: number[];
+
+  @IsOptional()
+  @IsInt()
+  parent_id?: number | null;
+}
+
+export class CreateNodeDto extends NodeSettingsDto {
+  /** A catalogue subject. Leave out and give paper_name for a paper/part of this tree only. */
+  @IsOptional()
+  @IsInt()
+  subject_id?: number | null;
+}
+
+export class CreateTreeDto {
+  @Matches(YEAR, { message: 'academic_year must look like 2026-2027' })
+  academic_year: string;
+
+  @IsIn(['TEMPLATE', 'CLASS'])
+  kind: 'TEMPLATE' | 'CLASS';
+
+  @IsOptional()
+  @IsInt()
+  segment_id?: number;
+
+  @IsOptional()
+  @IsInt()
+  class_id?: number;
+
+  /**
+   * CLASS: TEMPLATE (default) starts from the segment's template for the year and
+   * stays linked to it; EMPTY starts blank. COPY (either kind) copies copy_from_tree_id.
+   */
+  @IsOptional()
+  @IsIn(['TEMPLATE', 'EMPTY', 'COPY'])
+  start_from?: 'TEMPLATE' | 'EMPTY' | 'COPY';
+
+  @IsOptional()
+  @IsInt()
+  copy_from_tree_id?: number;
+}
+
+export class UpdateTreeDto {
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  min_subjects?: number | null;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  max_subjects?: number | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  notes?: string | null;
+}
+
+export class CopyYearDto {
+  @Matches(YEAR)
+  from_year: string;
+
+  @Matches(YEAR)
+  to_year: string;
+}
+
+export class OptionGroupDto {
+  @IsString()
+  @MinLength(1)
+  @MaxLength(100)
+  name: string;
+
+  @IsInt()
+  @Min(1)
+  @Max(20)
+  pick_count: number;
+}
+
+export class SetChoiceDto {
+  @IsInt()
+  student_id: number;
+
+  @IsInt()
+  node_id: number;
+
+  @Matches(DATE, { message: 'starts_on must be YYYY-MM-DD' })
+  starts_on: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  note?: string;
+}
+
+export class EndChoiceDto {
+  @Matches(DATE, { message: 'ends_on must be YYYY-MM-DD' })
+  ends_on: string;
+}

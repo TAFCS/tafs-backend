@@ -1,4 +1,6 @@
+import { SubjectType } from '@prisma/client';
 import {
+  IsEnum,
   IsInt,
   IsOptional,
   IsString,
@@ -38,6 +40,11 @@ export class CreateSubjectDto {
   @IsString()
   @MaxLength(20)
   academic_system?: string;
+
+  /** TAFSD-736: Academic (default), Co-curricular or Activity. */
+  @IsOptional()
+  @IsEnum(SubjectType)
+  subject_type?: SubjectType;
 }
 
 export class UpdateSubjectDto {
@@ -55,6 +62,10 @@ export class UpdateSubjectDto {
   @IsString()
   @MaxLength(20)
   academic_system?: string;
+
+  @IsOptional()
+  @IsEnum(SubjectType)
+  subject_type?: SubjectType;
 
   @IsOptional()
   @IsBoolean()
