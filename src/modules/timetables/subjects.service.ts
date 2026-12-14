@@ -36,9 +36,13 @@ export class SubjectsService {
   }
 
   /** TAFSD-736: the catalogue with how often each subject is used. */
-  async catalogue() {
+  async catalogue(q?: string) {
+    const term = q?.trim();
     const [subjects, slots, groups, nodes] = await Promise.all([
-      this.prisma.subjects.findMany({ orderBy: [{ name: 'asc' }] }),
+      this.prisma.subjects.findMany({
+        where: term ? { OR: [{ name: { contains: term, mode: 'insensitive' } }, { code: { contains: term, mode: 'insensitive' } }] } : {},
+        orderBy: [{ name: 'asc' }],
+      }),
       this.prisma.timetable_slots.groupBy({ by: ['subject_id'], _count: { _all: true } }),
       this.prisma.teaching_groups.groupBy({ by: ['subject_id'], _count: { _all: true } }),
       this.prisma.subject_tree_nodes.groupBy({ by: ['subject_id'], where: { subject_id: { not: null } }, _count: { _all: true } }),

@@ -47,8 +47,8 @@ export class SubjectTreesController {
   // ---- catalogue
   @Get('catalogue')
   @RequireAction('school-setup.subjects#view')
-  async catalogue() {
-    return { success: true, data: await this.subjects.catalogue() };
+  async catalogue(@Query('q') q?: string) {
+    return { success: true, data: await this.subjects.catalogue(q) };
   }
 
   @Post('catalogue')
@@ -91,26 +91,26 @@ export class SubjectTreesController {
   /** What one student studies on a date (default today). */
   @Get('students/:cc')
   @RequireAction('school-setup.subjects#view')
-  async studentSubjects(@Param('cc', ParseIntPipe) cc: number, @Query('on') on?: string) {
-    return { success: true, data: await this.trees.studentSubjects(cc, on) };
+  async studentSubjects(@Param('cc', ParseIntPipe) cc: number, @CurrentUser() u: IJwtStaffPayload, @Query('on') on?: string) {
+    return { success: true, data: await this.trees.studentSubjects(cc, on, u) };
   }
 
   @Post('choices')
   @RequireAction('school-setup.subjects#electives.manage')
   async setChoice(@Body() dto: SetChoiceDto, @CurrentUser() u: IJwtStaffPayload) {
-    return { success: true, data: await this.trees.setChoice(dto, by(u)) };
+    return { success: true, data: await this.trees.setChoice(dto, by(u), u) };
   }
 
   @Post('choices/:id/end')
   @RequireAction('school-setup.subjects#electives.manage')
   async endChoice(@Param('id', ParseIntPipe) id: number, @Body() dto: EndChoiceDto, @CurrentUser() u: IJwtStaffPayload) {
-    return { success: true, data: await this.trees.endChoice(id, dto.ends_on, by(u)) };
+    return { success: true, data: await this.trees.endChoice(id, dto.ends_on, by(u), u) };
   }
 
   @Delete('choices/:id')
   @RequireAction('school-setup.subjects#electives.manage')
   async deleteChoice(@Param('id', ParseIntPipe) id: number, @CurrentUser() u: IJwtStaffPayload) {
-    return { success: true, data: await this.trees.deleteChoice(id, by(u)) };
+    return { success: true, data: await this.trees.deleteChoice(id, by(u), u) };
   }
 
   @Patch('nodes/:id')
@@ -182,8 +182,14 @@ export class SubjectTreesController {
   /** A class tree's electives and its students' choices. */
   @Get(':id/electives')
   @RequireAction('school-setup.subjects#view')
-  async electives(@Param('id', ParseIntPipe) id: number, @Query('campus_id') campusId?: string, @Query('on') on?: string) {
-    const campus = campusId ? Number(campusId) : undefined;
-    return { success: true, data: await this.trees.classElectives(id, Number.isInteger(campus) ? campus : undefined, on) };
+  async electives(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() user: IJwtStaffPayload,
+    @Query('campus_ids') campusIds?: string,
+    @Query('q') q?: string,
+    @Query('on') on?: string,
+  ) {
+    const campuses = (campusIds ?? '').split(',').map(Number).filter((n) => Number.isInteger(n) && n > 0);
+    return { success: true, data: await this.trees.classElectives(id, { campusIds: campuses, q, on, user }) };
   }
 }

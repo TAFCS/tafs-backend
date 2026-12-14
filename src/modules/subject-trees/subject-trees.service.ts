@@ -7,6 +7,8 @@ import {
 import { Prisma, SubjectTreeKind } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
+import { ScopeService } from '../../common/scope/scope.service';
+import type { IJwtStaffPayload } from '../auth/interfaces/jwt-payload.interface';
 import { currentAcademicYear, deriveAcademicYear } from '../../common/utils/academic-labels';
 import {
   ACADEMIC_YEAR,
@@ -80,6 +82,7 @@ export class SubjectTreesService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly auditLogs: AuditLogsService,
+    private readonly scope?: ScopeService,
   ) {}
 
   // ---------------------------------------------------------------- views
@@ -818,7 +821,12 @@ export class SubjectTreesService {
    * A class tree's electives and the students of that class who are enrolled now,
    * each with the choices open on `on` (default today) and their rule warnings.
    */
-  async classElectives(treeId: number, campusId?: number, on?: string) {
+  async classElectives(
+    treeId: number,
+    opts: { campusIds?: number[]; q?: string; on?: string; user?: IJwtStaffPayload } = {},
+  ) {
+    const { campusIds = [], q, on, user } = opts;
+    const term = q?.trim();
     const tree = await this.treeOr404(treeId);
     if (tree.kind !== 'CLASS' || !tree.class_id) throw new BadRequestException('Electives are chosen on a class tree.');
     const date = on ? new Date(`${on}T00:00:00Z`) : new Date(`${dayKey(new Date())}T00:00:00Z`);
@@ -826,7 +834,22 @@ export class SubjectTreesService {
       this.loadNodes(treeId),
       this.prisma.subject_option_groups.findMany({ where: { tree_id: treeId }, orderBy: { id: 'asc' } }),
       this.prisma.students.findMany({
-        where: { class_id: tree.class_id, status: 'ENROLLED', ...(campusId ? { campus_id: campusId } : {}) },
+        where: {
+          AND: [
+            { class_id: tree.class_id, status: 'ENROLLED' },
+            campusIds.length ? { campus_id: { in: campusIds } } : {},
+            term
+              ? {
+                  OR: [
+                    { full_name: { contains: term, mode: 'insensitive' } },
+                    { gr_number: { contains: term, mode: 'insensitive' } },
+                    ...(/^\d+$/.test(term) ? [{ cc: Number(term) }] : []),
+                  ],
+                }
+              : {},
+            user && this.scope ? this.scope.whereForStudents(user) : {},
+          ],
+        },
         select: { cc: true, full_name: true, gr_number: true, campus_id: true, section_id: true, sections: { select: { description: true } } },
         orderBy: [{ full_name: 'asc' }],
       }),
@@ -865,7 +888,20 @@ export class SubjectTreesService {
     return { id: c.id, node_id: c.node_id, starts_on: dayKey(c.starts_on), ends_on: c.ends_on ? dayKey(c.ends_on) : null, note: c.note, created_by: c.created_by, ended_by: c.ended_by };
   }
 
-  async setChoice(dto: SetChoiceDto, by: string) {
+  /** Refuses a student outside the caller's campus / class / section scope. */
+  private async assertStudentInScope(cc: number, user?: IJwtStaffPayload) {
+    if (!user || !this.scope) return;
+    const s = await this.prisma.students.findUnique({
+      where: { cc },
+      select: { campus_id: true, class_id: true, section_id: true, classes: { select: { segment_id: true } } },
+    });
+    if (s && !this.scope.canSeeStudent(user, { ...s, segment_id: s.classes?.segment_id ?? null })) {
+      throw new NotFoundException('Student not found');
+    }
+  }
+
+  async setChoice(dto: SetChoiceDto, by: string, user?: IJwtStaffPayload) {
+    await this.assertStudentInScope(dto.student_id, user);
     const node = await this.nodeOr404(dto.node_id);
     const tree = await this.treeOr404(node.tree_id);
     if (tree.kind !== 'CLASS') throw new BadRequestException('Electives are chosen on a class tree.');
@@ -887,9 +923,10 @@ export class SubjectTreesService {
     return this.choiceView(c);
   }
 
-  async endChoice(choiceId: number, endsOn: string, by: string) {
+  async endChoice(choiceId: number, endsOn: string, by: string, user?: IJwtStaffPayload) {
     const c = await this.prisma.student_subject_choices.findUnique({ where: { id: choiceId } });
     if (!c) throw new NotFoundException('Choice not found');
+    await this.assertStudentInScope(c.student_id, user);
     if (c.ends_on) throw new ConflictException(`Already ended on ${dayKey(c.ends_on)}.`);
     const ends = new Date(`${endsOn}T00:00:00Z`);
     if (dayKey(ends) < dayKey(c.starts_on)) throw new BadRequestException(`It started on ${dayKey(c.starts_on)}; the end cannot be earlier.`);
@@ -899,9 +936,10 @@ export class SubjectTreesService {
   }
 
   /** Removes a choice entered by mistake (it leaves no history). */
-  async deleteChoice(choiceId: number, by: string) {
+  async deleteChoice(choiceId: number, by: string, user?: IJwtStaffPayload) {
     const c = await this.prisma.student_subject_choices.findUnique({ where: { id: choiceId } });
     if (!c) throw new NotFoundException('Choice not found');
+    await this.assertStudentInScope(c.student_id, user);
     await this.prisma.student_subject_choices.delete({ where: { id: choiceId } });
     await this.audit('STUDENT_SUBJECT', choiceId, 'CHOICE_DELETED', by, `Deleted choice #${choiceId} (node #${c.node_id}, ${dayKey(c.starts_on)}–${c.ends_on ? dayKey(c.ends_on) : 'open'}).`, c.student_id);
     return { id: choiceId, deleted: true };
@@ -913,7 +951,8 @@ export class SubjectTreesService {
    * choice they have ever had in that tree. The base the timetable, attendance and
    * results build on.
    */
-  async studentSubjects(cc: number, on?: string) {
+  async studentSubjects(cc: number, on?: string, user?: IJwtStaffPayload) {
+    await this.assertStudentInScope(cc, user);
     const student = await this.prisma.students.findUnique({
       where: { cc },
       select: { cc: true, full_name: true, campus_id: true, class_id: true, classes: { select: { id: true, description: true, term_start_month: true } } },

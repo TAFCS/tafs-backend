@@ -144,6 +144,11 @@ describe('subject trees', () => {
         const a1 = el.students.find((s: { cc: number }) => s.cc === STUDENT.A1);
         expect(b1.offered_elective_ids).not.toContain(physics.id);
         expect(a1.offered_elective_ids).toContain(physics.id);
+        // Filters: several campuses, and a search by name, G.R. or CC.
+        const onlyB = (await admin.get(`/subject-trees/${classTree.tree.id}/electives?campus_ids=${CAMPUS_B}`).expect(200)).body.data;
+        expect(onlyB.students.map((s: { cc: number }) => s.cc)).toEqual([STUDENT.B1]);
+        const found = (await admin.get(`/subject-trees/${classTree.tree.id}/electives?q=GR-${STUDENT.A1}`).expect(200)).body.data;
+        expect(found.students.map((s: { cc: number }) => s.cc)).toEqual([STUDENT.A1]);
     });
 
     it('electives are dated: a switch keeps the history', async () => {
@@ -203,5 +208,7 @@ describe('subject trees', () => {
     it('needs the Subjects tile', async () => {
         await viewer.get('/subject-trees').expect(403);
         await viewer.get('/subject-trees/catalogue').expect(403);
+        const hits = (await admin.get('/subject-trees/catalogue?q=pakis').expect(200)).body.data;
+        expect(hits.map((h: { name: string }) => h.name)).toEqual(['PAKISTAN STUDIES']);
     });
 });

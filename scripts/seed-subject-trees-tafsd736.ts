@@ -155,7 +155,7 @@ async function main() {
   if (!/^\d{4}-\d{4}$/.test(year ?? '')) throw new Error('Usage: seed-subject-trees-tafsd736.ts 2026-2027 [--apply]');
   const prisma = new PrismaService();
   const audit = { log: async () => null } as never;
-  const service = new SubjectTreesService(prisma, audit);
+  const service = new SubjectTreesService(prisma, audit, undefined);
   const by = 'seed:TAFSD-736';
 
   // 1. Catalogue
