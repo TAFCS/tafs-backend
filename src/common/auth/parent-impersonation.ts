@@ -38,16 +38,29 @@ export function isViewingAsParent(
   );
 }
 
+/** audit_logs.field on the start and end rows; new_value is the session id. */
+export const VIEW_AS_PARENT_SESSION_FIELD = 'view_as_parent_session';
+
 /**
  * A view-as-parent token is only good while the admin behind it is still an
- * active super admin, read live like every staff session. No-op for a real
- * parent's token.
+ * active super admin, read live like every staff session, and until its
+ * session is exited (an IMPERSONATION_ENDED row for its session id; the
+ * audit table's (entity_type, entity_id) index keeps this one cheap lookup).
+ * No-op for a real parent's token.
  */
 export async function assertViewAsParentStillAllowed(
   access: {
     resolveLiveSession(
       userId: string,
     ): Promise<{ isActive: boolean; role: StaffRole } | null>;
+  },
+  prisma: {
+    audit_logs: {
+      findFirst(args: {
+        where: Record<string, unknown>;
+        select: { id: true };
+      }): Promise<{ id: number } | null>;
+    };
   },
   payload: IJwtParentPayload,
 ): Promise<void> {
@@ -57,6 +70,20 @@ export async function assertViewAsParentStillAllowed(
     throw new UnauthorizedException(
       'Viewing as this parent is no longer allowed',
     );
+  }
+  if (!payload.viewSessionId) return;
+  const ended = await prisma.audit_logs.findFirst({
+    where: {
+      entity_type: 'FAMILY',
+      entity_id: String(payload.familyId),
+      action: 'IMPERSONATION_ENDED',
+      field: VIEW_AS_PARENT_SESSION_FIELD,
+      new_value: payload.viewSessionId,
+    },
+    select: { id: true },
+  });
+  if (ended) {
+    throw new UnauthorizedException('This view as parent has ended');
   }
 }
 

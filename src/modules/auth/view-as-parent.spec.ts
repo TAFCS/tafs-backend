@@ -76,6 +76,10 @@ describe('view the parent app as a family', () => {
       parent_change_requests: { findMany: jest.fn().mockResolvedValue([]) },
       family_refresh_tokens: { create: jest.fn(), updateMany: jest.fn() },
       fcm_device_tokens: { upsert: jest.fn() },
+      audit_logs: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockResolvedValue({ id: 1 }),
+      },
     };
     const scope = {
       whereForStudents: jest.fn().mockReturnValue({ campus_id: { in: [1] } }),
@@ -107,6 +111,7 @@ describe('view the parent app as a family', () => {
         impersonatorName: 'Admin One',
       });
       expect(decoded.exp - decoded.iat).toBe(2 * 60 * 60);
+      expect(typeof decoded.viewSessionId).toBe('string');
       expect(result).not.toHaveProperty('refreshToken');
       expect(result.impersonator).toEqual({
         id: 'admin-1',
@@ -120,6 +125,8 @@ describe('view the parent app as a family', () => {
           entity_type: 'FAMILY',
           entity_id: '7',
           action: 'IMPERSONATION_STARTED',
+          field: 'view_as_parent_session',
+          new_value: decoded.viewSessionId,
         }),
       );
     });
@@ -199,19 +206,48 @@ describe('view the parent app as a family', () => {
   });
 
   describe('exiting', () => {
-    it('records the end even when the token has expired', async () => {
-      const { svc, auditLogs } = service();
-      const token = jwt.sign(
+    const viewToken = (extra: object = {}, opts: object = {}) =>
+      jwt.sign(
         {
           sub: 7,
           familyId: 7,
           userType: 'PARENT',
           impersonatorId: 'admin-1',
           impersonatorName: 'Admin One',
+          viewSessionId: 'sess-1',
+          ...extra,
         },
-        { secret: 'access', expiresIn: -10 },
+        { secret: 'access', ...opts },
       );
-      await svc.exitParentImpersonation(token);
+
+    it('cancels the session with an awaited end row, even when the token has expired', async () => {
+      const { svc, prisma, auditLogs } = service();
+      await svc.exitParentImpersonation(viewToken({}, { expiresIn: -10 }));
+      expect(prisma.audit_logs.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          entity_type: 'FAMILY',
+          entity_id: '7',
+          action: 'IMPERSONATION_ENDED',
+          field: 'view_as_parent_session',
+          new_value: 'sess-1',
+        }),
+      });
+      expect(auditLogs.log).not.toHaveBeenCalled();
+    });
+
+    it('writes one end row however many times it is called', async () => {
+      const { svc, prisma } = service();
+      prisma.audit_logs.findFirst.mockResolvedValue({ id: 99 });
+      await svc.exitParentImpersonation(viewToken());
+      expect(prisma.audit_logs.create).not.toHaveBeenCalled();
+    });
+
+    it('only records the end for a token from before session ids', async () => {
+      const { svc, prisma, auditLogs } = service();
+      await svc.exitParentImpersonation(
+        viewToken({ viewSessionId: undefined }),
+      );
+      expect(prisma.audit_logs.create).not.toHaveBeenCalled();
       expect(auditLogs.log).toHaveBeenCalledWith(
         expect.objectContaining({
           action: 'IMPERSONATION_ENDED',
@@ -221,26 +257,24 @@ describe('view the parent app as a family', () => {
     });
 
     it('ignores a real parent token, a forged token and no token', async () => {
-      const { svc, auditLogs } = service();
+      const { svc, prisma, auditLogs } = service();
       await svc.exitParentImpersonation(
         jwt.sign(
           { sub: 7, familyId: 7, userType: 'PARENT' },
           { secret: 'access' },
         ),
       );
-      await svc.exitParentImpersonation(
-        jwt.sign(
-          { sub: 7, familyId: 7, userType: 'PARENT', impersonatorId: 'a' },
-          { secret: 'wrong' },
-        ),
-      );
+      await svc.exitParentImpersonation(viewToken({}, { secret: 'wrong' }));
       await svc.exitParentImpersonation(undefined);
       expect(auditLogs.log).not.toHaveBeenCalled();
+      expect(prisma.audit_logs.create).not.toHaveBeenCalled();
     });
   });
 
   describe('parent token check', () => {
-    function strategy(opts: { family?: any; session?: any } = {}) {
+    function strategy(
+      opts: { family?: any; session?: any; ended?: boolean } = {},
+    ) {
       const prisma = {
         families: {
           findUnique: jest
@@ -248,6 +282,9 @@ describe('view the parent app as a family', () => {
             .mockResolvedValue(
               opts.family === undefined ? family : opts.family,
             ),
+        },
+        audit_logs: {
+          findFirst: jest.fn().mockResolvedValue(opts.ended ? { id: 5 } : null),
         },
       };
       const access = {
@@ -289,6 +326,16 @@ describe('view the parent app as a family', () => {
       ).rejects.toBeInstanceOf(UnauthorizedException);
       await expect(
         strategy({ session: null }).validate(viewing),
+      ).rejects.toBeInstanceOf(UnauthorizedException);
+    });
+
+    it('refuses a session that has been exited, before its 2 hours are up', async () => {
+      const withSession = { ...viewing, viewSessionId: 'sess-1' };
+      await expect(strategy().validate(withSession)).resolves.toEqual(
+        withSession,
+      );
+      await expect(
+        strategy({ ended: true }).validate(withSession),
       ).rejects.toBeInstanceOf(UnauthorizedException);
     });
 

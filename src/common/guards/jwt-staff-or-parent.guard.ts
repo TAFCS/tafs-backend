@@ -79,7 +79,7 @@ export class JwtStaffOrParentGuard implements CanActivate {
         if (!family || family.deleted_at) {
           throw new UnauthorizedException('Family account inactive');
         }
-        await assertViewAsParentStillAllowed(this.access(), payload);
+        await assertViewAsParentStillAllowed(this.access(), this.prisma, payload);
         request.user = payload;
         return true;
       }

@@ -41,6 +41,11 @@ export interface IJwtParentPayload {
    */
   impersonatorId?: string;
   impersonatorName?: string;
+  /**
+   * TAFSD-732: identifies one view-as-parent session, so exiting can cancel
+   * the token before it expires (an IMPERSONATION_ENDED audit row with this id).
+   */
+  viewSessionId?: string;
 }
 
 export type JwtPayload = IJwtStaffPayload | IJwtParentPayload;

@@ -2,6 +2,7 @@ import { Injectable, UnauthorizedException, Inject, forwardRef, ConflictExceptio
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import * as bcrypt from 'bcrypt';
+import { randomUUID } from 'crypto';
 import { UsersService } from '../users/users.service';
 import { PermissionsService } from '../users/permissions.service';
 import { PrismaService } from '../../../prisma/prisma.service';
@@ -22,6 +23,7 @@ import { encryptSecret } from '../../common/utils/reversible-secret.util';
 import { compactActionKeys } from '../access/tiles.manifest';
 import { auditActorLabel } from '../../common/utils/audit-actor.util';
 import { findFamilySearchIds } from '../students/student-search-match';
+import { VIEW_AS_PARENT_SESSION_FIELD } from '../../common/auth/parent-impersonation';
 
 export const ACCESS_TOKEN_TTL_MS = 90 * 24 * 60 * 60 * 1000; // 90 days
 export const REFRESH_TOKEN_TTL_MS = 90 * 24 * 60 * 60 * 1000; // 90 days
@@ -328,12 +330,14 @@ export class AuthService {
     if (!family || !visible) throw new NotFoundException('Family not found');
 
     const actorName = actor.fullName?.trim() || actor.username;
+    const viewSessionId = randomUUID();
     const payload: IJwtParentPayload = {
       sub: family.id,
       familyId: family.id,
       userType: 'PARENT',
       impersonatorId: actor.sub,
       impersonatorName: actorName,
+      viewSessionId,
     };
     const accessToken = this.jwtService.sign(payload, {
       secret: this.configService.get<string>('JWT_SECRET'),
@@ -345,6 +349,8 @@ export class AuthService {
       entity_id: String(family.id),
       action: 'IMPERSONATION_STARTED',
       section: 'system',
+      field: VIEW_AS_PARENT_SESSION_FIELD,
+      new_value: viewSessionId,
       changed_by: auditActorLabel(actor),
       note: `${actorName} started viewing the parent app as family ${family.id} (${family.household_name}).`,
     });
@@ -358,9 +364,12 @@ export class AuthService {
   }
 
   /**
-   * Records the end of a view-as-parent session. The token may already have
-   * expired; its signature is still checked. Anything that is not a
-   * view-as-parent token is ignored, so the app can call this unconditionally.
+   * Ends a view-as-parent session: records it, and cancels the token on the
+   * server (the parent strategy refuses a token whose session has an
+   * IMPERSONATION_ENDED row). The token may already have expired; its
+   * signature is still checked. Anything that is not a view-as-parent token is
+   * ignored, so the app can call this unconditionally. Calling it twice writes
+   * one row.
    */
   async exitParentImpersonation(rawAccessToken: string | undefined) {
     if (!rawAccessToken) return;
@@ -375,13 +384,36 @@ export class AuthService {
     }
     if (payload.userType !== 'PARENT' || !payload.impersonatorId) return;
 
-    this.auditLogs.log({
+    const row = {
       entity_type: 'FAMILY',
       entity_id: String(payload.familyId),
       action: 'IMPERSONATION_ENDED',
       section: 'system',
       changed_by: payload.impersonatorName || payload.impersonatorId,
       note: `${payload.impersonatorName ?? 'Admin'} stopped viewing the parent app as family ${payload.familyId}.`,
+    };
+
+    // Tokens issued before session ids existed can only be recorded.
+    if (!payload.viewSessionId) {
+      this.auditLogs.log(row);
+      return;
+    }
+
+    // Written directly and awaited: this row is what cancels the token, so a
+    // failure must surface rather than be swallowed like an ordinary audit row.
+    const already = await this.prisma.audit_logs.findFirst({
+      where: {
+        entity_type: 'FAMILY',
+        entity_id: row.entity_id,
+        action: 'IMPERSONATION_ENDED',
+        field: VIEW_AS_PARENT_SESSION_FIELD,
+        new_value: payload.viewSessionId,
+      },
+      select: { id: true },
+    });
+    if (already) return;
+    await this.prisma.audit_logs.create({
+      data: { ...row, field: VIEW_AS_PARENT_SESSION_FIELD, new_value: payload.viewSessionId },
     });
   }
 

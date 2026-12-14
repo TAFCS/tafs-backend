@@ -46,7 +46,11 @@ export class JwtParentStrategy extends PassportStrategy(
     // TAFSD-732: a super admin viewing the app as this family. The family
     // need not have signed up for the app; the admin must still be allowed.
     if (payload.impersonatorId) {
-      await assertViewAsParentStillAllowed(this.accessService, payload);
+      await assertViewAsParentStillAllowed(
+        this.accessService,
+        this.prisma,
+        payload,
+      );
       return payload;
     }
 
