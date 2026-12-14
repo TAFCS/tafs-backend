@@ -17,7 +17,7 @@ import {
 import type { Response } from 'express';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtParentGuard } from '../../common/guards/jwt-parent.guard';
-import { isViewingAsParent } from '../../common/auth/parent-impersonation';
+import { BlockWhileViewingAsParent, isViewingAsParent } from '../../common/auth/parent-impersonation';
 import { JwtStaffGuard } from '../../common/guards/jwt-staff.guard';
 import { TileActionGuard } from '../../common/guards/tile-action.guard';
 import { CurrentUser } from '../../decorators/current-user.decorator';
@@ -416,6 +416,7 @@ export class ExamDocumentNotificationsController {
     }
 
     @Post(':id/read')
+    @BlockWhileViewingAsParent()
     @ApiOperation({ summary: 'Mark a card read' })
     async read(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: IJwtParentPayload) {
         return createApiResponse(await this.service.markFamilyNotificationRead(id, user.familyId), HttpStatus.OK, 'Marked as read');

@@ -50,6 +50,7 @@ import {
 } from './support-tickets-sent';
 
 import { ScopeService } from '../../common/scope/scope.service';
+import { isViewingAsParent, sentByStaff, withSentByStaff } from '../../common/auth/parent-impersonation';
 
 const MAX_OPEN_TICKETS_PER_FAMILY = 10;
 
@@ -580,6 +581,8 @@ export class SupportTicketsService {
     mediaMetadata?: Record<string, unknown>,
   ) {
     const dto = { category: origin.category, subtopic: origin.subtopic, studentId, description, mediaMetadata };
+    // TAFSD-732: a super admin acting as the parent; staff see who really opened it.
+    const staffTag = sentByStaff(parent);
     const openCount = await this.prisma.support_tickets.count({
       where: {
         family_id: parent.familyId,
@@ -639,7 +642,7 @@ export class SupportTicketsService {
             sender_guardian_id: guardian?.id ?? null,
             message_type: ChatMessageType.DOCUMENT,
             content: dto.description,
-            media_metadata: dto.mediaMetadata as object,
+            media_metadata: withSentByStaff(dto.mediaMetadata, parent) as object,
             status: MessageStatus.APPROVED,
           },
         });
@@ -651,6 +654,7 @@ export class SupportTicketsService {
             sender_guardian_id: guardian?.id ?? null,
             message_type: ChatMessageType.TEXT,
             content: dto.description,
+            ...(staffTag ? { media_metadata: { sent_by_staff: staffTag } } : {}),
             status: MessageStatus.APPROVED,
           },
         });
@@ -661,6 +665,7 @@ export class SupportTicketsService {
           ticket_id: created.id,
           event_type: TicketEventType.CREATED,
           actor_guardian_id: guardian?.id ?? null,
+          ...(staffTag ? { note: `Opened by ${staffTag.name} acting as the parent` } : {}),
         },
       });
 
@@ -671,7 +676,9 @@ export class SupportTicketsService {
       entity_type: 'SUPPORT_TICKET',
       entity_id: ticket.id,
       action: TicketEventType.CREATED,
-      changed_by: `family:${parent.familyId}`,
+      changed_by: staffTag
+        ? `${staffTag.name} (acting as family:${parent.familyId})`
+        : `family:${parent.familyId}`,
       student_id: dto.studentId ?? null,
       note: [
         this.ticketContextLabel(ticket),
@@ -1348,7 +1355,7 @@ export class SupportTicketsService {
           sender_guardian_id: guardian?.id ?? null,
           message_type: dto.messageType,
           content: dto.content,
-          media_metadata: (dto.mediaMetadata ?? undefined) as object | undefined,
+          media_metadata: (withSentByStaff(dto.mediaMetadata, parent) ?? undefined) as object | undefined,
           status: MessageStatus.APPROVED,
         },
         include: {
@@ -1380,7 +1387,9 @@ export class SupportTicketsService {
       entity_type: 'SUPPORT_TICKET',
       entity_id: ticketId,
       action: 'MESSAGE_CREATED',
-      changed_by: `family:${parent.familyId}`,
+      changed_by: isViewingAsParent(parent)
+        ? `${parent.impersonatorName ?? 'Admin'} (acting as family:${parent.familyId})`
+        : `family:${parent.familyId}`,
       student_id: ticket.student_id,
       note: [
         this.ticketContextLabel(result.ticket),
@@ -1598,19 +1607,25 @@ export class SupportTicketsService {
       orderBy: { id: 'asc' },
     });
 
+    const staffTag = sentByStaff(parent);
+    const note = staffTag
+      ? [`Closed by ${staffTag.name} acting as the parent`, dto.note].filter(Boolean).join(' — ')
+      : dto.note;
     const updated = await this.closeTicket(
       ticketId,
       TicketEventType.CLOSED_BY_PARENT,
       { guardianId: guardian?.id ?? null },
-      dto.note,
+      note,
     );
 
     void this.auditLogs.log({
       entity_type: 'SUPPORT_TICKET',
       entity_id: ticketId,
       action: TicketEventType.CLOSED_BY_PARENT,
-      changed_by: guardian?.full_name ?? `Guardian (Family #${parent.familyId})`,
-      note: [this.ticketContextLabel(updated), dto.note].filter(Boolean).join(' — '),
+      changed_by: staffTag
+        ? `${staffTag.name} (acting as family:${parent.familyId})`
+        : guardian?.full_name ?? `Guardian (Family #${parent.familyId})`,
+      note: [this.ticketContextLabel(updated), note].filter(Boolean).join(' — '),
     });
 
     await this.chatGateway.broadcastTicketClosed(updated);

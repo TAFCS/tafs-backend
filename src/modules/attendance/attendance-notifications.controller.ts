@@ -1,3 +1,4 @@
+import { BlockWhileViewingAsParent } from '../../common/auth/parent-impersonation';
 import { Controller, Get, HttpStatus, Param, ParseIntPipe, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { JwtParentGuard } from '../../common/guards/jwt-parent.guard';
@@ -20,6 +21,7 @@ export class AttendanceNotificationsController {
   }
 
   @Post(':id/read')
+  @BlockWhileViewingAsParent()
   @UseGuards(JwtParentGuard)
   async markRead(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: IJwtParentPayload) {
     const data = await this.service.markRead(id, user.familyId);

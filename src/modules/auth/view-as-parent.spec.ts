@@ -12,8 +12,9 @@ import { of } from 'rxjs';
 import { AuthService } from './auth.service';
 import { JwtParentStrategy } from './strategies/jwt-parent.strategy';
 import {
-  ALLOW_WHILE_VIEWING_AS_PARENT,
-  ParentImpersonationReadOnlyInterceptor,
+  BLOCK_WHILE_VIEWING_AS_PARENT,
+  ParentImpersonationInterceptor,
+  withSentByStaff,
 } from '../../common/auth/parent-impersonation';
 
 jest.mock('uuid', () => ({ v4: () => 'uuid' }));
@@ -350,56 +351,116 @@ describe('view the parent app as a family', () => {
     });
   });
 
-  describe('look-only rule', () => {
-    function run(method: string, user: any, allowed = false) {
+  describe('full control, with a few actions refused', () => {
+    function run(method: string, user: any, blocked = false) {
       const reflector = {
-        getAllAndOverride: jest.fn().mockReturnValue(allowed),
+        getAllAndOverride: jest.fn().mockReturnValue(blocked),
       } as unknown as Reflector;
-      const interceptor = new ParentImpersonationReadOnlyInterceptor(reflector);
+      const auditLogs = { log: jest.fn() };
+      const interceptor = new ParentImpersonationInterceptor(
+        reflector,
+        auditLogs as any,
+      );
       const context = {
         getType: () => 'http',
-        switchToHttp: () => ({ getRequest: () => ({ method, user }) }),
+        switchToHttp: () => ({
+          getRequest: () => ({
+            method,
+            user,
+            route: { path: '/api/v1/chat/messages' },
+          }),
+        }),
         getHandler: () => () => undefined,
         getClass: () => class {},
       } as any;
       const next = { handle: jest.fn(() => of('ok')) };
-      interceptor.intercept(context, next);
-      return { next, reflector };
+      const result = interceptor.intercept(context, next);
+      result.subscribe();
+      return { next, reflector, auditLogs };
     }
-    const viewing = {
+    const acting = {
       sub: 7,
       familyId: 7,
       userType: 'PARENT',
       impersonatorId: 'admin-1',
+      impersonatorName: 'Admin One',
+      viewSessionId: 'sess-1',
     };
 
-    it('lets reads through', () => {
-      expect(run('GET', viewing).next.handle).toHaveBeenCalled();
+    it('lets reads through without an audit row', () => {
+      const { next, auditLogs } = run('GET', acting);
+      expect(next.handle).toHaveBeenCalled();
+      expect(auditLogs.log).not.toHaveBeenCalled();
     });
 
-    it('refuses every write from a view-as-parent session', () => {
+    it('lets changes through and records each one on the family', () => {
       for (const method of ['POST', 'PATCH', 'PUT', 'DELETE']) {
-        expect(() => run(method, viewing)).toThrow(ForbiddenException);
+        const { next, auditLogs } = run(method, acting);
+        expect(next.handle).toHaveBeenCalled();
+        expect(auditLogs.log).toHaveBeenCalledWith(
+          expect.objectContaining({
+            entity_type: 'FAMILY',
+            entity_id: '7',
+            action: 'ACTED_AS_PARENT',
+            new_value: 'sess-1',
+            note: `Admin One acting as the parent: ${method} /api/v1/chat/messages`,
+          }),
+        );
       }
     });
 
-    it('lets a write marked safe through (voucher PDFs)', () => {
-      const { next, reflector } = run('POST', viewing, true);
-      expect(next.handle).toHaveBeenCalled();
+    it('refuses the blocked actions', () => {
+      expect(() => run('POST', acting, true)).toThrow(ForbiddenException);
+    });
+
+    it('checks the block marker on the handler', () => {
+      const { reflector } = run('POST', acting);
       expect(reflector.getAllAndOverride).toHaveBeenCalledWith(
-        ALLOW_WHILE_VIEWING_AS_PARENT,
+        BLOCK_WHILE_VIEWING_AS_PARENT,
         expect.any(Array),
       );
     });
 
     it('leaves real parents and staff alone', () => {
+      for (const user of [
+        { sub: 7, familyId: 7, userType: 'PARENT' },
+        { ...admin, impersonatorId: 'x' },
+        undefined,
+      ]) {
+        const { next, auditLogs } = run('POST', user, true);
+        expect(next.handle).toHaveBeenCalled();
+        expect(auditLogs.log).not.toHaveBeenCalled();
+      }
+    });
+  });
+
+  describe('sent-by-staff tag', () => {
+    const acting = {
+      sub: 7,
+      familyId: 7,
+      userType: 'PARENT',
+      impersonatorId: 'admin-1',
+      impersonatorName: 'Admin One',
+    };
+
+    it('adds who really sent it, keeping what was there', () => {
+      expect(withSentByStaff({ tempId: 't1' }, acting)).toEqual({
+        tempId: 't1',
+        sent_by_staff: { id: 'admin-1', name: 'Admin One' },
+      });
+      expect(withSentByStaff(undefined, acting)).toEqual({
+        sent_by_staff: { id: 'admin-1', name: 'Admin One' },
+      });
+    });
+
+    it('leaves a real parent message untouched', () => {
+      const meta = { tempId: 't1' };
       expect(
-        run('POST', { sub: 7, familyId: 7, userType: 'PARENT' }).next.handle,
-      ).toHaveBeenCalled();
+        withSentByStaff(meta, { sub: 7, familyId: 7, userType: 'PARENT' }),
+      ).toBe(meta);
       expect(
-        run('POST', { ...admin, impersonatorId: 'x' }).next.handle,
-      ).toHaveBeenCalled();
-      expect(run('POST', undefined).next.handle).toHaveBeenCalled();
+        withSentByStaff(undefined, { sub: 7, familyId: 7, userType: 'PARENT' }),
+      ).toBeUndefined();
     });
   });
 });

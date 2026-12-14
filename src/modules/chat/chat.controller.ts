@@ -1,3 +1,4 @@
+import { BlockWhileViewingAsParent, withSentByStaff } from '../../common/auth/parent-impersonation';
 import { Controller, Get, Post, Param, Query, Body, UseGuards, UseInterceptors, UploadedFile, ParseIntPipe, BadRequestException, ForbiddenException, Res } from '@nestjs/common';
 import { ChatService } from './chat.service';
 import { ChatGateway } from './chat.gateway';
@@ -105,7 +106,8 @@ export class ChatController {
       senderType: 'GUARDIAN',
       messageType: body.messageType,
       content: body.content,
-      mediaMetadata: body.mediaMetadata,
+      // TAFSD-732: shows staff in the webapp that an admin sent it as the parent.
+      mediaMetadata: withSentByStaff(body.mediaMetadata, user) ?? undefined,
     });
 
     if (!isDuplicate) {
@@ -157,6 +159,7 @@ export class ChatController {
   }
 
   @Post('mark-read')
+  @BlockWhileViewingAsParent()
   @UseGuards(JwtParentGuard)
   @ApiOperation({ summary: 'Parent marks their messages as read' })
   async markParentRead(@CurrentUser() user: any) {

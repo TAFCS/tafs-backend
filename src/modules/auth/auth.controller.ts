@@ -31,6 +31,7 @@ import { ChangePasswordDto } from './dto/change-password.dto';
 import { FcmService } from '../../common/fcm/fcm.service';
 import { JwtStaffGuard } from '../../common/guards/jwt-staff.guard';
 import { JwtParentGuard } from '../../common/guards/jwt-parent.guard';
+import { BlockWhileViewingAsParent } from '../../common/auth/parent-impersonation';
 import { CurrentUser } from '../../decorators/current-user.decorator';
 import { createApiResponse } from '../../utils/serializer.util';
 import type {
@@ -267,6 +268,7 @@ export class AuthController {
   }
 
   @Post('parent/logout')
+  @BlockWhileViewingAsParent()
   @HttpCode(HttpStatus.NO_CONTENT)
   @UseGuards(JwtParentGuard)
   logoutParent(
@@ -277,6 +279,7 @@ export class AuthController {
   }
 
   @Post('parent/change-password')
+  @BlockWhileViewingAsParent()
   @HttpCode(HttpStatus.OK)
   @UseGuards(JwtParentGuard)
   async changePasswordParent(
@@ -288,6 +291,7 @@ export class AuthController {
   }
 
   @Post('parent/fcm-token')
+  @BlockWhileViewingAsParent()
   @HttpCode(HttpStatus.OK)
   @UseGuards(JwtParentGuard)
   async registerParentFcmToken(
@@ -350,6 +354,7 @@ export class AuthController {
   }
 
   @Post('parent/account/deletion-request')
+  @BlockWhileViewingAsParent()
   @HttpCode(HttpStatus.CREATED)
   @UseGuards(JwtParentGuard)
   async requestParentAccountDeletion(
@@ -369,6 +374,7 @@ export class AuthController {
   }
 
   @Delete('parent/account')
+  @BlockWhileViewingAsParent()
   @HttpCode(HttpStatus.OK)
   @UseGuards(JwtParentGuard)
   async deleteParentAccount(@CurrentUser() user: IJwtParentPayload) {

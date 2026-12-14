@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  ForbiddenException,
   Get,
   Param,
   ParseIntPipe,
@@ -9,7 +10,8 @@ import {
   UseGuards,
   Request,
 } from '@nestjs/common';
-import { ParentChangeRequestsService } from './parent-change-requests.service';
+import { ACCOUNT_DELETION_REQUEST_TYPE, ParentChangeRequestsService } from './parent-change-requests.service';
+import { isViewingAsParent, VIEWING_AS_PARENT_BLOCKED_MESSAGE } from '../../common/auth/parent-impersonation';
 import { CreateChangeRequestDto } from './dto/create-change-request.dto';
 import { ProcessChangeRequestDto } from './dto/process-change-request.dto';
 import { JwtStaffGuard } from '../../common/guards/jwt-staff.guard';
@@ -28,7 +30,14 @@ export class ParentChangeRequestsController {
 
   @Post()
   @UseGuards(JwtParentGuard)
-  async createRequest(@Body() dto: CreateChangeRequestDto) {
+  async createRequest(@Body() dto: CreateChangeRequestDto, @CurrentUser() user: unknown) {
+    // TAFSD-732: acting as a parent cannot ask for the account to be deleted.
+    if (
+      isViewingAsParent(user) &&
+      (dto.requested_data as Record<string, unknown> | undefined)?.request_type === ACCOUNT_DELETION_REQUEST_TYPE
+    ) {
+      throw new ForbiddenException(VIEWING_AS_PARENT_BLOCKED_MESSAGE);
+    }
     return this.service.createRequest(dto);
   }
 

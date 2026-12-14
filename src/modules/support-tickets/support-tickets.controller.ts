@@ -1,3 +1,4 @@
+import { BlockWhileViewingAsParent } from '../../common/auth/parent-impersonation';
 import {
   Body,
   Controller,
@@ -110,6 +111,7 @@ export class SupportTicketsController {
   }
 
   @Post('mark-read')
+  @BlockWhileViewingAsParent()
   @UseGuards(JwtStaffOrParentGuard, PoliciesGuard, TileActionGuard)
   @CheckPolicies(canViewTickets)
   @RequireAction('communication.support_tickets#view')

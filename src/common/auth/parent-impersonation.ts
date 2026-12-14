@@ -9,21 +9,24 @@ import {
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { StaffRole } from '@prisma/client';
-import type { Observable } from 'rxjs';
+import { Observable, tap } from 'rxjs';
 import type { IJwtParentPayload } from '../../modules/auth/interfaces/jwt-payload.interface';
+import { AuditLogsService } from '../../modules/audit-logs/audit-logs.service';
 
 /**
- * TAFSD-732: a super admin can view the parent app as a family. That session
- * is look-only. Every request it makes that is not a read is refused, except
- * handlers marked with this decorator: ones that only hand back a document
- * the parent could open (a voucher PDF rendered on first request).
+ * TAFSD-732: a super admin can act as a family in the parent app, with full
+ * control. A few things stay refused, marked with this decorator: changing
+ * the parent's password or deleting their account (either would lock the
+ * real parent out), signing the family out (revokes the real parent's
+ * sessions), registering the staff phone for the family's pushes, and marking
+ * anything read for the parent.
  */
-export const ALLOW_WHILE_VIEWING_AS_PARENT = 'allowWhileViewingAsParent';
-export const AllowWhileViewingAsParent = () =>
-  SetMetadata(ALLOW_WHILE_VIEWING_AS_PARENT, true);
+export const BLOCK_WHILE_VIEWING_AS_PARENT = 'blockWhileViewingAsParent';
+export const BlockWhileViewingAsParent = () =>
+  SetMetadata(BLOCK_WHILE_VIEWING_AS_PARENT, true);
 
-export const VIEWING_AS_PARENT_READ_ONLY_MESSAGE =
-  'You are viewing the app as this parent. Changes are turned off.';
+export const VIEWING_AS_PARENT_BLOCKED_MESSAGE =
+  'Not available while acting as this parent.';
 
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
@@ -88,26 +91,73 @@ export async function assertViewAsParentStillAllowed(
 }
 
 /**
+ * Who sent something while acting as a parent, stored on the message
+ * (media_metadata.sent_by_staff) so the school's staff see it in the webapp.
+ */
+export type SentByStaff = { id: string; name: string };
+
+export function sentByStaff(user: unknown): SentByStaff | null {
+  if (!isViewingAsParent(user)) return null;
+  return { id: user.impersonatorId, name: user.impersonatorName || 'Staff' };
+}
+
+/** `meta` with sent_by_staff added when the caller is acting as a parent. */
+export function withSentByStaff<T extends object>(
+  meta: T | null | undefined,
+  user: unknown,
+): (T & { sent_by_staff?: SentByStaff }) | T | null | undefined {
+  const tag = sentByStaff(user);
+  if (!tag) return meta;
+  return { ...(meta ?? ({} as T)), sent_by_staff: tag };
+}
+
+/**
  * Global: runs after the route's guards, so `request.user` is the verified
- * session. Refuses every non-read request from a view-as-parent session.
+ * session. For a super admin acting as a parent: refuses the few blocked
+ * handlers, and records every other change they make on the family's audit
+ * trail once it succeeds.
  */
 @Injectable()
-export class ParentImpersonationReadOnlyInterceptor implements NestInterceptor {
-  constructor(private readonly reflector: Reflector) {}
+export class ParentImpersonationInterceptor implements NestInterceptor {
+  constructor(
+    private readonly reflector: Reflector,
+    private readonly auditLogs: AuditLogsService,
+  ) {}
 
   intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
     if (context.getType() !== 'http') return next.handle();
-    const req = context
-      .switchToHttp()
-      .getRequest<{ method?: string; user?: unknown }>();
-    if (!isViewingAsParent(req.user)) return next.handle();
-    if (READ_METHODS.has((req.method ?? '').toUpperCase()))
-      return next.handle();
-    const allowed = this.reflector.getAllAndOverride<boolean>(
-      ALLOW_WHILE_VIEWING_AS_PARENT,
+    const req = context.switchToHttp().getRequest<{
+      method?: string;
+      user?: unknown;
+      path?: string;
+      route?: { path?: string };
+    }>();
+    const user = req.user;
+    if (!isViewingAsParent(user)) return next.handle();
+    const method = (req.method ?? '').toUpperCase();
+    if (READ_METHODS.has(method)) return next.handle();
+
+    const blocked = this.reflector.getAllAndOverride<boolean>(
+      BLOCK_WHILE_VIEWING_AS_PARENT,
       [context.getHandler(), context.getClass()],
     );
-    if (allowed) return next.handle();
-    throw new ForbiddenException(VIEWING_AS_PARENT_READ_ONLY_MESSAGE);
+    if (blocked)
+      throw new ForbiddenException(VIEWING_AS_PARENT_BLOCKED_MESSAGE);
+
+    const route = `${method} ${req.route?.path ?? req.path ?? ''}`;
+    return next.handle().pipe(
+      tap(() => {
+        void this.auditLogs.log({
+          entity_type: 'FAMILY',
+          entity_id: String(user.familyId),
+          action: 'ACTED_AS_PARENT',
+          section: 'system',
+          field: VIEW_AS_PARENT_SESSION_FIELD,
+          new_value: user.viewSessionId ?? null,
+          changed_by: user.impersonatorName || user.impersonatorId,
+          note: `${user.impersonatorName ?? 'Admin'} acting as the parent: ${route}`,
+        });
+      }),
+    );
   }
 }

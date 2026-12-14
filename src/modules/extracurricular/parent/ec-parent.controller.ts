@@ -1,7 +1,6 @@
 import { Controller, Get, HttpCode, HttpStatus, Param, ParseIntPipe, Post, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtParentGuard } from '../../../common/guards/jwt-parent.guard';
-import { AllowWhileViewingAsParent } from '../../../common/auth/parent-impersonation';
 import { CurrentUser } from '../../../decorators/current-user.decorator';
 import { createApiResponse } from '../../../utils/serializer.util';
 import type { IJwtParentPayload } from '../../auth/interfaces/jwt-payload.interface';
@@ -27,7 +26,6 @@ export class EcParentController {
 
     /** POST: the first call may render and upload the PDF (and freezes the paid receipt). */
     @Post('student/:cc/vouchers/:id/pdf')
-    @AllowWhileViewingAsParent()
     @HttpCode(HttpStatus.OK)
     @ApiOperation({ summary: 'The challan PDF to open, or the paid receipt once paid' })
     async pdf(@Param('cc', ParseIntPipe) cc: number, @Param('id', ParseIntPipe) id: number, @CurrentUser() user: IJwtParentPayload) {

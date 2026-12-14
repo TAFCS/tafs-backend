@@ -233,10 +233,10 @@ export class AuthService {
   //
   // A super admin gets a 2-hour parent access token for one family. No refresh
   // token is issued: storeParentRefreshToken revokes the family's existing
-  // ones, which would sign the real parent out. The session is look-only
-  // (ParentImpersonationReadOnlyInterceptor) and the staff side of the app
-  // keeps its own session underneath, so exiting needs no server round trip
-  // beyond the audit row.
+  // ones, which would sign the real parent out. The session has full control
+  // except a few account-level actions, and every change is audited
+  // (ParentImpersonationInterceptor). The staff side of the app keeps its own
+  // session underneath; exiting cancels the token (exitParentImpersonation).
 
   private assertCanViewAsParent(actor: IJwtStaffPayload) {
     if (actor.impersonatorId) {

@@ -1,3 +1,4 @@
+import { BlockWhileViewingAsParent } from '../../common/auth/parent-impersonation';
 import {
   Controller,
   Get,
@@ -57,6 +58,7 @@ export class NoticeBoardController {
   }
 
   @Post('notice-board/:id/read')
+  @BlockWhileViewingAsParent()
   @UseGuards(JwtParentGuard)
   @ApiOperation({ summary: 'Mark a post as read (fire-and-forget)' })
   markRead(
