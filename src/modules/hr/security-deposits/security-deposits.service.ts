@@ -826,7 +826,12 @@ export class SecurityDepositsService {
     const shouldHave = collected.reduce((sum, t) => sum.plus(Prisma.Decimal.min(newMonthly, t.amount)), ZERO);
     const held = recovered.minus(plan.refunded_amount).minus(plan.forfeited_amount);
     const over = Prisma.Decimal.max(ZERO, Prisma.Decimal.min(recovered.minus(shouldHave), held)).toDecimalPlaces(2);
-    return { plan, line, state, redo, collected, recovered, shouldHave, over, newMonthly };
+    // TAFSD-743: the cycle the remaining schedule's first month is for (this line's, when it's redone).
+    const firstCycle = nextCollectionCycle(
+      plan.start_period_start,
+      txns.filter((t) => t.id !== redo?.id),
+    );
+    return { plan, line, state, redo, collected, recovered, shouldHave, over, newMonthly, firstCycle };
   }
 
   /** Equal months of `monthly`, the last one smaller to land exactly on what's left. */
@@ -866,6 +871,7 @@ export class SecurityDepositsService {
       collected_total: Number(f.recovered),
       should_have_collected: Number(f.shouldHave),
       over_collected: Number(f.over),
+      first_cycle_start: dateOnly(f.firstCycle),
       keep: { remaining: Number(keepRemaining), months: keepSchedule.length, schedule: keepSchedule },
       give_back: { remaining: Number(returnRemaining), months: returnSchedule.length, schedule: returnSchedule },
     };
@@ -934,8 +940,14 @@ export class SecurityDepositsService {
         });
       }
 
-      // 3. What's left, at the new rate.
-      const schedule = this.scheduleAtRate(money(plan.total_amount).minus(plan.recovered_amount), f.newMonthly);
+      // 3. What's left: the months set by hand (TAFSD-743), else equal months at the new rate.
+      const left = money(plan.total_amount).minus(plan.recovered_amount);
+      if (dto.schedule && left.lte(0)) {
+        throw new BadRequestException('Nothing is left to collect after this change, so there are no months to set.');
+      }
+      const schedule = dto.schedule
+        ? assertScheduleMatchesRemaining(dto.schedule, left)
+        : this.scheduleAtRate(left, f.newMonthly);
       await tx.employee_security_deposits.update({
         where: { id: plan.id },
         data: {
@@ -983,7 +995,9 @@ export class SecurityDepositsService {
       action: 'SECURITY_DEPOSIT_RATE_CHANGED',
       changed_by: auditActorLabel(user),
       note: [
-        `NPD changed from ${outcome.oldMonthly.toFixed(2)} to ${outcome.newMonthly.toFixed(2)} a month; ${outcome.months} month(s) left.`,
+        `NPD changed from ${outcome.oldMonthly.toFixed(2)} to ${outcome.newMonthly.toFixed(2)} a month; ${outcome.months} month(s) left${
+          dto.schedule ? ' (months set by hand)' : ''
+        }.`,
         outcome.over.gt(0)
           ? dto.excess === 'KEEP'
             ? `Over-collected ${outcome.over.toFixed(2)} kept in the deposit.`

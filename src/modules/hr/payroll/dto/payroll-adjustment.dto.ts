@@ -1,6 +1,9 @@
 import { PayrollAdjustmentKind, PayrollAdjustmentPaidVia } from '@prisma/client';
 import { Transform, Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsArray,
   IsEnum,
   IsIn,
   IsNotEmpty,
@@ -167,6 +170,20 @@ export class ChangeNpdDto {
   @ValidateNested()
   @Type(() => PaidOutsideDto)
   paid_outside?: PaidOutsideDto;
+
+  /**
+   * TAFSD-743: the remaining months set by hand, from the first cycle still to
+   * collect (preview's first_cycle_start); 0 skips a cycle. Must add up to what
+   * is left after the excess choice. Omitted = equal months of new_monthly.
+   */
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(120)
+  @Transform(({ value }: { value: unknown }) => (Array.isArray(value) ? value.map((item: unknown) => Number(item)) : value))
+  @IsNumber({ maxDecimalPlaces: 2 }, { each: true })
+  @Min(0, { each: true })
+  schedule?: number[];
 
   @Transform(trim)
   @IsString()

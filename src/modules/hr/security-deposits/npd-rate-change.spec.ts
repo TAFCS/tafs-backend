@@ -196,6 +196,47 @@ describe('changeRate', () => {
   });
 });
 
+// TAFSD-743: the remaining months set by hand.
+describe('Change NPD with months set by hand', () => {
+  it('preview names the cycle the first remaining month is for', async () => {
+    const draft = await build({ lineState: 'DRAFT' }).svc.previewRateChange(9, { run_id: 10, new_monthly: 4000 }, user);
+    expect(draft.first_cycle_start).toBe('2026-09-26');
+    // A finalized October is redone, so October is still the first month.
+    const fin = await build({ lineState: 'FINALIZED', octCollected: 10000 }).svc.previewRateChange(9, { run_id: 10, new_monthly: 4000 }, user);
+    expect(fin.first_cycle_start).toBe('2026-09-26');
+    const paid = await build({ lineState: 'PAID', octCollected: 10000 }).svc.previewRateChange(9, { run_id: 10, new_monthly: 4000 }, user);
+    expect(paid.first_cycle_start).toBe('2026-10-26');
+  });
+
+  it('KEEP: the plan takes the months as given, skips included', async () => {
+    const { svc, plan } = build({ lineState: 'DRAFT' });
+    await svc.changeRate(9, { run_id: 10, new_monthly: 4000, excess: 'KEEP', schedule: [0, 10000, 10000], reason: 'asked' }, user);
+    expect(plan.installment_schedule).toEqual([0, 10000, 10000]);
+    expect(plan.installment_count).toBe(3);
+    expect(Number(plan.installment_amount)).toBe(0);
+  });
+
+  it('giving back: the months must cover what goes back too', async () => {
+    const { svc, plan } = build({ lineState: 'DRAFT' });
+    await svc.changeRate(
+      9,
+      { run_id: 10, new_monthly: 4000, excess: 'RETURN_NEXT_RUN', schedule: [4000, 4000, 8000, 8000, 8000], reason: 'asked' },
+      user,
+    );
+    expect(Number(plan.recovered_amount)).toBe(8000);
+    expect(plan.installment_schedule).toEqual([4000, 4000, 8000, 8000, 8000]);
+  });
+
+  it('refuses months that do not add up to what is left, and changes nothing', async () => {
+    const { svc, createdTxns, planUpdates } = build({ lineState: 'DRAFT' });
+    await expect(
+      svc.changeRate(9, { run_id: 10, new_monthly: 4000, excess: 'KEEP', schedule: [4000, 4000], reason: 'asked' }, user),
+    ).rejects.toThrow(/add up to the remaining balance of 20000.00/);
+    expect(createdTxns).toHaveLength(0);
+    expect(planUpdates).toHaveLength(0);
+  });
+});
+
 describe('reverseReturn', () => {
   function forReturn(laterEntries: number) {
     const svc = Object.create(SecurityDepositsService.prototype) as any;
