@@ -89,9 +89,10 @@ export class FeesService {
       familyId,
     );
 
-    const unpaidVouchers = vouchers.filter(
-      (v) => v.status !== 'PAID' && v.status !== 'VOID',
-    );
+    // Settled vouchers owe nothing. A WAIVED one used to count here, so a
+    // waived voucher kept the parent app's dashboard on UNPAID (TAFSD-739).
+    const SETTLED = new Set(['PAID', 'VOID', 'WAIVED']);
+    const unpaidVouchers = vouchers.filter((v) => !SETTLED.has(v.status as string));
     const outstandingBalance = unpaidVouchers.reduce(
       (sum, v) => sum + Number((v as any).total_balance ?? 0),
       0,

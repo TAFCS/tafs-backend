@@ -131,6 +131,32 @@ describe('FeesService.getFeeSummaryForParent', () => {
     expect(result.totalPaid).toBe(5000);
   });
 
+  it('does not count a WAIVED voucher as unpaid or overdue (TAFSD-739)', async () => {
+    vouchersService.findByStudentCC.mockResolvedValue([
+      // A fully waived voucher: settled, nothing owed.
+      { id: 5001, status: 'WAIVED', total_balance: '18000.00' },
+      { id: 5002, status: 'PAID', total_balance: '0.00' },
+    ]);
+
+    const result = await service.getFeeSummaryForParent(12345, 1);
+
+    expect(result.outstandingBalance).toBe(0);
+    expect(result.hasOverdue).toBe(false);
+    expect(result.overdueCount).toBe(0);
+  });
+
+  it('still counts an open voucher next to a waived one', async () => {
+    vouchersService.findByStudentCC.mockResolvedValue([
+      { id: 5001, status: 'WAIVED', total_balance: '18000.00' },
+      { id: 5003, status: 'UNPAID', total_balance: '21000.00' },
+    ]);
+
+    const result = await service.getFeeSummaryForParent(12345, 1);
+
+    expect(result.outstandingBalance).toBe(21000);
+    expect(result.overdueCount).toBe(1);
+  });
+
   it('throws when student not linked to family', async () => {
     prisma.students.findFirst.mockResolvedValue(null);
 

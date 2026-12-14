@@ -242,6 +242,8 @@ export class StudentFeesService {
             totalAmount: number;
             totalPaid: number;
             outstanding: number;
+            /** TAFSD-739: written off by a waiver (amount less what was paid first). */
+            waived: number;
             rowCount: number;
             notIssuedCount: number;
             feeDate: Date | null;
@@ -265,6 +267,7 @@ export class StudentFeesService {
             // A waived head is written off — nothing left to pay on it.
             const isWaived = fee.status === 'WAIVED';
             const outstanding = isDiscount || isWaived ? 0 : Math.max(rawAmount - paid, 0);
+            const waived = isWaived && !isDiscount ? Math.max(rawAmount - paid, 0) : 0;
 
             const key = `${academicYear}|${targetMonth}`;
             const existing = grouped.get(key);
@@ -277,6 +280,7 @@ export class StudentFeesService {
                     totalAmount: amount,
                     totalPaid: paid,
                     outstanding,
+                    waived,
                     rowCount: 1,
                     notIssuedCount: (fee.status === 'NOT_ISSUED' && !isDiscount) ? 1 : 0,
                     feeDate: fee.fee_date ?? null,
@@ -287,6 +291,7 @@ export class StudentFeesService {
             existing.totalAmount += amount;
             existing.totalPaid += paid;
             existing.outstanding += outstanding;
+            existing.waived += waived;
             existing.rowCount += 1;
             if (fee.status === 'NOT_ISSUED' && !isDiscount) {
                 existing.notIssuedCount += 1;
@@ -388,6 +393,12 @@ export class StudentFeesService {
                     month_total_outstanding: Number(bucket.outstanding.toFixed(2)),
                     running_outstanding_total: Number(runningOutstanding.toFixed(2)),
                     month_status: monthStatus,
+                    // TAFSD-739: what a waiver wrote off this month, and whether
+                    // the month is clear because of one. month_status stays
+                    // PAID for a cleared month so app builds that don't know
+                    // these fields still show it as settled, not unpaid.
+                    month_total_waived: Number(bucket.waived.toFixed(2)),
+                    month_waived: bucket.outstanding <= 0 && bucket.waived > 0,
                     fee_date: bucket.feeDate,
                     voucher_total: voucherMonthTotal,
                     voucher_id: activeVoucher?.id || null,
