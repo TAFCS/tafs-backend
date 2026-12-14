@@ -2821,7 +2821,7 @@ export class ExamDocumentsService {
     }
 
     /** The document's current PDF for the family that holds the card. Records the first open. */
-    async familyNotificationPdf(id: number, familyId: number): Promise<{ buffer: Buffer; filename: string }> {
+    async familyNotificationPdf(id: number, familyId: number, recordOpen = true): Promise<{ buffer: Buffer; filename: string }> {
         const n = await this.prisma.exam_document_notifications.findFirst({
             where: { id, family_id: familyId },
             include: { exam_documents: true },
@@ -2834,11 +2834,14 @@ export class ExamDocumentsService {
 
         // TAFSD-632: the parent's copy is made when it is opened; it names the staff member who issued it.
         const { buffer } = await this.render(schedule, [doc], new Map([[student.cc, student]]), await this.issuerName(doc.issued_by));
-        const at = new Date();
-        await this.prisma.exam_document_notifications.update({
-            where: { id },
-            data: { opened_at: n.opened_at ?? at, read_at: n.read_at ?? at },
-        });
+        // TAFSD-732: a super admin viewing the app as the family does not count as the parent opening it.
+        if (recordOpen) {
+            const at = new Date();
+            await this.prisma.exam_document_notifications.update({
+                where: { id },
+                data: { opened_at: n.opened_at ?? at, read_at: n.read_at ?? at },
+            });
+        }
         return { buffer, filename: this.filename(schedule, student) };
     }
 

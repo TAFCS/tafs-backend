@@ -34,6 +34,13 @@ export interface IJwtParentPayload {
   sub: number;
   familyId: number;
   userType: 'PARENT';
+  /**
+   * Set only when a super admin is viewing the app as this family (TAFSD-732):
+   * the staff user id and name behind the session. Such a session is
+   * look-only and short-lived, and never has a refresh token.
+   */
+  impersonatorId?: string;
+  impersonatorName?: string;
 }
 
 export type JwtPayload = IJwtStaffPayload | IJwtParentPayload;

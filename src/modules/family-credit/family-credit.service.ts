@@ -5,7 +5,7 @@ import { PrismaService } from '../../../prisma/prisma.service';
 import { ScopeService } from '../../common/scope/scope.service';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import type { IJwtStaffPayload } from '../auth/interfaces/jwt-payload.interface';
-import { findStudentSearchHits } from '../students/student-search-match';
+import { findFamilySearchIds } from '../students/student-search-match';
 import {
     FAMILY_CREDIT_KIND,
     FAMILY_CREDIT_KIND_LABEL,
@@ -23,7 +23,6 @@ import {
 } from '../vouchers/family-credit';
 import { FamilyCreditListQueryDto } from './dto/family-credit.dto';
 
-const INT4_MAX = 2_147_483_647;
 const SEARCH_SIMPLE_LIMIT = 10;
 
 type Staff = IJwtStaffPayload;
@@ -94,29 +93,8 @@ export class FamilyCreditService {
     }
 
     /** Family ids a search text could mean: family number, name, legacy id, or any student in it. */
-    private async familyIdsMatching(q: string): Promise<Set<number>> {
-        const text = q.trim();
-        const ids = new Set<number>();
-        if (!text) return ids;
-        const number = /^\d+$/.test(text) && Number(text) <= INT4_MAX ? Number(text) : null;
-        const famOr: Prisma.familiesWhereInput[] = [
-            { household_name: { contains: text, mode: 'insensitive' } },
-            { legacy_pid: { contains: text, mode: 'insensitive' } },
-        ];
-        if (number != null) famOr.push({ id: number });
-        const [fams, hits] = await Promise.all([
-            this.prisma.families.findMany({ where: { deleted_at: null, OR: famOr }, select: { id: true }, take: 500 }),
-            findStudentSearchHits(this.prisma, text, 500),
-        ]);
-        for (const f of fams) ids.add(f.id);
-        if (hits.length) {
-            const studs = await this.prisma.students.findMany({
-                where: { cc: { in: hits.map((h) => h.cc) }, family_id: { not: null } },
-                select: { family_id: true },
-            });
-            for (const s of studs) ids.add(s.family_id!);
-        }
-        return ids;
+    private familyIdsMatching(q: string): Promise<Set<number>> {
+        return findFamilySearchIds(this.prisma, q);
     }
 
     /**

@@ -17,6 +17,7 @@ import {
 import type { Response } from 'express';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtParentGuard } from '../../common/guards/jwt-parent.guard';
+import { isViewingAsParent } from '../../common/auth/parent-impersonation';
 import { JwtStaffGuard } from '../../common/guards/jwt-staff.guard';
 import { TileActionGuard } from '../../common/guards/tile-action.guard';
 import { CurrentUser } from '../../decorators/current-user.decorator';
@@ -423,7 +424,7 @@ export class ExamDocumentNotificationsController {
     @Get(':id/pdf')
     @ApiOperation({ summary: "The document's current PDF. Records that the parent opened it" })
     async pdf(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: IJwtParentPayload, @Res() res: Response) {
-        const { buffer, filename } = await this.service.familyNotificationPdf(id, user.familyId);
+        const { buffer, filename } = await this.service.familyNotificationPdf(id, user.familyId, !isViewingAsParent(user));
         res.set({
             'Content-Type': 'application/pdf',
             'Content-Disposition': `inline; filename="${filename}"`,

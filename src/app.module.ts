@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
-import { APP_GUARD } from '@nestjs/core';
+import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
+import { ParentImpersonationReadOnlyInterceptor } from './common/auth/parent-impersonation';
 import { ConfigModule } from '@nestjs/config';
 import { ScheduleModule } from '@nestjs/schedule';
 import { AppMaintenanceGuard } from './common/guards/app-maintenance.guard';
@@ -144,6 +145,11 @@ import { McpModule } from './modules/mcp/mcp.module';
     {
       provide: APP_GUARD,
       useClass: AppMaintenanceGuard,
+    },
+    // TAFSD-732: a super admin viewing the parent app as a family is look-only.
+    {
+      provide: APP_INTERCEPTOR,
+      useClass: ParentImpersonationReadOnlyInterceptor,
     },
   ],
 })

@@ -9,6 +9,7 @@ import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { ScopeService } from '../scope/scope.service';
 import { AccessService } from '../../modules/access/access.service';
+import { assertViewAsParentStillAllowed } from '../auth/parent-impersonation';
 import {
   IJwtParentPayload,
   IJwtStaffPayload,
@@ -78,6 +79,7 @@ export class JwtStaffOrParentGuard implements CanActivate {
         if (!family || family.deleted_at) {
           throw new UnauthorizedException('Family account inactive');
         }
+        await assertViewAsParentStillAllowed(this.access(), payload);
         request.user = payload;
         return true;
       }

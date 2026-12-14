@@ -11,6 +11,8 @@ import {
   Res,
   Param,
   ParseUUIDPipe,
+  ParseIntPipe,
+  Query,
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import {
@@ -24,6 +26,7 @@ import { LoginDto, RefreshTokenDto, VerifyCnicDto, RegisterParentDto } from './d
 import { SendSignupOtpDto, ForgotPasswordDto, ResetPasswordDto } from './dto/otp.dto';
 import { RegisterFcmTokenDto } from './dto/register-fcm-token.dto';
 import { LogoutDto } from './dto/logout.dto';
+import { ViewAsParentSearchQueryDto } from './dto/view-as-parent.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
 import { FcmService } from '../../common/fcm/fcm.service';
 import { JwtStaffGuard } from '../../common/guards/jwt-staff.guard';
@@ -182,6 +185,41 @@ export class AuthController {
     const { accessToken, user } = await this.authService.impersonateStaff(actor, userId);
     setImpersonationCookie(res, accessToken);
     return createApiResponse({ user }, HttpStatus.OK, 'Impersonation started');
+  }
+
+  // ─── View the parent app as a family (TAFSD-732, SUPER_ADMIN only) ────────
+  // Called from the staff side of the Flutter app with its bearer token. The
+  // returned parent token is look-only, lasts 2 hours and has no refresh token.
+
+  @Get('staff/view-as-parent/search-simple')
+  @UseGuards(JwtStaffGuard)
+  async searchFamiliesToViewAs(
+    @CurrentUser() actor: IJwtStaffPayload,
+    @Query() query: ViewAsParentSearchQueryDto,
+  ) {
+    const families = await this.authService.searchFamiliesToViewAs(actor, query.q);
+    return createApiResponse(families, HttpStatus.OK, 'Families found');
+  }
+
+  @Post('staff/view-as-parent/:familyId')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(JwtStaffGuard)
+  async viewAsParent(
+    @CurrentUser() actor: IJwtStaffPayload,
+    @Param('familyId', ParseIntPipe) familyId: number,
+  ) {
+    const result = await this.authService.impersonateParent(actor, familyId);
+    return createApiResponse(result, HttpStatus.OK, 'Viewing as parent');
+  }
+
+  /** No guard: an expired view-as-parent token can still record its exit. */
+  @Post('parent/view-as-parent/exit')
+  @HttpCode(HttpStatus.OK)
+  async exitViewAsParent(@Req() req: Request) {
+    const header = req.headers.authorization;
+    const token = header?.startsWith('Bearer ') ? header.slice(7) : undefined;
+    await this.authService.exitParentImpersonation(token);
+    return createApiResponse(null, HttpStatus.OK, 'Stopped viewing as parent');
   }
 
   // ─── Staff mobile (body-based — Flutter dual login) ───────────────────────

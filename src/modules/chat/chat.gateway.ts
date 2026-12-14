@@ -19,6 +19,7 @@ import { FcmService } from '../../common/fcm/fcm.service';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { auditActorLabel } from '../../common/utils/audit-actor.util';
 import { SupportTicketsService } from '../support-tickets/support-tickets.service';
+import { isViewingAsParent } from '../../common/auth/parent-impersonation';
 
 @WebSocketGateway({
   cors: {
@@ -79,6 +80,13 @@ export class ChatGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
         }
 
         const payload = this.jwtService.verify(rawToken);
+        // TAFSD-732: a super admin viewing the app as a family stays off the
+        // live socket. Joining the family's rooms would show the parent as
+        // online, suppress their chat pushes, and open the socket's
+        // send / mark-read paths, which the REST look-only rule doesn't cover.
+        if (isViewingAsParent(payload)) {
+          return next(new Error('viewing_as_parent'));
+        }
         socket.data.tafsPayload = payload;
         return next();
       } catch (error: any) {

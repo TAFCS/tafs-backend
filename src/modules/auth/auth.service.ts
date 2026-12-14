@@ -13,7 +13,7 @@ import {
 import { LoginDto, RefreshTokenDto, VerifyCnicDto, RegisterParentDto } from './dto/login.dto';
 import { SendSignupOtpDto, ForgotPasswordDto, ResetPasswordDto } from './dto/otp.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
-import { otp_purpose, StaffRole } from '@prisma/client';
+import { otp_purpose, Prisma, StaffRole } from '@prisma/client';
 import { FcmService } from '../../common/fcm/fcm.service';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { ScopeService } from '../../common/scope/scope.service';
@@ -21,6 +21,7 @@ import { EMPTY_SCOPE } from '../../common/scope/scope.types';
 import { encryptSecret } from '../../common/utils/reversible-secret.util';
 import { compactActionKeys } from '../access/tiles.manifest';
 import { auditActorLabel } from '../../common/utils/audit-actor.util';
+import { findFamilySearchIds } from '../students/student-search-match';
 
 export const ACCESS_TOKEN_TTL_MS = 90 * 24 * 60 * 60 * 1000; // 90 days
 export const REFRESH_TOKEN_TTL_MS = 90 * 24 * 60 * 60 * 1000; // 90 days
@@ -224,6 +225,164 @@ export class AuthService {
     }
 
     return session;
+  }
+
+  // ─── View the parent app as a family (TAFSD-732) ───────────────────────────
+  //
+  // A super admin gets a 2-hour parent access token for one family. No refresh
+  // token is issued: storeParentRefreshToken revokes the family's existing
+  // ones, which would sign the real parent out. The session is look-only
+  // (ParentImpersonationReadOnlyInterceptor) and the staff side of the app
+  // keeps its own session underneath, so exiting needs no server round trip
+  // beyond the audit row.
+
+  private assertCanViewAsParent(actor: IJwtStaffPayload) {
+    if (actor.impersonatorId) {
+      throw new BadRequestException('Exit the current impersonation first.');
+    }
+    if (actor.role !== StaffRole.SUPER_ADMIN) {
+      throw new ForbiddenException('Only a super admin can view the app as a parent.');
+    }
+  }
+
+  /** The caller's visible current students in each family, oldest CC first. */
+  private async visibleStudentsByFamily(actor: IJwtStaffPayload, familyIds: number[]) {
+    const byFamily = new Map<number, { cc: number; full_name: string; gr_number: string | null; class_name: string | null; campus_name: string | null }[]>();
+    if (familyIds.length === 0) return byFamily;
+    const rows = await this.prisma.students.findMany({
+      where: {
+        AND: [
+          { family_id: { in: familyIds }, deleted_at: null },
+          this.scopeService.whereForStudents(actor) as Prisma.studentsWhereInput,
+        ],
+      },
+      select: {
+        cc: true,
+        full_name: true,
+        gr_number: true,
+        family_id: true,
+        classes: { select: { description: true } },
+        campuses: { select: { campus_name: true } },
+      },
+      orderBy: { cc: 'asc' },
+    });
+    for (const s of rows) {
+      const list = byFamily.get(s.family_id!) ?? [];
+      list.push({
+        cc: s.cc,
+        full_name: s.full_name,
+        gr_number: s.gr_number,
+        class_name: s.classes?.description ?? null,
+        campus_name: s.campuses?.campus_name ?? null,
+      });
+      byFamily.set(s.family_id!, list);
+    }
+    return byFamily;
+  }
+
+  /**
+   * Families the caller may view the app as, for the picker. Matches the
+   * family number, household name or legacy id, or anything that finds one of
+   * its children (name, CC, GR, B-form, guardian name, CNIC or phone). Only
+   * families with a child in the caller's scope. Empty `q` returns [].
+   */
+  async searchFamiliesToViewAs(actor: IJwtStaffPayload, qRaw: string | undefined) {
+    this.assertCanViewAsParent(actor);
+    const q = (qRaw ?? '').trim();
+    if (!q) return [];
+
+    const matching = [...(await findFamilySearchIds(this.prisma, q))];
+    const students = await this.visibleStudentsByFamily(actor, matching);
+    const visibleIds = matching.filter((id) => students.has(id));
+    if (visibleIds.length === 0) return [];
+
+    const families = await this.prisma.families.findMany({
+      where: { id: { in: visibleIds }, deleted_at: null },
+      select: { id: true, household_name: true, password_hash: true },
+    });
+    const number = /^\d+$/.test(q) ? Number(q) : null;
+    return families
+      .sort((a, b) =>
+        a.id === number ? -1 : b.id === number ? 1 : a.household_name.localeCompare(b.household_name),
+      )
+      .slice(0, 10)
+      .map((f) => ({
+        family_id: f.id,
+        household_name: f.household_name,
+        has_app_account: !!f.password_hash,
+        students: (students.get(f.id) ?? []).slice(0, 4),
+      }));
+  }
+
+  async impersonateParent(actor: IJwtStaffPayload, familyId: number) {
+    this.assertCanViewAsParent(actor);
+
+    const family = await this.prisma.families.findUnique({
+      where: { id: familyId },
+      select: { id: true, household_name: true, deleted_at: true },
+    });
+    // Missing, deleted and out-of-scope all read as not found.
+    const visible = family && !family.deleted_at
+      ? (await this.visibleStudentsByFamily(actor, [familyId])).has(familyId)
+      : false;
+    if (!family || !visible) throw new NotFoundException('Family not found');
+
+    const actorName = actor.fullName?.trim() || actor.username;
+    const payload: IJwtParentPayload = {
+      sub: family.id,
+      familyId: family.id,
+      userType: 'PARENT',
+      impersonatorId: actor.sub,
+      impersonatorName: actorName,
+    };
+    const accessToken = this.jwtService.sign(payload, {
+      secret: this.configService.get<string>('JWT_SECRET'),
+      expiresIn: IMPERSONATION_TOKEN_TTL,
+    });
+
+    this.auditLogs.log({
+      entity_type: 'FAMILY',
+      entity_id: String(family.id),
+      action: 'IMPERSONATION_STARTED',
+      section: 'system',
+      changed_by: auditActorLabel(actor),
+      note: `${actorName} started viewing the parent app as family ${family.id} (${family.household_name}).`,
+    });
+
+    return {
+      accessToken,
+      expiresAt: new Date(Date.now() + IMPERSONATION_TOKEN_TTL_MS).toISOString(),
+      impersonator: { id: actor.sub, fullName: actorName },
+      ...(await this._fetchParentData(family.id)),
+    };
+  }
+
+  /**
+   * Records the end of a view-as-parent session. The token may already have
+   * expired; its signature is still checked. Anything that is not a
+   * view-as-parent token is ignored, so the app can call this unconditionally.
+   */
+  async exitParentImpersonation(rawAccessToken: string | undefined) {
+    if (!rawAccessToken) return;
+    let payload: IJwtParentPayload;
+    try {
+      payload = this.jwtService.verify<IJwtParentPayload>(rawAccessToken, {
+        secret: this.configService.get<string>('JWT_SECRET'),
+        ignoreExpiration: true,
+      });
+    } catch {
+      return;
+    }
+    if (payload.userType !== 'PARENT' || !payload.impersonatorId) return;
+
+    this.auditLogs.log({
+      entity_type: 'FAMILY',
+      entity_id: String(payload.familyId),
+      action: 'IMPERSONATION_ENDED',
+      section: 'system',
+      changed_by: payload.impersonatorName || payload.impersonatorId,
+      note: `${payload.impersonatorName ?? 'Admin'} stopped viewing the parent app as family ${payload.familyId}.`,
+    });
   }
 
   private async buildStaffUserResponse(user: {

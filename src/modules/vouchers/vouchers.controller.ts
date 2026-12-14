@@ -44,6 +44,7 @@ import { StartBulkJobDto } from '../bulk-voucher-jobs/dto/start-bulk-job.dto';
 import { BulkVoucherJobsService } from '../bulk-voucher-jobs/bulk-voucher-jobs.service';
 import { JwtStaffGuard } from '../../common/guards/jwt-staff.guard';
 import { JwtParentGuard } from '../../common/guards/jwt-parent.guard';
+import { AllowWhileViewingAsParent } from '../../common/auth/parent-impersonation';
 import { PoliciesGuard } from '../../common/guards/policies.guard';
 import { TileActionGuard } from '../../common/guards/tile-action.guard';
 import { CheckPolicies } from '../../decorators/check-policies.decorator';
@@ -720,6 +721,7 @@ export class VouchersController {
      */
     @Post('parent/student/:cc/voucher/:id/paid-pdf')
     @UseGuards(JwtParentGuard)
+    @AllowWhileViewingAsParent()
     @HttpCode(HttpStatus.OK)
     async ensurePaidPdfForParent(
         @Param('cc', ParseIntPipe) cc: number,

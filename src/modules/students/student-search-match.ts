@@ -132,3 +132,39 @@ export async function findStudentSearchHits(
   `);
   return rows.map((r) => ({ cc: Number(r.cc), rank: Number(r.hit_rank), matched_on: r.why }));
 }
+
+/**
+ * Every family a search text could mean: the family number exactly, its
+ * household name or legacy id, or anything that finds one of its students
+ * (name, CC, GR, B-form, guardian name, CNIC or phone). Not scoped: callers
+ * narrow the ids to what the user may see. Shared by Family Credit and the
+ * parent-app "view as parent" picker (TAFSD-732).
+ */
+export async function findFamilySearchIds(
+  prisma: PrismaService,
+  q: string,
+  limit = 500,
+): Promise<Set<number>> {
+  const text = q.trim();
+  const ids = new Set<number>();
+  if (!text) return ids;
+  const number = /^\d+$/.test(text) && Number(text) <= INT4_MAX ? Number(text) : null;
+  const famOr: Prisma.familiesWhereInput[] = [
+    { household_name: { contains: text, mode: 'insensitive' } },
+    { legacy_pid: { contains: text, mode: 'insensitive' } },
+  ];
+  if (number != null) famOr.push({ id: number });
+  const [fams, hits] = await Promise.all([
+    prisma.families.findMany({ where: { deleted_at: null, OR: famOr }, select: { id: true }, take: limit }),
+    findStudentSearchHits(prisma, text, limit),
+  ]);
+  for (const f of fams) ids.add(f.id);
+  if (hits.length) {
+    const studs = await prisma.students.findMany({
+      where: { cc: { in: hits.map((h) => h.cc) }, family_id: { not: null } },
+      select: { family_id: true },
+    });
+    for (const s of studs) ids.add(s.family_id!);
+  }
+  return ids;
+}
