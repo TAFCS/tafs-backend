@@ -39,6 +39,14 @@ import {
 
 type Tx = Prisma.TransactionClient;
 
+/**
+ * Building or changing a tree writes one row per node, and a template change
+ * writes into every linked class tree too. Each write is a round trip to the
+ * production database, so Prisma's 5-second default ran out part-way through
+ * building the first class tree (P2028, 2026-12-14).
+ */
+const TREE_TX = { maxWait: 10_000, timeout: 60_000 };
+
 const NODE_INCLUDE = {
   codes: { orderBy: { board: 'asc' } },
   campus_exclusions: { select: { campus_id: true } },
@@ -296,7 +304,7 @@ export class SubjectTreesService {
         await this.copyNodes(tx, copySource.id, tree.id, { linkToSource: false });
       }
       return tree;
-    });
+    }, TREE_TX);
     await this.audit('SUBJECT_TREE', result.id, 'CREATED', by, `Created the ${result.academic_year} ${result.kind === 'TEMPLATE' ? 'template' : 'class tree'} (start: ${startFrom.toLowerCase()}).`);
     return this.getTree(result.id);
   }
@@ -603,7 +611,7 @@ export class SubjectTreesService {
         }
       }
       return node;
-    });
+    }, TREE_TX);
     await this.audit('SUBJECT_TREE', treeId, 'NODE_ADDED', by, `Added node #${created.id} (${created.paper_name ?? `subject #${created.subject_id}`}).`);
     return this.getTree(treeId);
   }
@@ -636,7 +644,7 @@ export class SubjectTreesService {
       if (dto.excluded_campus_ids !== undefined) await this.writeExclusions(tx, nodeId, dto.excluded_campus_ids);
       if (tree.kind === 'TEMPLATE') await this.propagate(tx, nodeId, fields);
       return tree.id;
-    });
+    }, TREE_TX);
     await this.audit('SUBJECT_TREE', treeId, 'NODE_UPDATED', by, `Node #${nodeId} changed: ${Object.keys(dto).join(', ')}.`);
     return this.getTree(treeId);
   }
@@ -737,7 +745,7 @@ export class SubjectTreesService {
         await tx.subject_tree_nodes.delete({ where: { id: nodeId } });
       }
       return tree.id;
-    });
+    }, TREE_TX);
     await this.audit('SUBJECT_TREE', treeId, 'NODE_REMOVED', by, `Removed node #${nodeId}.`);
     return this.getTree(treeId);
   }
@@ -775,7 +783,7 @@ export class SubjectTreesService {
           await tx.subject_option_groups.create({ data: { tree_id: ct.id, name: g.name, pick_count: g.pick_count, template_group_id: g.id } });
         }
       }
-    });
+    }, TREE_TX);
     await this.audit('SUBJECT_TREE', treeId, 'GROUP_ADDED', by, `Option group "${dto.name}" (pick ${dto.pick_count}).`);
     return this.getTree(treeId);
   }
