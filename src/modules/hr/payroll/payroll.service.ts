@@ -6,6 +6,7 @@ import { AttendanceSource, CheckInSource, Prisma, PayrollAdjustmentKind, Payroll
 import { PrismaService } from '../../../../prisma/prisma.service';
 import type { IJwtStaffPayload } from '../../auth/interfaces/jwt-payload.interface';
 import { auditActorLabel } from '../../../common/utils/audit-actor.util';
+import { pktDateKey } from '../../../common/utils/pkt-time.util';
 import { AuditLogsService } from '../../audit-logs/audit-logs.service';
 import { CalendarDayResolverService } from '../calendar/calendar-day-resolver.service';
 import { EmployeeExpectedTimesService } from '../../timetables/employee-expected-times.service';
@@ -4346,7 +4347,12 @@ export class PayrollService {
           label: ADJUSTMENT_KIND_LABEL[a.kind],
           amount: Number(a.amount),
           carriedIn: a.created_on_run_id !== null && a.created_on_run_id !== runId,
-          note: a.paid_via ? `paid ${paidOutsideText(a)}` : undefined,
+          // TAFSD-747: paid on its own, after the salary: say when.
+          note: a.paid_via
+            ? `paid ${paidOutsideText(a)}`
+            : !a.paid_with_line && a.paid_at
+              ? `paid ${pktDateKey(a.paid_at)}`
+              : undefined,
         })),
         netPaid: Number(new Prisma.Decimal(settlement.net_paid).plus(adjustmentsTotal)),
         settledAt: settlement.settled_at.toLocaleDateString(),
