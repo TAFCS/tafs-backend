@@ -19,14 +19,18 @@ import { TileActionGuard } from '../../common/guards/tile-action.guard';
 import { RequireAction, RequireAnyTile } from '../../decorators/require-action.decorator';
 import { CheckPolicies } from '../../decorators/check-policies.decorator';
 import { Action } from '../auth/casl/actions';
-import { CreateDiscountPresetDto, UpdateDiscountPresetDto } from './dto/discount-presets.dto';
+import { CreateDiscountPresetDto, UpdateDiscountPresetDto, UpdateSiblingDiscountDto } from './dto/discount-presets.dto';
+import { SiblingDiscountService } from './sibling-discount.service';
 import { CurrentUser } from '../../decorators/current-user.decorator';
 import type { IJwtStaffPayload } from '../auth/interfaces/jwt-payload.interface';
 
 @Controller('discount-presets')
 @UseGuards(JwtStaffGuard, PoliciesGuard, TileActionGuard)
 export class DiscountPresetsController {
-    constructor(private readonly discountPresetsService: DiscountPresetsService) {}
+    constructor(
+        private readonly discountPresetsService: DiscountPresetsService,
+        private readonly siblingDiscountService: SiblingDiscountService,
+    ) {}
 
     @Get()
     @RequireAnyTile('school-setup.discount_presets', 'finance.student_overrides')
@@ -34,6 +38,39 @@ export class DiscountPresetsController {
     async findAll(@Query('active') active?: string) {
         const onlyActive = active === 'true';
         const data = await this.discountPresetsService.findAll(onlyActive);
+        return { success: true, data };
+    }
+
+    // ─── TAFSD-757: sibling discount by child number ─────────────────────
+    // Declared before ':id' so "sibling-discount" never reaches ParseIntPipe.
+
+    @Get('sibling-discount/settings')
+    @RequireAnyTile('school-setup.discount_presets', 'finance.student_overrides')
+    @CheckPolicies((ability) => ability.can(Action.Read, 'Fee') || ability.can(Action.Manage, 'all'))
+    async getSiblingDiscountSettings() {
+        const data = await this.siblingDiscountService.getPercentages();
+        return { success: true, data };
+    }
+
+    @Patch('sibling-discount/settings')
+    @CheckPolicies((ability) => ability.can(Action.Update, 'Fee') || ability.can(Action.Manage, 'all'))
+    @RequireAction('school-setup.discount_presets#edit')
+    async updateSiblingDiscountSettings(
+        @Body() dto: UpdateSiblingDiscountDto,
+        @CurrentUser() user: IJwtStaffPayload,
+    ) {
+        const data = await this.siblingDiscountService.setPercentages(dto, user.username);
+        return { success: true, data };
+    }
+
+    @Get('sibling-discount/student/:cc')
+    @RequireAction('finance.student_overrides#view')
+    @CheckPolicies((ability) => ability.can(Action.Read, 'Fee') || ability.can(Action.Manage, 'all'))
+    async getSiblingDiscountForStudent(
+        @Param('cc', ParseIntPipe) cc: number,
+        @CurrentUser() user: IJwtStaffPayload,
+    ) {
+        const data = await this.siblingDiscountService.forStudent(cc, user);
         return { success: true, data };
     }
 

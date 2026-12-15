@@ -5,10 +5,12 @@ import {
   HttpCode,
   HttpStatus,
   Param,
+  ParseIntPipe,
   Post,
   UseGuards,
 } from '@nestjs/common';
 import { IdentityService } from './identity.service';
+import { SiblingDiscountService } from '../discount-presets/sibling-discount.service';
 import { CreateAdmissionDto } from './dto/create-admission.dto';
 import { GetByCcParamsDto } from './dto/get-by-cc-params.dto';
 import { SubmitAdmissionFormDto } from './dto/submit-admission-form.dto';
@@ -29,7 +31,10 @@ import type { IJwtStaffPayload } from '../auth/interfaces/jwt-payload.interface'
 @Controller('admissions')
 @UseGuards(JwtStaffGuard, PoliciesGuard, TileActionGuard)
 export class IdentityController {
-  constructor(private readonly identityService: IdentityService) { }
+  constructor(
+    private readonly identityService: IdentityService,
+    private readonly siblingDiscountService: SiblingDiscountService,
+  ) { }
 
   @Post('register')
   @RequireAction('student.registration#register')
@@ -68,6 +73,22 @@ export class IdentityController {
       success: true,
       message: 'Admission fetched successfully',
       data: student,
+    };
+  }
+
+  // TAFSD-757: once registration finds the family by a parent's CNIC, which
+  // child this is and the sibling discount % of MTF to show. Read-only, and
+  // unscoped like the CNIC lookup: siblings count across campuses.
+  @Get('sibling-discount/family/:familyId')
+  @RequireAction('student.registration#view')
+  @HttpCode(HttpStatus.OK)
+  @CheckPolicies((ability) => ability.can(Action.Read, 'Student'))
+  async getSiblingDiscountForFamily(@Param('familyId', ParseIntPipe) familyId: number) {
+    const data = await this.siblingDiscountService.forFamily(familyId);
+    return {
+      success: true,
+      message: 'Sibling discount fetched successfully',
+      data,
     };
   }
 

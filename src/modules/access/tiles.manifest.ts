@@ -1075,11 +1075,12 @@ const SECTION_ALLOCATION_ACTIONS: TileAction[] = [
 // could do them: every capability that the generic mapper turns into "manage
 // Student" (a registration.create, an enrollment.complete, or a
 // directory.edit). A role holding only students.registration.view keeps the
-// read-only side. by-cc and guardians/by-cnic are called only by the
-// registration and admission-form pages, so they take `view`.
+// read-only side. by-cc, guardians/by-cnic and sibling-discount/family (the
+// sibling discount shown once a family is found, TAFSD-757) are called only by
+// the registration and admission-form pages, so they take `view`.
 // MAINTENANCE: adding a route/feature to this tile? Give it its own action above and @RequireAction it on the route -- new surfaces are not covered automatically. See the `actions` field doc on TileManifestEntry.
 const REGISTRATION_ACTIONS: TileAction[] = [
-  { id: 'view', label: 'Open Registration', description: 'Look up an admission by CC and an existing guardian by CNIC', default: true },
+  { id: 'view', label: 'Open Registration', description: 'Look up an admission by CC, an existing guardian by CNIC, and the sibling discount for a found family', default: true },
 
   { id: 'register', label: 'Register an admission', description: 'Create the student, guardians and family, or complete a quick admission', implies: ['view'] },
   { id: 'admission_form', label: 'Submit the comprehensive admission form', implies: ['view'] },
