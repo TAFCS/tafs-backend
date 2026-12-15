@@ -8,6 +8,7 @@ import {
   IsIn,
   IsNotEmpty,
   IsNumber,
+  IsObject,
   IsOptional,
   IsString,
   Matches,
@@ -190,4 +191,39 @@ export class ChangeNpdDto {
   @IsNotEmpty({ message: 'Give a reason for the change.' })
   @MaxLength(500)
   reason!: string;
+}
+
+/**
+ * TAFSD-745: recalculate a finalized line's attendance deductions. `waivers`
+ * are the let-offs to try (same shape as the line's deduction_waivers:
+ * {types, days, reasons}); omitted = the ones already in effect.
+ */
+export class PreviewLineCorrectionDto {
+  @IsOptional()
+  @IsObject()
+  waivers?: Record<string, unknown>;
+}
+
+export class RecordLineCorrectionDto extends PreviewLineCorrectionDto {
+  /** The difference the admin was shown. Refused if attendance changed since, so nothing unseen is recorded. */
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @NotEquals(0, { message: 'There is no difference to record.' })
+  @Min(-10_000_000)
+  @Max(10_000_000)
+  expected_amount!: number;
+
+  @Transform(trim)
+  @IsString()
+  @IsNotEmpty({ message: 'Give a reason for the correction.' })
+  @MaxLength(300)
+  reason!: string;
+
+  @IsIn(ADJUSTMENT_APPLY_IN as unknown as string[])
+  apply_in!: AdjustmentApplyIn;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => PaidOutsideDto)
+  paid_outside?: PaidOutsideDto;
 }

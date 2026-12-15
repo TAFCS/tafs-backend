@@ -15,6 +15,8 @@ import {
   ChangeNpdDto,
   CreatePayrollAdjustmentDto,
   MarkAdjustmentPaidDto,
+  PreviewLineCorrectionDto,
+  RecordLineCorrectionDto,
   NpdChangePreviewQueryDto,
   PayrollAdjustmentReasonDto,
   UpdatePayrollAdjustmentDto,
@@ -356,6 +358,34 @@ export class PayrollController {
   ) {
     const data = await this.payrollService.cancelAdjustment(runId, employeeId, adjustmentId, dto.reason, user);
     return createApiResponse(data, HttpStatus.OK, 'Adjustment cancelled');
+  }
+
+  // ── TAFSD-745: correct a finalized line's attendance deductions ──
+
+  @Post(':runId/lines/:employeeId/correction/preview')
+  @CheckPolicies((ability) => ability.can(Action.Manage, 'Payroll'))
+  @RequireAction('hr.payroll#adjust')
+  async previewLineCorrection(
+    @Param('runId', ParseIntPipe) runId: number,
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+    @Body() dto: PreviewLineCorrectionDto,
+    @CurrentUser() user: IJwtStaffPayload,
+  ) {
+    const data = await this.payrollService.previewLineCorrection(runId, employeeId, dto, user);
+    return createApiResponse(data, HttpStatus.OK, 'Line worked out again');
+  }
+
+  @Post(':runId/lines/:employeeId/correction')
+  @CheckPolicies((ability) => ability.can(Action.Manage, 'Payroll'))
+  @RequireAction('hr.payroll#adjust')
+  async recordLineCorrection(
+    @Param('runId', ParseIntPipe) runId: number,
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+    @Body() dto: RecordLineCorrectionDto,
+    @CurrentUser() user: IJwtStaffPayload,
+  ) {
+    const data = await this.payrollService.recordLineCorrection(runId, employeeId, dto, user);
+    return createApiResponse(data, HttpStatus.CREATED, 'Correction recorded as an adjustment');
   }
 
   @Post(':runId/lines/:employeeId/adjustments/:adjustmentId/paid')

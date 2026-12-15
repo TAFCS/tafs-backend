@@ -8,6 +8,7 @@ import type { IJwtStaffPayload } from '../../auth/interfaces/jwt-payload.interfa
 import { pktDateKey } from '../../../common/utils/pkt-time.util';
 import { actionsCover } from '../../access/tiles.manifest';
 import { CreatePayrollAdjustmentDto, PaidOutsideDto, UpdatePayrollAdjustmentDto } from './dto/payroll-adjustment.dto';
+import { LineCorrectionBasis } from './line-correction.util';
 
 type Tx = Prisma.TransactionClient;
 type Client = Tx | PrismaService;
@@ -193,7 +194,7 @@ export class PayrollAdjustmentsService {
     employeeId: number,
     dto: CreatePayrollAdjustmentDto,
     user: IJwtStaffPayload,
-    opts: { tx?: Tx; depositTransactionId?: number } = {},
+    opts: { tx?: Tx; depositTransactionId?: number; correction?: LineCorrectionBasis } = {},
   ) {
     if (run.is_test) throw new BadRequestException('Adjustments are not available on test runs.');
     // TAFSD-742: NPD only goes back through Change NPD, which lowers the deposit too.
@@ -225,6 +226,8 @@ export class PayrollAdjustmentsService {
         kind: dto.kind,
         reason,
         deposit_transaction_id: opts.depositTransactionId ?? null,
+        // TAFSD-745: what a recalculated correction was worked out from.
+        correction: opts.correction ? (opts.correction as unknown as Prisma.InputJsonValue) : undefined,
         created_by: user.sub,
       };
       if (outside) {
@@ -302,6 +305,12 @@ export class PayrollAdjustmentsService {
       }
     }
     const kind = dto.kind ?? adj.kind;
+    // TAFSD-745: a correction's amount is worked out from attendance, not typed.
+    if (adj.correction != null && (!amount.equals(adj.amount) || kind !== adj.kind)) {
+      throw new BadRequestException(
+        'This correction was worked out from attendance. To change it, cancel it and recalculate the line again.',
+      );
+    }
     if (kind !== adj.kind && (kind === PayrollAdjustmentKind.NPD_RETURN || adj.deposit_transaction_id)) {
       throw new BadRequestException('An NPD return is made and changed through Change NPD, so the security deposit stays in step.');
     }
@@ -331,6 +340,21 @@ export class PayrollAdjustmentsService {
     }
     if (adj.status === PayrollAdjustmentStatus.CANCELLED) return adj;
     const client = tx ?? this.prisma;
+    // TAFSD-745: each correction is measured from the one before it, so only the latest can go.
+    if (adj.correction != null) {
+      const later = await client.payroll_adjustments.findFirst({
+        where: {
+          ...this.correctionsWhere(adj.created_on_run_id ?? run.id, employeeId),
+          id: { gt: adj.id },
+        },
+        select: { id: true },
+      });
+      if (later) {
+        throw new BadRequestException(
+          `A later correction (#${later.id}) was worked out from this one. Cancel that one first.`,
+        );
+      }
+    }
     const cancelled = await client.payroll_adjustments.update({
       where: { id },
       data: {
@@ -490,6 +514,29 @@ export class PayrollAdjustmentsService {
   }
 
   /** TAFSD-742: paid adjustments on a line (or a whole run): it can't be excluded or deleted while there are any. */
+  // ── TAFSD-745: recalculated corrections of a finalized line ──
+
+  private correctionsWhere(runId: number, employeeId: number): Prisma.payroll_adjustmentsWhereInput {
+    return {
+      created_on_run_id: runId,
+      employee_id: employeeId,
+      correction: { not: Prisma.DbNull },
+      status: { not: PayrollAdjustmentStatus.CANCELLED },
+    };
+  }
+
+  /** The latest live correction of this line: the next one is measured from it. */
+  latestCorrection(runId: number, employeeId: number, client: Client = this.prisma) {
+    return client.payroll_adjustments.findFirst({
+      where: this.correctionsWhere(runId, employeeId),
+      orderBy: { id: 'desc' },
+    });
+  }
+
+  countCorrections(runId: number, employeeId: number, client: Client = this.prisma): Promise<number> {
+    return client.payroll_adjustments.count({ where: this.correctionsWhere(runId, employeeId) });
+  }
+
   countPaid(runId: number, employeeId: number | undefined, client: Client = this.prisma): Promise<number> {
     return client.payroll_adjustments.count({
       where: { payroll_run_id: runId, status: PayrollAdjustmentStatus.PAID, ...(employeeId !== undefined ? { employee_id: employeeId } : {}) },

@@ -1,5 +1,5 @@
 import { PeriodTimingsRow, coveringPeriodIndex, scheduleFromSnapshot, timingsOnDate } from '../employees/timings-history.util';
-import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { employeeCodePatternsFromDigits } from '../employees/employee-code.util';
 import ExcelJS from 'exceljs';
 import { AttendanceSource, CheckInSource, Prisma, PayrollAdjustmentKind, PayrollAdjustmentPaidVia, PayrollAdjustmentStatus, PayrollRunKind, PayrollRunStatus, OvertimeRateType, PayrollFlagType, PayrollFlagStatus, StaffAttendanceStatus, attendance_staff_daily, zk_attendance_scans } from '@prisma/client';
@@ -36,8 +36,18 @@ import {
   CreatePayrollAdjustmentDto,
   MarkAdjustmentPaidDto,
   NpdChangePreviewQueryDto,
+  PreviewLineCorrectionDto,
+  RecordLineCorrectionDto,
   UpdatePayrollAdjustmentDto,
 } from './dto/payroll-adjustment.dto';
+import {
+  CORRECTION_COMPONENTS,
+  componentsOf,
+  componentsTotal,
+  correctionDifference,
+  describeCorrection,
+  parseCorrection,
+} from './line-correction.util';
 import {
   applyDeductionWaiverChange,
   DEDUCTION_KINDS,
@@ -2040,7 +2050,7 @@ export class PayrollService {
     }
 
     await this.prisma.$transaction(async (tx) => {
-      await this.unfinalizeLineTx(line, tx);
+      await this.unfinalizeLineTx(runId, line, tx);
       await this.recomputeRunStatus(runId, tx);
     });
 
@@ -2057,7 +2067,14 @@ export class PayrollService {
     return this.getRun(runId, user);
   }
 
-  private async unfinalizeLineTx(line: { id: number; employee_id: number }, tx: Prisma.TransactionClient) {
+  private async unfinalizeLineTx(runId: number, line: { id: number; employee_id: number }, tx: Prisma.TransactionClient) {
+    // TAFSD-745: corrections were measured against this finalized line. Regenerating it
+    // would count them twice, so they go first (unfinalizeRun skips the line with this reason).
+    if ((await this.adjustments.countCorrections(runId, line.employee_id, tx)) > 0) {
+      throw new BadRequestException(
+        'This line has corrections recorded as adjustments, worked out from it as finalized. Cancel them first (latest first), or keep correcting it from Adjustments.',
+      );
+    }
     await this.securityDeposits.reverseLineDeduction(line.id, tx);
     await this.employeeLoans.reverseLineDeduction(line.id, tx);
     await tx.payroll_run_lines.update({
@@ -3200,6 +3217,7 @@ export class PayrollService {
     paid_reference: string | null;
     carried_from_id: number | null;
     deposit_transaction_id: number | null;
+    correction?: Prisma.JsonValue | null;
     created_at: Date;
   }) {
     return {
@@ -3222,6 +3240,8 @@ export class PayrollService {
       paid_outside_text: paidOutsideText(a) || null,
       carried_from_id: a.carried_from_id,
       linked_to_npd: a.deposit_transaction_id !== null,
+      // TAFSD-745: worked out from attendance by Recalculate; amount and type can't be edited.
+      is_correction: a.correction != null,
       created_at: a.created_at.toISOString(),
     };
   }
@@ -3593,7 +3613,7 @@ export class PayrollService {
         continue;
       }
       try {
-        await this.prisma.$transaction((tx) => this.unfinalizeLineTx(line, tx));
+        await this.prisma.$transaction((tx) => this.unfinalizeLineTx(id, line, tx));
         undone.push(line.employee_id);
       } catch (err) {
         if (!(err instanceof BadRequestException)) throw err;
@@ -4396,6 +4416,147 @@ export class PayrollService {
     const run = await this.adjustmentRun(runId, employeeId, user);
     await this.adjustments.undoPaid(run, employeeId, id, reason, user);
     await this.regeneratePayslip(runId, employeeId, user, true);
+    return this.getRun(runId, user);
+  }
+
+  // ── TAFSD-745: correct a finalized line's attendance deductions as an adjustment ──
+
+  /**
+   * Works the line out again from today's attendance and the given let-offs,
+   * saving nothing, and compares the attendance deductions with the line as
+   * it stands: as finalized, or as the latest correction left it.
+   */
+  private async workOutCorrection(
+    runId: number,
+    employeeId: number,
+    rawWaivers: Record<string, unknown> | undefined,
+    user: IJwtStaffPayload,
+  ) {
+    const run = await this.prisma.payroll_runs.findUnique({ where: { id: runId } });
+    if (!run || !this.canSeeRun(user, run.campus_id)) throw new NotFoundException(`Payroll run ${runId} not found`);
+    if (run.is_test) throw new BadRequestException('Corrections are not available on test runs.');
+    const line = await this.prisma.payroll_run_lines.findUnique({
+      where: { payroll_run_id_employee_id: { payroll_run_id: runId, employee_id: employeeId } },
+    });
+    if (!line) throw new NotFoundException(`Payroll line for employee ${employeeId} not found on run ${runId}`);
+    if (!line.finalized_at) {
+      throw new BadRequestException(
+        "This line isn't finalized, so change it directly: let off deductions or override days on the line, then regenerate.",
+      );
+    }
+    const latest = await this.adjustments.latestCorrection(runId, employeeId);
+    const basis = (latest && parseCorrection(latest.correction)) ?? {
+      waivers: normalizeDeductionWaivers(line.deduction_waivers),
+      components: componentsOf(line),
+    };
+    const waivers = rawWaivers ? normalizeDeductionWaivers(rawWaivers) : basis.waivers;
+    const start = run.period_start.toISOString().slice(0, 10);
+    const end = run.period_end.toISOString().slice(0, 10);
+    for (const date of Object.keys(waivers.days)) {
+      if (date < start || date > end) throw new BadRequestException(`${date} is not in this payroll cycle (${start} to ${end}).`);
+    }
+    const employee = await this.prisma.employee_profiles.findFirst({
+      where: { id: employeeId, campus_id: run.campus_id, monthly_pay: { not: null } },
+      select: this.employeeLineSelect,
+    });
+    if (!employee) {
+      throw new BadRequestException("This employee is no longer on this run's campus, or has no monthly pay, so the line can't be worked out again.");
+    }
+    const [computed] = await this.computeEmployeeLinesForRange(
+      [employee],
+      run.campus_id,
+      run.period_start,
+      run.period_end,
+      line.full_pay_override ? new Set([employeeId]) : undefined,
+      new Map([[employeeId, { ...waiversOf(line), deductions: waivers }]]),
+    );
+    const proposed = componentsOf(computed);
+    return { run, line, latest, basis, waivers, proposed, computed, difference: correctionDifference(basis.components, proposed) };
+  }
+
+  async previewLineCorrection(runId: number, employeeId: number, dto: PreviewLineCorrectionDto, user: IJwtStaffPayload) {
+    const w = await this.workOutCorrection(runId, employeeId, dto.waivers, user);
+    const c = w.computed;
+    const finalized = componentsOf(w.line);
+    return {
+      run_id: runId,
+      employee_id: employeeId,
+      line_paid: !!w.line.disbursed_at,
+      finalized: { components: finalized, total: Number(componentsTotal(finalized)) },
+      current: {
+        components: w.basis.components,
+        total: Number(componentsTotal(w.basis.components)),
+        waivers: w.basis.waivers,
+        correction_id: w.latest?.id ?? null,
+      },
+      proposed: { components: w.proposed, total: Number(componentsTotal(w.proposed)), waivers: w.waivers },
+      difference: Number(w.difference),
+      summary: describeCorrection(w.basis.components, w.proposed),
+      corrections: await this.adjustments.countCorrections(runId, employeeId),
+      // The line as attendance has it today, to show day by day.
+      attendance: {
+        daily_breakdown: c.daily_breakdown,
+        scheduled_working_days: c.scheduled_working_days,
+        present_days: c.present_days,
+        late_days: c.late_days,
+        half_days: c.half_days,
+        absent_days: c.absent_days,
+        excused_days: c.excused_days,
+        unpaid_leave_days: c.unpaid_leave_days,
+        unresolved_days: c.unresolved_days,
+        total_break_minutes: c.total_break_minutes,
+        total_late_minutes: c.total_late_minutes,
+        total_early_leave_minutes: c.total_early_leave_minutes,
+        ...Object.fromEntries(CORRECTION_COMPONENTS.map((k) => [k, w.proposed[k]])),
+      },
+    };
+  }
+
+  async recordLineCorrection(runId: number, employeeId: number, dto: RecordLineCorrectionDto, user: IJwtStaffPayload) {
+    await assertMayChangeEmployee(this.prisma, user, employeeId, 'payroll line');
+    const w = await this.workOutCorrection(runId, employeeId, dto.waivers, user);
+    if (w.difference.isZero()) {
+      throw new BadRequestException('Nothing to record: worked out again, the deductions come to the same as now.');
+    }
+    const expected = new Prisma.Decimal(dto.expected_amount).toDecimalPlaces(2);
+    if (!w.difference.equals(expected)) {
+      throw new ConflictException(
+        `The difference is now ${w.difference.toFixed(2)}, not ${expected.toFixed(2)}: attendance changed since it was shown. Check it again.`,
+      );
+    }
+    const summary = describeCorrection(w.basis.components, w.proposed);
+    await this.prisma.$transaction(async (tx) => {
+      // One correction at a time per line: each is measured from the one before.
+      await tx.$queryRaw`SELECT id FROM payroll_run_lines WHERE id = ${w.line.id} FOR UPDATE`;
+      const latest = await this.adjustments.latestCorrection(runId, employeeId, tx);
+      if ((latest?.id ?? null) !== (w.latest?.id ?? null)) {
+        throw new ConflictException('Another correction was recorded for this line meanwhile. Recalculate and check again.');
+      }
+      await this.adjustments.create(
+        w.run,
+        employeeId,
+        {
+          amount: Number(w.difference),
+          kind: PayrollAdjustmentKind.DEDUCTION_CORRECTION,
+          reason: `${dto.reason.trim()} (recalculated: ${summary})`.slice(0, 500),
+          apply_in: dto.apply_in,
+          paid_outside: dto.paid_outside,
+        },
+        user,
+        { tx, correction: { waivers: w.waivers, components: w.proposed } },
+      );
+    });
+    if (dto.paid_outside) await this.regeneratePayslip(runId, employeeId, user, true);
+
+    void this.auditLogs.log({
+      entity_type: 'PAYROLL_RUN',
+      entity_id: String(runId),
+      action: 'LINE_CORRECTED',
+      field: 'employee_id',
+      new_value: String(employeeId),
+      changed_by: auditActorLabel(user),
+      note: `Employee ${employeeId}: finalized line recalculated, ${summary}; difference ${w.difference.toFixed(2)} recorded as an adjustment. Let-offs: ${describeDeductionWaivers(w.waivers)}. Reason: ${dto.reason.trim()}`,
+    });
     return this.getRun(runId, user);
   }
 

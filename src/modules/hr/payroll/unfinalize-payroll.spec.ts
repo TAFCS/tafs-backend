@@ -29,6 +29,7 @@ function build(lines: any[]) {
   svc.auditLogs = { log: jest.fn() };
   svc.securityDeposits = { reverseLineDeduction: jest.fn() };
   svc.employeeLoans = { reverseLineDeduction: jest.fn() };
+  svc.adjustments = { countCorrections: jest.fn(async () => 0) };
   svc.applyDiscretionaryDeductionsToLine = jest.fn();
   svc.recomputeRunStatus = jest.fn();
   svc.getRun = jest.fn(async () => ({ id: 62 }));
