@@ -35,6 +35,26 @@ export class SubjectsService {
     });
   }
 
+  /** TAFSD-736: the catalogue with how often each subject is used. */
+  async catalogue(q?: string) {
+    const term = q?.trim();
+    const [subjects, slots, groups, nodes] = await Promise.all([
+      this.prisma.subjects.findMany({
+        where: term ? { OR: [{ name: { contains: term, mode: 'insensitive' } }, { code: { contains: term, mode: 'insensitive' } }] } : {},
+        orderBy: [{ name: 'asc' }],
+      }),
+      this.prisma.timetable_slots.groupBy({ by: ['subject_id'], _count: { _all: true } }),
+      this.prisma.teaching_groups.groupBy({ by: ['subject_id'], _count: { _all: true } }),
+      this.prisma.subject_tree_nodes.groupBy({ by: ['subject_id'], where: { subject_id: { not: null } }, _count: { _all: true } }),
+    ]);
+    const count = (rows: { subject_id: number | null; _count: { _all: number } }[], id: number) =>
+      rows.find((r) => r.subject_id === id)?._count._all ?? 0;
+    return subjects.map((s) => ({
+      ...s,
+      usage: { timetable_slots: count(slots, s.id), teaching_groups: count(groups, s.id), tree_nodes: count(nodes, s.id) },
+    }));
+  }
+
   async create(dto: CreateSubjectDto, changedBy?: string) {
     const name = dto.name.trim().toUpperCase();
     try {
@@ -43,6 +63,7 @@ export class SubjectsService {
           name,
           code: dto.code?.trim() || null,
           academic_system: dto.academic_system?.trim() || null,
+          subject_type: dto.subject_type ?? 'ACADEMIC',
           is_active: true,
         },
       });
@@ -62,7 +83,7 @@ export class SubjectsService {
     } catch (e) {
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
         throw new ConflictException(
-          'A subject with this name already exists for this academic system',
+          'A subject with this name already exists',
         );
       }
       throw e;
@@ -83,6 +104,7 @@ export class SubjectsService {
             ? { academic_system: dto.academic_system?.trim() || null }
             : {}),
           ...(dto.is_active !== undefined ? { is_active: dto.is_active } : {}),
+          ...(dto.subject_type !== undefined ? { subject_type: dto.subject_type } : {}),
         },
       });
 
@@ -95,6 +117,9 @@ export class SubjectsService {
       }
       if ((existing.academic_system ?? null) !== (record.academic_system ?? null)) {
         changes.push(`system "${existing.academic_system ?? '—'}" → "${record.academic_system ?? '—'}"`);
+      }
+      if (existing.subject_type !== record.subject_type) {
+        changes.push(`type ${existing.subject_type} → ${record.subject_type}`);
       }
       if (existing.is_active !== record.is_active) {
         changes.push(`is_active ${existing.is_active} → ${record.is_active}`);
@@ -114,7 +139,7 @@ export class SubjectsService {
     } catch (e) {
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
         throw new ConflictException(
-          'A subject with this name already exists for this academic system',
+          'A subject with this name already exists',
         );
       }
       throw e;
@@ -125,11 +150,16 @@ export class SubjectsService {
     const existing = await this.prisma.subjects.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException('Subject not found');
 
-    const slotCount = await this.prisma.timetable_slots.count({
-      where: { subject_id: id },
-    });
+    // TAFSD-736: a subject anything points at is only switched off, never deleted.
+    const [slotCount, groupCount, rollCount, nodeCount] = await Promise.all([
+      this.prisma.timetable_slots.count({ where: { subject_id: id } }),
+      this.prisma.teaching_groups.count({ where: { subject_id: id } }),
+      this.prisma.attendance_roll_sessions.count({ where: { snapshot_subject_id: id } }),
+      this.prisma.subject_tree_nodes.count({ where: { subject_id: id } }),
+    ]);
+    const uses = slotCount + groupCount + rollCount + nodeCount;
 
-    if (slotCount > 0) {
+    if (uses > 0) {
       const record = await this.prisma.subjects.update({
         where: { id },
         data: { is_active: false },
@@ -142,7 +172,7 @@ export class SubjectsService {
         old_value: String(existing.is_active),
         new_value: 'false',
         changed_by: changedBy ?? 'system',
-        note: `Subject #${id} ("${existing.name}") soft-deactivated (still used by ${slotCount} timetable slot(s)).`,
+        note: `Subject #${id} ("${existing.name}") soft-deactivated (still used by ${slotCount} timetable slot(s), ${groupCount} teaching group(s), ${rollCount} roll session(s), ${nodeCount} subject tree node(s)).`,
       });
       return record;
     }

@@ -595,6 +595,14 @@ const VOUCHER_RUNS_ACTIONS: TileAction[] = [
   { id: 'manage', label: 'Open and close a Run', description: 'Open a month, leave students out by name, close it (posts held families a notice), retry a late voucher', implies: ['view'] },
 ];
 
+// TAFSD-736: Subjects setup. Granted per person (off by default, like every web tile).
+const SUBJECTS_ACTIONS: TileAction[] = [
+  { id: 'view', label: 'View subjects', description: 'The catalogue, every class\'s subject tree and students\' electives', default: true },
+  { id: 'catalogue.manage', label: 'Edit the subject catalogue', description: 'Add, rename, retype and switch off subjects', implies: ['view'] },
+  { id: 'trees.manage', label: 'Edit subject trees', description: 'Build segment templates and class trees: parts, papers, weights, SOR labels, codes, campuses', implies: ['view'] },
+  { id: 'electives.manage', label: 'Set student electives', description: 'Start and end the electives a student takes', implies: ['view'] },
+];
+
 // VouchersController is shared by at least 6 tiles (Vouchers, Fee Challan,
 // Receive Deposit, Student Overrides, Payment History, and a Transfers form)
 // with no clean per-route ownership — see the scope/tile-permission handoff.
@@ -1299,6 +1307,7 @@ export const TILES_MANIFEST: TileManifestEntry[] = [
   { id: 'school-setup.classes', module: 'school-setup', label: 'Classes', description: 'Grade and year configuration', href: '/classes', capabilities: ['academic.classes.view'], actions: CLASSES_ACTIONS, legacyFullAccessCapabilities: ['academic.classes.edit'] },
   { id: 'school-setup.sections', module: 'school-setup', label: 'Sections', description: 'Class subdivisions', href: '/sections', capabilities: ['academic.sections.view'], actions: SECTIONS_ACTIONS, legacyFullAccessCapabilities: ['academic.sections.edit'] },
   { id: 'school-setup.houses', module: 'school-setup', label: 'Houses', description: 'Student house configuration', href: '/houses', capabilities: ['academic.campuses.view'], actions: HOUSES_ACTIONS, legacyFullAccessCapabilities: ['academic.campuses.edit'] },
+  { id: 'school-setup.subjects', module: 'school-setup', label: 'Subjects', description: 'Subject catalogue, class subject trees per year and student electives', href: '/subjects', capabilities: ['academic.subjects.view'], actions: SUBJECTS_ACTIONS },
   { id: 'school-setup.segments', module: 'school-setup', label: 'Segments', description: 'Wings that group classes and staff', href: '/segments', capabilities: ['academic.classes.view'], actions: SEGMENTS_ACTIONS, legacyFullAccessCapabilities: ['hr.employees.edit'] },
   { id: 'school-setup.special_categories', module: 'school-setup', label: 'Special Categories', description: 'Fee Endowment, Complementary and other student categories', href: '/special-categories', capabilities: ['academic.classes.view'], actions: SPECIAL_CATEGORIES_ACTIONS, legacyFullAccessCapabilities: ['academic.classes.edit'] },
   { id: 'school-setup.section_allocation', module: 'school-setup', label: 'Section Allocation Rules', description: 'Capacity and gender limits per campus/class/section', href: '/campuses/allocation-rules', capabilities: ['academic.campuses.view'], actions: SECTION_ALLOCATION_ACTIONS, legacyFullAccessCapabilities: ['academic.campuses.edit'] },
