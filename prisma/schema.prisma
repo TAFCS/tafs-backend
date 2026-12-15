@@ -181,6 +181,7 @@ model campuses {
   ec_vouchers                    ec_vouchers[]
   sub_campuses                   sub_campuses[]
   subject_node_campus_exclusions subject_node_campus_exclusions[]
+  exam_run_slots                 exam_run_slots[]
 }
 
 model class_fee_schedule {
@@ -424,22 +425,22 @@ model guardians {
 }
 
 model parent_change_requests {
-  id             Int       @id @default(autoincrement())
-  guardian_id    Int
-  family_id      Int
-  requested_data Json
-  status         String    @default("PENDING")
-  created_at     DateTime  @default(now()) @db.Timestamp(6)
-  updated_at     DateTime  @updatedAt @db.Timestamp(6)
-  comment        String?
-  processed_by   String?   @db.VarChar(255)
-  processed_at   DateTime? @db.Timestamp(6)
+  id                      Int       @id @default(autoincrement())
+  guardian_id             Int
+  family_id               Int
+  requested_data          Json
+  status                  String    @default("PENDING")
+  created_at              DateTime  @default(now()) @db.Timestamp(6)
+  updated_at              DateTime  @updatedAt @db.Timestamp(6)
+  comment                 String?
+  processed_by            String?   @db.VarChar(255)
+  processed_at            DateTime? @db.Timestamp(6)
   /// TAFSD-732: set when a super admin raised it while acting as the parent.
-  submitted_by_staff_id   String? @db.VarChar(255)
-  submitted_by_staff_name String? @db.VarChar(255)
-  families       families  @relation(fields: [family_id], references: [id])
-  guardians      guardians @relation(fields: [guardian_id], references: [id])
-  processor      users?    @relation(fields: [processed_by], references: [id])
+  submitted_by_staff_id   String?   @db.VarChar(255)
+  submitted_by_staff_name String?   @db.VarChar(255)
+  families                families  @relation(fields: [family_id], references: [id])
+  guardians               guardians @relation(fields: [guardian_id], references: [id])
+  processor               users?    @relation(fields: [processed_by], references: [id])
 
   // TAFSD-399: pending queue (status) and a family's own requests.
   @@index([status, created_at], map: "idx_parent_change_requests_status_created")
@@ -528,6 +529,7 @@ model subject_trees {
   copies         subject_trees[]         @relation("SubjectTreeCopy")
   nodes          subject_tree_nodes[]
   option_groups  subject_option_groups[]
+  exam_runs      exam_runs[]
 
   @@index([academic_year])
 }
@@ -595,6 +597,8 @@ model subject_tree_nodes {
   codes                subject_node_codes[]
   campus_exclusions    subject_node_campus_exclusions[]
   student_choices      student_subject_choices[]
+  exam_run_items       exam_run_items[]
+  exam_run_slots       exam_run_slots[]
 
   @@index([tree_id, parent_id])
   @@index([template_node_id])
@@ -640,6 +644,73 @@ model student_subject_choices {
 
   @@index([student_id])
   @@index([node_id])
+}
+
+/// TAFSD-762: one exam for one class, laid over that class's subject tree for a
+/// year ("JR-I > First Semester Exams"). Ticks, marks and dates live in
+/// exam_run_items and exam_run_slots. Nothing ties two classes' runs together
+/// except the name.
+model exam_runs {
+  id                 Int              @id @default(autoincrement())
+  /// A CLASS subject tree: it gives the class and the academic year.
+  tree_id            Int
+  name               String           @db.VarChar(150)
+  status             ExamRunStatus    @default(DRAFT)
+  copied_from_run_id Int?
+  notes              String?          @db.VarChar(1000)
+  created_by         String?          @db.VarChar(100)
+  updated_by         String?          @db.VarChar(100)
+  published_by       String?          @db.VarChar(100)
+  published_at       DateTime?        @db.Timestamp(6)
+  created_at         DateTime         @default(now()) @db.Timestamp(6)
+  updated_at         DateTime         @updatedAt @db.Timestamp(6)
+  subject_trees      subject_trees    @relation(fields: [tree_id], references: [id], onDelete: Restrict)
+  copied_from        exam_runs?       @relation("ExamRunCopy", fields: [copied_from_run_id], references: [id], onDelete: SetNull)
+  copies             exam_runs[]      @relation("ExamRunCopy")
+  items              exam_run_items[]
+  slots              exam_run_slots[]
+
+  @@unique([tree_id, name])
+}
+
+/// TAFSD-762: a row exists = this node is examined in this run. max_marks only on
+/// the lowest ticked MARKS rows; a parent's total is the sum of its ticked children.
+model exam_run_items {
+  id                 Int                @id @default(autoincrement())
+  run_id             Int
+  node_id            Int
+  max_marks          Decimal?           @db.Decimal(7, 2)
+  exam_runs          exam_runs          @relation(fields: [run_id], references: [id], onDelete: Cascade)
+  subject_tree_nodes subject_tree_nodes @relation(fields: [node_id], references: [id], onDelete: Restrict)
+
+  @@unique([run_id, node_id])
+  @@index([node_id])
+}
+
+/// TAFSD-762: when a paper is sat. campus_id null = every campus; a value = that
+/// campus's own date. A node without a slot sits with its nearest ancestor's paper.
+/// Unique per (run, node) for null campus and per (run, node, campus) otherwise:
+/// both are partial indexes in the migration.
+model exam_run_slots {
+  id                 Int                @id @default(autoincrement())
+  run_id             Int
+  node_id            Int
+  campus_id          Int?
+  paper_date         DateTime           @db.Date
+  /// "HH:MM", 24-hour.
+  start_time         String?            @db.VarChar(5)
+  end_time           String?            @db.VarChar(5)
+  exam_runs          exam_runs          @relation(fields: [run_id], references: [id], onDelete: Cascade)
+  subject_tree_nodes subject_tree_nodes @relation(fields: [node_id], references: [id], onDelete: Restrict)
+  campuses           campuses?          @relation(fields: [campus_id], references: [id], onDelete: Cascade)
+
+  @@index([run_id, node_id])
+  @@index([node_id])
+}
+
+enum ExamRunStatus {
+  DRAFT
+  PUBLISHED
 }
 
 enum SubjectType {
@@ -2271,44 +2342,44 @@ model payroll_run_exclusions {
 /// to the run + employee, not the line, because a draft regenerate replaces
 /// line ids. net_pay stays salary only; adjustments are summed beside it.
 model payroll_adjustments {
-  id                     Int                     @id @default(autoincrement())
+  id                     Int                       @id @default(autoincrement())
   employee_id            Int
   /// The run it was entered on.
   created_on_run_id      Int?
   /// The run it is paid in; null while PENDING.
   payroll_run_id         Int?
   /// The 26th-25th cycle it belongs to; binds to that cycle's run when generated.
-  apply_period_start     DateTime                @db.Date
-  amount                 Decimal                 @db.Decimal(12, 2)
+  apply_period_start     DateTime                  @db.Date
+  amount                 Decimal                   @db.Decimal(12, 2)
   kind                   PayrollAdjustmentKind
-  reason                 String                  @db.VarChar(500)
+  reason                 String                    @db.VarChar(500)
   status                 PayrollAdjustmentStatus
-  paid_at                DateTime?               @db.Timestamp(6)
-  paid_by                String?                 @db.VarChar(255)
+  paid_at                DateTime?                 @db.Timestamp(6)
+  paid_by                String?                   @db.VarChar(255)
   /// Paid together with the line's salary (Settle / Disburse) rather than on its own.
-  paid_with_line         Boolean                 @default(false)
+  paid_with_line         Boolean                   @default(false)
   /// TAFSD-742: set when it was paid outside payroll (bank transfer, cash, cheque); paid_at is the day it was sent.
   paid_via               PayrollAdjustmentPaidVia?
-  paid_reference         String?                 @db.VarChar(100)
+  paid_reference         String?                   @db.VarChar(100)
   /// The rest of a recovery too large for one month, carried from this one.
   carried_from_id        Int?
   /// TAFSD-727: the deposit RETURN this adjustment pays out.
-  deposit_transaction_id Int?                    @unique
+  deposit_transaction_id Int?                      @unique
   /// TAFSD-745: a recalculated correction of a finalized line's attendance
   /// deductions: {waivers, components, before} it was worked out from. The
   /// next correction on the same line is measured from the latest one.
   correction             Json?
-  created_by             String                  @db.VarChar(255)
-  created_at             DateTime                @default(now()) @db.Timestamp(6)
-  updated_at             DateTime                @updatedAt @db.Timestamp(6)
-  cancelled_by           String?                 @db.VarChar(255)
-  cancelled_at           DateTime?               @db.Timestamp(6)
-  cancel_reason          String?                 @db.VarChar(500)
-  employee_profiles      employee_profiles       @relation(fields: [employee_id], references: [id], onDelete: Cascade)
-  payroll_runs           payroll_runs?           @relation("PayrollAdjustmentRun", fields: [payroll_run_id], references: [id], onDelete: SetNull)
-  created_on_run         payroll_runs?           @relation("PayrollAdjustmentEnteredOn", fields: [created_on_run_id], references: [id], onDelete: SetNull)
-  carried_from           payroll_adjustments?    @relation("PayrollAdjustmentCarry", fields: [carried_from_id], references: [id], onDelete: SetNull)
-  carried_to             payroll_adjustments[]   @relation("PayrollAdjustmentCarry")
+  created_by             String                    @db.VarChar(255)
+  created_at             DateTime                  @default(now()) @db.Timestamp(6)
+  updated_at             DateTime                  @updatedAt @db.Timestamp(6)
+  cancelled_by           String?                   @db.VarChar(255)
+  cancelled_at           DateTime?                 @db.Timestamp(6)
+  cancel_reason          String?                   @db.VarChar(500)
+  employee_profiles      employee_profiles         @relation(fields: [employee_id], references: [id], onDelete: Cascade)
+  payroll_runs           payroll_runs?             @relation("PayrollAdjustmentRun", fields: [payroll_run_id], references: [id], onDelete: SetNull)
+  created_on_run         payroll_runs?             @relation("PayrollAdjustmentEnteredOn", fields: [created_on_run_id], references: [id], onDelete: SetNull)
+  carried_from           payroll_adjustments?      @relation("PayrollAdjustmentCarry", fields: [carried_from_id], references: [id], onDelete: SetNull)
+  carried_to             payroll_adjustments[]     @relation("PayrollAdjustmentCarry")
 
   @@index([employee_id, status])
   @@index([payroll_run_id, employee_id])
