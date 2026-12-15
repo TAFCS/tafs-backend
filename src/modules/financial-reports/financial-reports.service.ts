@@ -40,6 +40,7 @@ import type {
   DefaulterView,
   ExportDefaultersQueryDto,
   DefaulterGroupBy,
+  DefaultersExportGroupBy,
   ExportCollectionsQueryDto,
   ExportDepositsQueryDto,
   ExportFeeHeadsQueryDto,
@@ -54,7 +55,7 @@ import type {
   ListFeeMatrixQueryDto,
   StudentScopeFilterQueryDto,
 } from './dto/financial-report-query.dto';
-import { DEFAULTER_COLUMN_KEYS } from './dto/financial-report-query.dto';
+import { DEFAULTER_DEFAULT_COLUMN_KEYS } from './dto/financial-report-query.dto';
 import type {
   CreateFeeHeadsSnapshotDto,
   ListFeeHeadsSnapshotsQueryDto,
@@ -81,6 +82,9 @@ import {
   owedByAsOfSql,
   type DefaulterEligibility,
   type DefaulterMoney,
+  type DefaulterBilling,
+  loadDefaulterBilling,
+  totalMonthsUnpaid,
 } from './defaulter-core';
 import {
   CONSOLIDATED_RECOVERIES_TITLE,
@@ -187,7 +191,7 @@ type StudentMonthReportOptions = {
   query: {
     format?: string;
     columns?: DefaulterColumnKey[];
-    group_by?: DefaulterGroupBy;
+    group_by?: DefaultersExportGroupBy;
     breakdown_by_head?: boolean;
     campus_id?: number[];
     class_id?: number[];
@@ -494,6 +498,10 @@ type DefaulterRow = DefaulterEligibility &
   DefaulterMoney & {
     severity: SeverityBand;
     student: DefaulterStudent;
+    /** TAFSD-764: last billed month, unbilled due months. Absent only if the student has no voucher on or before as_of. */
+    billing?: DefaulterBilling;
+    /** TAFSD-764: months_behind + own month unpaid + months not billed yet. */
+    months_unpaid_total: number;
   };
 
 type StripCellState = 'not_billed' | 'unpaid' | 'partial' | 'paid';
@@ -3305,7 +3313,10 @@ export class FinancialReportsService {
     // dated before as_of; an EXPIRING student's outstanding is simply their
     // one expired voucher's own unpaid heads.
     const eligibleIds = [...eligibility.keys()];
-    const money = await this.loadDefaulterMoney(eligibleIds, asOfDate);
+    const [money, billing] = await Promise.all([
+      this.loadDefaulterMoney(eligibleIds, asOfDate),
+      loadDefaulterBilling(this.prisma, eligibleIds, asOfDate),
+    ]);
 
     const studentByCc = new Map(scoped.map((s) => [s.cc, s]));
     let rows: DefaulterRow[] = [];
@@ -3317,12 +3328,21 @@ export class FinancialReportsService {
       // after every head and surcharge on it was paid) owes nothing: not a
       // defaulter, rather than a row with a defaulting amount of 0 (TAFSD-336).
       if (!moneyRow && elig.lps_outstanding <= 0) continue;
+      const billingRow = billing.get(elig.student_id);
       rows.push({
         ...elig,
         ...(moneyRow ?? EMPTY_MONEY),
         severity: bandForMonthsBehind(elig.months_behind, elig.category),
         student,
+        billing: billingRow,
+        months_unpaid_total: totalMonthsUnpaid(elig.months_behind, billingRow),
       });
+    }
+
+    // TAFSD-764: students whose latest voucher is for one of these fee months.
+    if (query.last_billed_month?.length) {
+      const wantedMonths = new Set(query.last_billed_month);
+      rows = rows.filter((r) => r.billing != null && wantedMonths.has(r.billing.last_billed_month));
     }
 
     // EXPIRING rows are months_behind = 0 by construction. Under the default
@@ -3489,6 +3509,12 @@ export class FinancialReportsService {
     return this.matrixMonthColumns({ year, month }, asOf);
   }
 
+  /** TAFSD-764: "2026-11" -> "Nov 26". */
+  private feeMonthLabel(ym: string): string {
+    const [y, m] = ym.split('-').map(Number);
+    return `${MONTH_ABBR_UPPER[m - 1].charAt(0)}${MONTH_ABBR_UPPER[m - 1].slice(1).toLowerCase()} ${String(y).slice(-2)}`;
+  }
+
   /** amount ?? amount_before_discount ?? 0, minus amount_paid — the engine's formula. */
   private headOutstanding(head: {
     amount: Prisma.Decimal | null;
@@ -3568,6 +3594,15 @@ export class FinancialReportsService {
         category: row.category,
         months_behind: row.months_behind,
         severity: row.severity,
+
+        // TAFSD-764
+        last_billed_month: row.billing?.last_billed_month ?? null,
+        last_billed_label: row.billing ? this.feeMonthLabel(row.billing.last_billed_month) : null,
+        current_month_unpaid: row.billing?.current_unpaid ?? false,
+        not_billed_months: row.billing?.not_billed_months ?? [],
+        not_billed_labels: (row.billing?.not_billed_months ?? []).map((m) => this.feeMonthLabel(m)),
+        not_billed_amount: row.billing?.not_billed_amount ?? 0,
+        months_unpaid_total: row.months_unpaid_total,
 
         arrears_outstanding: row.arrears_outstanding,
         arrear_head_count: row.arrear_head_count,
@@ -3806,6 +3841,11 @@ export class FinancialReportsService {
           return row.oldest_arrear_fee_date?.getTime() ?? Number.POSITIVE_INFINITY;
         case 'student_name':
           return row.student.full_name ?? '';
+        case 'months_unpaid_total':
+          return row.months_unpaid_total;
+        case 'last_billed':
+          // "YYYY-MM" as a number so asc/desc and the id tiebreak behave like the other numeric sorts.
+          return row.billing ? Number(row.billing.last_billed_month.replace('-', '')) : Number.POSITIVE_INFINITY;
         default:
           return row.months_behind;
       }
@@ -4223,6 +4263,10 @@ export class FinancialReportsService {
       remark: (r) =>
         [
           ...(r.item.category === 'EXPIRING' ? ['UNPAID PAST EXPIRY DATE — BECOMES ARREARS ON NEXT VOUCHER'] : []),
+          // TAFSD-764: months held back with no voucher; never in the defaulting amount.
+          ...(Array.isArray(r.item.not_billed_labels) && (r.item.not_billed_labels as string[]).length
+            ? [`NOT BILLED YET: ${(r.item.not_billed_labels as string[]).join(', ').toUpperCase()}`]
+            : []),
           ...defaulterWindowRemarks(r.months.keys(), { lo: windowLo, hi: windowHi }),
         ].join('; '),
       leadLine: monthsLine,
@@ -4261,6 +4305,15 @@ export class FinancialReportsService {
       : await this.loadDefaulterContacts(items.map((r) => Number(r.cc)));
     const contactFor = (r: Item) => contacts.get(Number(r.cc)) ?? [];
     const statusFor = (r: Item) => DEFAULTER_STATUS_LABELS[String(r.student_status ?? '')] ?? '';
+    // TAFSD-764: the billing columns, opt-in from the column picker.
+    const lastBilledFor = (r: Item) => String(r.last_billed_label ?? '').toUpperCase();
+    const notBilledFor = (r: Item) => {
+      const labels = Array.isArray(r.not_billed_labels) ? (r.not_billed_labels as string[]) : [];
+      if (!labels.length) return '';
+      const amount = Number(r.not_billed_amount ?? 0);
+      return `${labels.join(', ').toUpperCase()}${amount > 0 ? ` (${Math.round(amount)})` : ''}`;
+    };
+    const monthsUnpaidFor = (r: Item): number | '' => (r.months_unpaid_total == null ? '' : Number(r.months_unpaid_total));
 
     const byCampus = new Map<string, { code: string; name: string; rows: SheetRow[] }>();
     for (const row of sheetRows) {
@@ -4367,7 +4420,7 @@ export class FinancialReportsService {
     // TAFSD-337: groups within each campus sheet, in class order (classes.id
     // runs in level order), then section, then household name. Rows keep the
     // on-screen sort inside their group.
-    const groupBy: DefaulterGroupBy | undefined = query.group_by;
+    const groupBy: DefaultersExportGroupBy | undefined = query.group_by;
     const families = groupBy === 'family' ? await this.loadDefaulterFamilies(items.map((r) => Number(r.cc))) : null;
     type SheetGroup = { label: string; rows: SheetRow[] };
     const groupsOf = (rows: SheetRow[]): SheetGroup[] => {
@@ -4384,6 +4437,12 @@ export class FinancialReportsService {
           key = String(classId);
           label = `CLASS ${className}`.toUpperCase();
           sort = [classId];
+        } else if (groupBy === 'last_billed') {
+          // TAFSD-764: oldest last-billed month first, i.e. held back longest first.
+          const ym = String(r.item.last_billed_month ?? '');
+          key = ym || 'none';
+          label = ym ? `LAST BILLED ${lastBilledFor(r.item)}` : 'NO VOUCHER';
+          sort = [ym ? Number(ym.replace('-', '')) : Number.MAX_SAFE_INTEGER];
         } else if (groupBy === 'section') {
           key = `${classId}:${section}`;
           label = `${className} ${section || '(no section)'}`.toUpperCase();
@@ -4408,11 +4467,11 @@ export class FinancialReportsService {
       };
       return [...byKey.values()].sort((a, b) => cmp(a.sort, b.sort)).map(({ label, rows: groupRows }) => ({ label, rows: groupRows }));
     };
-    const groupLine = groupBy ? [`GROUPED BY ${groupBy.toUpperCase()}`] : [];
+    const groupLine = groupBy ? [`GROUPED BY ${groupBy.replace('_', ' ').toUpperCase()}`] : [];
 
     // TAFSD-301: the columns the user picked, in the standard order. None
     // picked (the param omitted) is the full sheet, as before.
-    const picked = new Set<DefaulterColumnKey>(query.columns?.length ? query.columns : DEFAULTER_COLUMN_KEYS);
+    const picked = new Set<DefaulterColumnKey>(query.columns?.length ? query.columns : DEFAULTER_DEFAULT_COLUMN_KEYS);
     const show = (key: DefaulterColumnKey) => picked.has(key);
     // The report's money columns ("amount" in the picker): DEFAULTING AMOUNT for
     // defaulters; AMOUNT, PAID and BALANCE for the fee date report.
@@ -4451,6 +4510,9 @@ export class FinancialReportsService {
         ['name', 'Student Name', (r) => String(r.item.student_name ?? '')],
         ['status', 'Status', (r) => statusFor(r.item)],
         ['contact', 'Contact', (r) => contactFor(r.item).join(', ')],
+        ['last_billed', 'Last Billed', (r) => lastBilledFor(r.item)],
+        ['not_billed', 'Not Billed Yet', (r) => notBilledFor(r.item)],
+        ['months_unpaid', 'Months Unpaid', (r) => monthsUnpaidFor(r.item)],
       ];
       const before = fixed.filter(([k]) => show(k));
       const header = [
@@ -4567,6 +4629,28 @@ export class FinancialReportsService {
             const lines = contactFor(r.item);
             c.value = lines.join('\n');
             return lines.length;
+          },
+        });
+      if (show('last_billed'))
+        specs.push({ header: 'LAST BILLED', width: 10, fill: (c, r) => void (c.value = lastBilledFor(r.item)) });
+      if (show('not_billed'))
+        specs.push({
+          header: 'NOT BILLED YET',
+          width: 16,
+          wrap: true,
+          fill: (c, r) => {
+            const v = notBilledFor(r.item);
+            if (v) c.value = v;
+          },
+        });
+      if (show('months_unpaid'))
+        specs.push({
+          header: 'MONTHS UNPAID',
+          width: 9,
+          wrap: true,
+          fill: (c, r) => {
+            const v = monthsUnpaidFor(r.item);
+            if (v !== '') c.value = v;
           },
         });
       if (show('months')) {
