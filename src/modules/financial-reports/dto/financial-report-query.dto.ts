@@ -328,7 +328,9 @@ export type DefaulterSortField =
   | 'arrears_outstanding'
   | 'oldest_arrear'
   | 'arrear_head_count'
-  | 'student_name';
+  | 'student_name'
+  | 'months_unpaid_total'
+  | 'last_billed';
 
 /**
  * Deliberately not extending FinancialReportQueryDto: its from_date/to_date are
@@ -398,6 +400,8 @@ export class ListDefaultersQueryDto extends StudentScopeFilterQueryDto {
     'oldest_arrear',
     'arrear_head_count',
     'student_name',
+    'months_unpaid_total',
+    'last_billed',
   ])
   sort_by?: DefaulterSortField;
 
@@ -419,6 +423,17 @@ export class ListDefaultersQueryDto extends StudentScopeFilterQueryDto {
   @IsOptional()
   @Matches(/^\d{4}-(0[1-9]|1[0-2])$/, { message: 'arrear_month must be YYYY-MM' })
   arrear_month?: string;
+
+  /**
+   * TAFSD-764: "YYYY-MM", one or several. Only students whose latest voucher
+   * (not VOID, fee_date on or before as_of) is for one of these fee months, e.g.
+   * "2026-11" = billed up to November, December held back.
+   */
+  @IsOptional()
+  @Transform(toStringArray)
+  @IsArray()
+  @Matches(/^\d{4}-(0[1-9]|1[0-2])$/, { each: true, message: 'last_billed_month must be YYYY-MM' })
+  last_billed_month?: string[];
 }
 
 /** The defaulters sheet's columns, in sheet order — what the export's column picker chooses from (TAFSD-301). */
@@ -431,14 +446,30 @@ export const DEFAULTER_COLUMN_KEYS = [
   'name',
   'status',
   'contact',
+  'last_billed',
+  'not_billed',
+  'months_unpaid',
   'months',
   'amount',
   'remarks',
 ] as const;
 export type DefaulterColumnKey = (typeof DEFAULTER_COLUMN_KEYS)[number];
 
+/**
+ * The sheet when no columns are picked: the school's standard sheet. The
+ * TAFSD-764 billing columns (last_billed, not_billed, months_unpaid) are
+ * opt-in, so the printed sheet and the fee date report keep their layout.
+ */
+export const DEFAULTER_DEFAULT_COLUMN_KEYS: readonly DefaulterColumnKey[] = DEFAULTER_COLUMN_KEYS.filter(
+  (k) => k !== 'last_billed' && k !== 'not_billed' && k !== 'months_unpaid',
+);
+
 export const DEFAULTER_GROUP_BY = ['class', 'section', 'family'] as const;
 export type DefaulterGroupBy = (typeof DEFAULTER_GROUP_BY)[number];
+
+/** TAFSD-764: the defaulters export also groups by last billed month; the other sheets don't carry it. */
+export const DEFAULTERS_EXPORT_GROUP_BY = [...DEFAULTER_GROUP_BY, 'last_billed'] as const;
+export type DefaultersExportGroupBy = (typeof DEFAULTERS_EXPORT_GROUP_BY)[number];
 
 export class ExportDefaultersQueryDto extends ListDefaultersQueryDto {
   /** pdf (TAFSD-417): a landscape print of the Excel sheet. */
@@ -459,8 +490,8 @@ export class ExportDefaultersQueryDto extends ListDefaultersQueryDto {
    * each with a heading, a subtotal and a blank row before the next.
    */
   @IsOptional()
-  @IsIn(DEFAULTER_GROUP_BY)
-  group_by?: DefaulterGroupBy;
+  @IsIn(DEFAULTERS_EXPORT_GROUP_BY)
+  group_by?: DefaultersExportGroupBy;
 
   /**
    * TAFSD-355: how many month columns the sheet carries, ending at the as-of

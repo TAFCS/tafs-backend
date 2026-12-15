@@ -302,3 +302,118 @@ export async function loadDefaulterMoney(
   }
   return result;
 }
+
+/**
+ * TAFSD-764: where each defaulter's billing stands. Vouchers are no longer
+ * generated for students who haven't paid, so nothing rolls forward into a
+ * newer voucher and months_behind (arrears carried on a later voucher) stops
+ * counting. These figures sit beside months_behind; they never feed severity,
+ * surcharges, arrears_outstanding or the snapshots.
+ *
+ * - last_billed: the fee month of the student's latest voucher (not VOID) with
+ *   fee_date on or before as_of.
+ * - billed_unpaid_months: fee months from that voucher's own month up to as_of
+ *   in which a head on it still owes money (a split's balance voucher can hold a
+ *   head dated after the voucher's own fee_date, so this goes by head, not by
+ *   voucher). Earlier months on it are arrears, already in months_behind.
+ * - current_unpaid: last_billed_month is among billed_unpaid_months.
+ * - not_billed: the fee months after last_billed, on or before as_of, that hold
+ *   due heads with no voucher yet (NOT_ISSUED, not a discount or surcharge,
+ *   something owed). By fee month, like last_billed. Money only for display:
+ *   never billed, so never part of the defaulting amount (TAFSD-663).
+ */
+export type DefaulterBilling = {
+  /** "YYYY-MM" */
+  last_billed_month: string;
+  current_unpaid: boolean;
+  /** "YYYY-MM", oldest first */
+  billed_unpaid_months: string[];
+  /** "YYYY-MM", oldest first */
+  not_billed_months: string[];
+  not_billed_amount: number;
+};
+
+type DefaulterBillingRaw = {
+  student_id: number;
+  last_billed_month: string;
+  billed_unpaid_months: string[] | null;
+  not_billed_months: string[] | null;
+  not_billed_amount: number | null;
+};
+
+export async function loadDefaulterBilling(
+  prisma: DefaulterPrisma,
+  ids: number[],
+  asOfDate: string,
+): Promise<Map<number, DefaulterBilling>> {
+  const result = new Map<number, DefaulterBilling>();
+  if (ids.length === 0) return result;
+
+  const rows = await prisma.$queryRaw<DefaulterBillingRaw[]>(Prisma.sql`
+    WITH latest AS (
+      SELECT DISTINCT ON (v.student_id) v.student_id, v.id, v.fee_date, v.status
+      FROM public.vouchers v
+      WHERE v.student_id IN (${Prisma.join(ids)})
+        AND v.status <> 'VOID'
+        AND v.fee_date IS NOT NULL
+        AND v.fee_date <= ${asOfDate}::date
+      ORDER BY v.student_id, v.fee_date DESC, v.id DESC
+    ),
+    unbilled AS (
+      SELECT sf.student_id,
+             to_char(sf.fee_date, 'YYYY-MM') AS ym,
+             SUM(COALESCE(sf.amount, sf.amount_before_discount, 0) - COALESCE(sf.amount_paid, 0)) AS owed
+      FROM public.student_fees sf
+      JOIN latest l ON l.student_id = sf.student_id
+      WHERE sf.status = 'NOT_ISSUED'
+        AND sf.is_discount = false
+        AND sf.is_arrear_surcharge = false
+        AND sf.fee_date > l.fee_date
+        AND sf.fee_date <= ${asOfDate}::date
+        AND COALESCE(sf.amount, sf.amount_before_discount, 0) - COALESCE(sf.amount_paid, 0) > 0
+      GROUP BY sf.student_id, to_char(sf.fee_date, 'YYYY-MM')
+    )
+    SELECT l.student_id,
+           to_char(l.fee_date, 'YYYY-MM') AS last_billed_month,
+           CASE WHEN l.status IN ('PAID', 'WAIVED') THEN NULL ELSE (
+              SELECT array_agg(DISTINCT to_char(sf.fee_date, 'YYYY-MM') ORDER BY to_char(sf.fee_date, 'YYYY-MM'))
+              FROM public.voucher_heads vh
+              JOIN public.student_fees sf ON sf.id = vh.student_fee_id
+              WHERE vh.voucher_id = l.id
+                AND vh.waived = false
+                AND sf.fee_date >= date_trunc('month', l.fee_date)::date
+                AND sf.fee_date <= ${asOfDate}::date
+                AND sf.is_discount = false
+                AND sf.is_arrear_surcharge = false
+                AND sf.status IN ('ISSUED', 'PARTIALLY_PAID')
+                AND COALESCE(sf.amount, sf.amount_before_discount, 0) - COALESCE(sf.amount_paid, 0) > 0
+           ) END AS billed_unpaid_months,
+           (SELECT array_agg(u.ym ORDER BY u.ym) FROM unbilled u WHERE u.student_id = l.student_id) AS not_billed_months,
+           (SELECT SUM(u.owed)::float8 FROM unbilled u WHERE u.student_id = l.student_id) AS not_billed_amount
+    FROM latest l
+  `);
+
+  for (const r of rows) {
+    const billedUnpaid = r.billed_unpaid_months ?? [];
+    result.set(Number(r.student_id), {
+      last_billed_month: r.last_billed_month,
+      current_unpaid: billedUnpaid.includes(r.last_billed_month),
+      billed_unpaid_months: billedUnpaid,
+      not_billed_months: r.not_billed_months ?? [],
+      not_billed_amount: roundMoney(Number(r.not_billed_amount ?? 0)),
+    });
+  }
+  return result;
+}
+
+/**
+ * TAFSD-764: every month the student hasn't paid, billed or not — the arrear
+ * months on the active voucher (months_behind), plus the unpaid months from the
+ * voucher's own month on, plus the due months never billed. The last two are
+ * counted as one set of fee months: a month can be partly billed (a split's
+ * balance head) and partly not, and is still one month.
+ */
+export function totalMonthsUnpaid(monthsBehind: number, billing: DefaulterBilling | undefined): number {
+  if (!billing) return monthsBehind;
+  return monthsBehind + new Set([...billing.billed_unpaid_months, ...billing.not_billed_months]).size;
+}
