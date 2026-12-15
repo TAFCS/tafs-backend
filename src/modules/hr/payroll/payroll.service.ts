@@ -341,6 +341,10 @@ const runInclude = {
       employee_profiles: {
         select: { id: true, full_name: true, employee_code: true, job_title: true, photo_url: true },
       },
+      // TAFSD-748: the run page needs each line's settlement on load, not only in a settle
+      // response: the payslip link, Paid totals (net_paid includes overtime) and whether a
+      // change to a paid line is a correction all come from it.
+      payroll_settlements: true,
     },
   },
   payroll_flags: true,
