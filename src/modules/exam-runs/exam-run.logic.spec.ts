@@ -101,6 +101,12 @@ describe('effective dates', () => {
     expect(p.map((x) => x.label)).toEqual(['ENGLISH', 'COMPUTER', 'COMPUTER › Computer Practical']);
     expect(p[0].includes).toEqual(['Grammar', 'Literature']);
   });
+
+  it("a paper's marks are only what is sat in it", () => {
+    const marked = [{ node_id: 1, max_marks: null }, { node_id: 2, max_marks: 50 }, { node_id: 3, max_marks: 30 }, { node_id: 6, max_marks: null }, { node_id: 7, max_marks: 20 }];
+    const p = papersFor(TREE, marked, [slot(1, '2027-01-11'), slot(6, '2027-01-12'), slot(7, '2027-01-14', '11:00', '12:00')], null);
+    expect(p.map((x) => [x.label, x.total])).toEqual([['ENGLISH', 80], ['COMPUTER', null], ['COMPUTER › Computer Practical', 20]]);
+  });
 });
 
 describe('publish check', () => {

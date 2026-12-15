@@ -245,13 +245,26 @@ export function papersFor(nodes: RunNode[], items: RunItem[], slots: RunSlot[], 
       start_time: r.effective.start_time,
       end_time: r.effective.end_time,
       includes: rows.filter((x) => x.node_id !== r.node_id && x.ticked && x.effective?.source === 'parent' && x.effective.paper_node_id === r.node_id).map((x) => x.name),
-      total: r.total,
+      total: paperMarks(rows, r.node_id),
       campus_date: r.effective.source === 'campus',
     });
   }
   return papers.sort(
     (a, b) => a.paper_date.localeCompare(b.paper_date) || (a.start_time ?? '').localeCompare(b.start_time ?? '') || a.label.localeCompare(b.label),
   );
+}
+
+/**
+ * Marks sat in one paper: the marked rows that sit in it (itself, or parts with
+ * no date of their own). A subject whose parts all have their own papers has none.
+ */
+function paperMarks(rows: RunRow[], paperNodeId: number): number | null {
+  let sum: number | null = null;
+  for (const x of rows) {
+    if (!x.ticked || !x.marks_editable || x.max_marks == null || x.effective?.paper_node_id !== paperNodeId) continue;
+    sum = (sum ?? 0) + x.max_marks;
+  }
+  return sum;
 }
 
 export type CheckCampus = { id: number; name: string };
