@@ -11,6 +11,12 @@
  * Before this, charged summed every row, adding the positive-stored discount
  * instead of subtracting it, and paid read vouchers' total_deposited, which a
  * PAID or VOID voucher never carries, so it showed about 0.
+ *
+ * TAFSD-756: left = charged - paid, what is still to pay for the year. It is
+ * the Fee Heads report's outstanding for this student and year (amount_paid +
+ * outstanding + waived = amount), so months not billed yet count and late fees
+ * and earlier years' arrears do not. What is due on challans right now is the
+ * summary's outstandingBalance, not this.
  */
 
 type Money = number | string | { toString(): string } | null | undefined;
@@ -24,7 +30,9 @@ export interface FeeSumGroup {
   _sum: { amount: Money; amount_paid: Money };
 }
 
-export function parentFeeTotals(groups: FeeSumGroup[]): { totalCharged: number; totalPaid: number } {
+export function parentFeeTotals(
+  groups: FeeSumGroup[],
+): { totalCharged: number; totalPaid: number; totalLeft: number } {
   let charged = 0;
   let paid = 0;
   for (const g of groups) {
@@ -38,5 +46,7 @@ export function parentFeeTotals(groups: FeeSumGroup[]): { totalCharged: number; 
       paid += amountPaid;
     }
   }
-  return { totalCharged: round(charged), totalPaid: round(paid) };
+  const totalCharged = round(charged);
+  const totalPaid = round(paid);
+  return { totalCharged, totalPaid, totalLeft: round(totalCharged - totalPaid) };
 }

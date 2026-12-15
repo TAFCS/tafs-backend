@@ -131,6 +131,59 @@ describe('FeesService.getFeeSummaryForParent', () => {
     expect(result.totalPaid).toBe(5000);
   });
 
+  // TAFSD-756: the Fees tab shows owed / paid / left for the year, and left is
+  // always charged - paid, whatever is or isn't on a challan yet.
+  describe('totalLeft (TAFSD-756)', () => {
+    it('is charged minus paid, counting months not billed yet', async () => {
+      prisma.student_fees.groupBy.mockResolvedValue([
+        { is_discount: false, status: 'PAID', _sum: { amount: '40000.00', amount_paid: '40000.00' } },
+        { is_discount: false, status: 'PARTIALLY_PAID', _sum: { amount: '20000.00', amount_paid: '5000.00' } },
+        { is_discount: false, status: 'NOT_ISSUED', _sum: { amount: '160000.00', amount_paid: '0.00' } },
+      ]);
+
+      const result = await service.getFeeSummaryForParent(12345, 1);
+
+      expect(result.totalCharged).toBe(220000);
+      expect(result.totalPaid).toBe(45000);
+      expect(result.totalLeft).toBe(175000);
+    });
+
+    it('nets a discount out, so a paid discounted year leaves nothing', async () => {
+      prisma.student_fees.groupBy.mockResolvedValue([
+        { is_discount: false, status: 'PAID', _sum: { amount: '286594.00', amount_paid: '286594.00' } },
+        { is_discount: true, status: 'DISCOUNT', _sum: { amount: '39656.00', amount_paid: '39656.00' } },
+      ]);
+
+      const result = await service.getFeeSummaryForParent(12345, 1);
+
+      expect(result.totalLeft).toBe(0);
+    });
+
+    it('leaves an unused discount off what is still owed', async () => {
+      prisma.student_fees.groupBy.mockResolvedValue([
+        { is_discount: false, status: 'ISSUED', _sum: { amount: '100000.00', amount_paid: '0.00' } },
+        { is_discount: true, status: 'DISCOUNT', _sum: { amount: '20000.00', amount_paid: '0.00' } },
+      ]);
+
+      const result = await service.getFeeSummaryForParent(12345, 1);
+
+      expect(result.totalCharged).toBe(80000);
+      expect(result.totalPaid).toBe(0);
+      expect(result.totalLeft).toBe(80000);
+    });
+
+    it('does not count the written-off part of a WAIVED head as left', async () => {
+      prisma.student_fees.groupBy.mockResolvedValue([
+        { is_discount: false, status: 'ISSUED', _sum: { amount: 20000, amount_paid: 0 } },
+        { is_discount: false, status: 'WAIVED', _sum: { amount: 15000, amount_paid: 5000 } },
+      ]);
+
+      const result = await service.getFeeSummaryForParent(12345, 1);
+
+      expect(result.totalLeft).toBe(20000);
+    });
+  });
+
   it('does not count a WAIVED voucher as unpaid or overdue (TAFSD-739)', async () => {
     vouchersService.findByStudentCC.mockResolvedValue([
       // A fully waived voucher: settled, nothing owed.

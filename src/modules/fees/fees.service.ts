@@ -81,7 +81,7 @@ export class FeesService {
       },
       _sum: { amount: true, amount_paid: true },
     });
-    const { totalCharged, totalPaid } = parentFeeTotals(groups);
+    const { totalCharged, totalPaid, totalLeft } = parentFeeTotals(groups);
 
     // 3. Normalized vouchers (includes arrear surcharge in total_balance)
     const vouchers = await this.vouchersService.findByStudentCC(
@@ -102,6 +102,8 @@ export class FeesService {
       academicYear,
       totalCharged,
       totalPaid,
+      // TAFSD-756: the Fees tab's "left" for the year, charged - paid.
+      totalLeft,
       outstandingBalance,
       hasOverdue: outstandingBalance > 0,
       overdueCount: unpaidVouchers.length,
