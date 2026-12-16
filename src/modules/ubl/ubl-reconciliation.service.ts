@@ -1,4 +1,5 @@
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import ExcelJS from 'exceljs';
 import * as XLSX from 'xlsx';
 import { PrismaService } from '../../../prisma/prisma.service';
@@ -27,7 +28,7 @@ import {
     pktDayStart,
     reconcile,
 } from './ubl-reconciliation';
-import { UblReconciliationQueryDto } from './dto/ubl-reconciliation.dto';
+import { UblApiLogQueryDto, UblReconciliationQueryDto } from './dto/ubl-reconciliation.dto';
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_ROWS = 50_000;
@@ -517,6 +518,66 @@ export class UblReconciliationService {
         };
     }
 
+    // -----------------------------------------------------------------------
+    // API log (TAFSD-771)
+    // -----------------------------------------------------------------------
+
+    /**
+     * Every request UBL made to the bill inquiry / payment API in the period,
+     * newest first, with what TAFS answered. `by_code` counts the period's
+     * requests per response code, ignoring the response-code filter, so the
+     * filter can show how many each choice holds.
+     */
+    async apiLogs(q: UblApiLogQueryDto, user: IJwtStaffPayload) {
+        this.assertFullScope(user);
+        const page = q.page ?? 1;
+        const limit = Math.min(q.limit ?? 50, 200);
+
+        const from = new Date(`${q.from_date}T00:00:00+05:00`);
+        const to = new Date(`${q.to_date}T00:00:00+05:00`);
+        to.setUTCDate(to.getUTCDate() + 1);
+        if (to <= from) throw new BadRequestException('to_date must be on or after from_date');
+
+        const base: Prisma.ubl_api_logsWhereInput = { created_at: { gte: from, lt: to } };
+        const and: Prisma.ubl_api_logsWhereInput[] = [];
+        if (q.endpoint?.length) and.push({ endpoint: { in: q.endpoint } });
+        const search = q.q?.trim();
+        if (search) and.push({ OR: ublLogSearch(search) });
+
+        const codes = q.response_code ?? [];
+        const codeFilter: Prisma.ubl_api_logsWhereInput[] = [];
+        if (codes.length) {
+            const real = codes.filter((c) => c !== 'NONE');
+            codeFilter.push({
+                OR: [
+                    ...(real.length ? [{ response_code: { in: real } }] : []),
+                    ...(codes.includes('NONE') ? [{ response_code: null }] : []),
+                ],
+            });
+        }
+
+        const where: Prisma.ubl_api_logsWhereInput = { ...base, AND: [...and, ...codeFilter] };
+        const [items, total, grouped] = await Promise.all([
+            this.prisma.ubl_api_logs.findMany({
+                where,
+                orderBy: { id: 'desc' },
+                skip: (page - 1) * limit,
+                take: limit,
+            }),
+            this.prisma.ubl_api_logs.count({ where }),
+            this.prisma.ubl_api_logs.groupBy({
+                by: ['response_code'],
+                where: { ...base, AND: and },
+                _count: { _all: true },
+            }),
+        ]);
+
+        const by_code: Record<string, number> = {};
+        for (const g of grouped) by_code[g.response_code ?? 'NONE'] = g._count._all;
+
+        return { items, pagination: createPaginationMeta(page, limit, total), by_code };
+    }
+
     async reconciliation(q: UblReconciliationQueryDto, user: IJwtStaffPayload) {
         this.assertFullScope(user);
         const { rows, totals, daily } = await this.compute(q);
@@ -600,3 +661,22 @@ export const STATUS_LABEL: Record<ReconStatus, string> = {
     REVERSED_BUT_SETTLED: 'Reversed at TAFS, settled by UBL',
     REVERSED_NOT_SETTLED: 'Reversed at TAFS, not settled',
 };
+
+/**
+ * Search for the API log: a CC typed with or without leading zeros also finds
+ * the 15-digit 1Bill numbers for that CC; anything else matches a consumer
+ * number exactly or a transaction id in part.
+ */
+export function ublLogSearch(raw: string): Prisma.ubl_api_logsWhereInput[] {
+    const q = raw.trim();
+    const or: Prisma.ubl_api_logsWhereInput[] = [{ transaction_id: { contains: q, mode: 'insensitive' } }];
+    if (/^\d{1,5}$/.test(q)) {
+        const n = parseInt(q, 10);
+        const padded = String(n).padStart(5, '0');
+        or.push({ consumer_number: { in: [q, String(n), padded] } });
+        or.push({ consumer_number: { endsWith: padded } });
+    } else {
+        or.push({ consumer_number: q });
+    }
+    return or;
+}

@@ -8,6 +8,7 @@ import { UblReconciliationController } from './ubl-reconciliation.controller';
 import { UblReconciliationService } from './ubl-reconciliation.service';
 import { UblService } from './ubl.service';
 import { UblAccessMiddleware } from './ubl-access.middleware';
+import { UblApiLogMiddleware } from './ubl-api-log.middleware';
 
 @Module({
   imports: [VouchersModule, AuthModule, ExamDocumentsModule, ExtracurricularModule],
@@ -16,10 +17,14 @@ import { UblAccessMiddleware } from './ubl-access.middleware';
   exports: [UblService],
 })
 export class UblModule implements NestModule {
-  /** TAFSD-548: IP allow-list and rate limit on UBL's bank-facing routes only (not the staff reconciliation reports). */
+  /**
+   * UBL's bank-facing routes only (not the staff reconciliation reports):
+   * TAFSD-771 logs every request first, so the requests TAFSD-548's IP
+   * allow-list and rate limit refuse are logged too.
+   */
   configure(consumer: MiddlewareConsumer) {
     consumer
-      .apply(UblAccessMiddleware)
+      .apply(UblApiLogMiddleware, UblAccessMiddleware)
       .forRoutes(
         { path: 'ubl/bill-inquiry', method: RequestMethod.GET },
         { path: 'ubl/bill-payment', method: RequestMethod.POST },

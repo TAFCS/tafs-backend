@@ -4273,6 +4273,37 @@ model ubl_transactions {
   @@index([student_id])
 }
 
+/// TAFSD-771: one row per request UBL's systems make to /v1/ubl (bill inquiry
+/// and bill payment), including requests refused for IP, rate limit,
+/// credentials or validation, with what TAFS answered. Written after the
+/// reply is sent; a failed write never changes what UBL gets. Credentials are
+/// never stored.
+model ubl_api_logs {
+  id               Int      @id @default(autoincrement())
+  created_at       DateTime @default(now()) @db.Timestamptz(6)
+  method           String   @db.VarChar(10)
+  /// bill-inquiry or bill-payment
+  endpoint         String   @db.VarChar(40)
+  client_ip        String?  @db.VarChar(64)
+  consumer_number  String?  @db.VarChar(40)
+  transaction_id   String?  @db.VarChar(100)
+  http_status      Int
+  /// response_code in TAFS's reply (00 success, 02 no voucher, …); null when the reply had none.
+  response_code    String?  @db.VarChar(10)
+  response_desc    String?  @db.VarChar(300)
+  /// Whether the X-UBL-User / X-UBL-Password headers were sent (their values are never stored).
+  credentials_sent Boolean  @default(false)
+  duration_ms      Int
+  /// Query and body as received, with anything credential-like removed.
+  request          Json
+  response         Json?
+
+  @@index([created_at])
+  @@index([consumer_number])
+  @@index([transaction_id])
+  @@index([response_code])
+}
+
 /// One uploaded UBL settlement statement (CSV or Excel). column_mapping records
 /// which of the file's columns held each field, and prefills the next upload.
 model ubl_settlement_imports {

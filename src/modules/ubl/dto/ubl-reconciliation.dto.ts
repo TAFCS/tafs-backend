@@ -67,3 +67,47 @@ export class UblSettlementImportDto extends UblSettlementPreviewDto {
     @MaxLength(5000)
     mapping!: string;
 }
+
+/** TAFSD-771: filters for the UBL API log. Every list filter takes several values; empty means all. */
+export class UblApiLogQueryDto {
+    @IsDateString()
+    @Matches(DATE_ONLY, { message: 'from_date must be YYYY-MM-DD' })
+    from_date!: string;
+
+    @IsDateString()
+    @Matches(DATE_ONLY, { message: 'to_date must be YYYY-MM-DD' })
+    to_date!: string;
+
+    /** Response codes as sent to UBL ("00", "02", …); NONE for replies without one (e.g. a 400). */
+    @IsOptional()
+    @Transform(toStringArray)
+    @IsArray()
+    @Matches(/^(\d{2}|NONE)$/, { each: true, message: 'response_code must be two digits or NONE' })
+    response_code?: string[];
+
+    @IsOptional()
+    @Transform(toStringArray)
+    @IsArray()
+    @IsString({ each: true })
+    @MaxLength(40, { each: true })
+    endpoint?: string[];
+
+    /** Consumer number (CC or 1Bill number, leading zeros optional) or UBL transaction id. */
+    @IsOptional()
+    @IsString()
+    @MaxLength(100)
+    q?: string;
+
+    @IsOptional()
+    @Type(() => Number)
+    @IsInt()
+    @Min(1)
+    page?: number = 1;
+
+    @IsOptional()
+    @Type(() => Number)
+    @IsInt()
+    @Min(1)
+    @Max(200)
+    limit?: number = 50;
+}

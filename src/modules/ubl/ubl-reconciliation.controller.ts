@@ -13,7 +13,7 @@ import { createApiResponse } from '../../utils/serializer.util';
 import { Action } from '../auth/casl/actions';
 import type { AppAbility } from '../auth/casl/casl-ability.factory';
 import type { IJwtStaffPayload } from '../auth/interfaces/jwt-payload.interface';
-import { UblReconciliationQueryDto, UblSettlementImportDto, UblSettlementPreviewDto } from './dto/ubl-reconciliation.dto';
+import { UblApiLogQueryDto, UblReconciliationQueryDto, UblSettlementImportDto, UblSettlementPreviewDto } from './dto/ubl-reconciliation.dto';
 import { UblReconciliationService } from './ubl-reconciliation.service';
 
 const canReadAnalytics = (ability: AppAbility) => ability.can(Action.Read, 'all') || ability.can(Action.Manage, 'all');
@@ -51,6 +51,15 @@ export class UblReconciliationController {
             'Content-Length': file.buffer.length,
         });
         res.send(file.buffer);
+    }
+
+    /** TAFSD-771: every request UBL made to the bill inquiry / payment API, with what TAFS answered. */
+    @Get('api-logs')
+    @CheckPolicies(canReadAnalytics)
+    @RequireAction('finance.financial_reports#ubl.view')
+    async apiLogs(@Query() query: UblApiLogQueryDto, @CurrentUser() user: IJwtStaffPayload) {
+        const data = await this.service.apiLogs(query, user);
+        return createApiResponse(data, HttpStatus.OK, 'UBL API log retrieved successfully');
     }
 
     @Get('settlements')
