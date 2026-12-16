@@ -4,7 +4,7 @@ import { TileActionGuard } from '../../common/guards/tile-action.guard';
 import { CurrentUser } from '../../decorators/current-user.decorator';
 import { RequireAction } from '../../decorators/require-action.decorator';
 import type { IJwtStaffPayload } from '../auth/interfaces/jwt-payload.interface';
-import { CopyRunDto, CreateRunDto, SaveRowsDto, UpdateRunDto } from './exam-runs.dto';
+import { CopyRunDto, CreateRunDto, SaveRowsDto, SoeImportDto, UpdateRunDto } from './exam-runs.dto';
 import { ExamRunsService } from './exam-runs.service';
 
 const by = (u: IJwtStaffPayload) => u?.username || String(u?.sub ?? 'system');
@@ -33,6 +33,20 @@ export class ExamRunsController {
   @RequireAction('school-setup.exams#view')
   async treeRuns(@Param('treeId', ParseIntPipe) treeId: number) {
     return { success: true, data: await this.runs.treeRuns(treeId) };
+  }
+
+  /** TAFSD-768: what importing the year's SOE schedules would create. Writes nothing. */
+  @Get('soe-import')
+  @RequireAction('school-setup.exams#view')
+  async soeImportPreview(@Query('year') year?: string, @Query('fill') fill?: string) {
+    return { success: true, data: await this.runs.soeImportPreview(year, fill === '1' || fill === 'true') };
+  }
+
+  /** TAFSD-768: create Draft runs from the chosen SOE schedules. */
+  @Post('soe-import')
+  @RequireAction('school-setup.exams#runs.manage')
+  async soeImport(@Body() dto: SoeImportDto, @CurrentUser() u: IJwtStaffPayload) {
+    return { success: true, data: await this.runs.soeImport(dto, by(u)) };
   }
 
   @Post()

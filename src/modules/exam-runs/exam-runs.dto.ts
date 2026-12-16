@@ -105,3 +105,22 @@ export class CopyRunDto {
   @IsInt({ each: true })
   tree_ids: number[];
 }
+
+/** TAFSD-768: import Draft runs from these SOE schedules. */
+export class SoeImportDto {
+  @IsOptional()
+  @IsString()
+  @Matches(/^\d{4}-\d{4}$/)
+  academic_year?: string;
+
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(100)
+  @IsInt({ each: true })
+  schedule_ids: number[];
+
+  /** Also add the subjects and paper parts the SOE shows are missing (proposeFill). */
+  @IsOptional()
+  @IsBoolean()
+  fill_subjects?: boolean;
+}
