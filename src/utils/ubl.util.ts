@@ -1,10 +1,11 @@
 import { toMeezanVoucherNumber } from './meezan.util';
 
 /**
- * Placeholder 1Bill biller prefix until UBL issues the real one (TAFSD-294).
- * Override with UBL_1BILL_PREFIX once known — it must be exactly 10 digits.
+ * TAFS's 1Bill biller prefix, issued by UBL on 16 Dec 2026 (TAFSD-773). It
+ * replaces the placeholder 1000000000 used until then (TAFSD-294).
+ * UBL_1BILL_PREFIX overrides it; an override must be exactly 10 digits.
  */
-export const UBL_1BILL_PREFIX_PLACEHOLDER = '1000000000';
+export const UBL_1BILL_PREFIX_DEFAULT = '1110012265';
 
 /**
  * Width every CC is written in for UBL: zero-padded to 5 digits (8088 → 08088),
@@ -80,7 +81,7 @@ export function voucherNumberFor(voucherId: number, date: Date, bankName?: strin
 
 export function ubl1BillPrefix(): string {
     const configured = (process.env.UBL_1BILL_PREFIX ?? '').trim();
-    return /^\d{10}$/.test(configured) ? configured : UBL_1BILL_PREFIX_PLACEHOLDER;
+    return /^\d{10}$/.test(configured) ? configured : UBL_1BILL_PREFIX_DEFAULT;
 }
 
 /** 1Bill consumer number for a student: [10-digit prefix][CC zero-padded to 5] = 15 digits. */
@@ -88,18 +89,13 @@ export function ubl1BillConsumerNumber(cc: number | string): string {
     return `${ubl1BillPrefix()}${ublCc(cc)}`;
 }
 
-/** True once UBL's real 10-digit 1Bill prefix is set in UBL_1BILL_PREFIX. */
-export function ubl1BillPrefixConfigured(): boolean {
-    return /^\d{10}$/.test((process.env.UBL_1BILL_PREFIX ?? '').trim());
-}
-
 /**
- * The 1Bill consumer number as printed on a UBL voucher (TAFSD-715). Until UBL
- * issues the real prefix, the prefix prints as ten Xs so nobody pays against the
- * placeholder: XXXXXXXXXX08088.
+ * The 1Bill consumer number as printed on a UBL voucher (TAFSD-715). It printed
+ * ten Xs for the prefix until UBL issued the real one; it is now the full
+ * number (TAFSD-773).
  */
 export function ubl1BillPrintedConsumerNumber(cc: number | string): string {
-    return ubl1BillPrefixConfigured() ? ubl1BillConsumerNumber(cc) : `${'X'.repeat(10)}${ublCc(cc)}`;
+    return ubl1BillConsumerNumber(cc);
 }
 
 /** Full bank name printed on UBL vouchers, as UBL asked for it (TAFSD-708). */

@@ -61,17 +61,20 @@ describe('ubl.util', () => {
     });
 
     it('tells a 15-digit 1Bill number from a CC', () => {
-        expect(isUbl1BillConsumerNumber('100000000008088')).toBe(true);
+        expect(isUbl1BillConsumerNumber('111001226508088')).toBe(true);
+        expect(isUbl1BillConsumerNumber('100000000008088')).toBe(false); // the old placeholder
         expect(isUbl1BillConsumerNumber('08088')).toBe(false);
         expect(isUbl1BillConsumerNumber('8088')).toBe(false);
         expect(isUbl1BillConsumerNumber('200000000008088')).toBe(false);
     });
 
-    it('falls back to the placeholder prefix until a real 10-digit one is set', () => {
+    it('uses the prefix UBL issued (1110012265) unless a valid 10-digit override is set (TAFSD-773)', () => {
         process.env.UBL_1BILL_PREFIX = '';
-        expect(ubl1BillConsumerNumber(8088)).toBe('100000000008088');
+        expect(ubl1BillConsumerNumber(8088)).toBe('111001226508088');
         process.env.UBL_1BILL_PREFIX = '123';
-        expect(ubl1BillConsumerNumber(8088)).toBe('100000000008088');
+        expect(ubl1BillConsumerNumber(8088)).toBe('111001226508088');
+        expect(ccFromUblConsumerNumber('111001226508088')).toBe(8088);
+        expect(ccFromUblConsumerNumber('100000000008088')).toBeNull(); // the old placeholder
     });
 });
 
@@ -132,7 +135,7 @@ describe('UblService', () => {
 
     it('quotes a 1Bill number the bill + slab charge and a CC the plain amount', async () => {
         const { svc } = build();
-        const onebill: any = await svc.billInquiry({ consumer_number: '100000000008088' });
+        const onebill: any = await svc.billInquiry({ consumer_number: '111001226508088' });
         const cc: any = await svc.billInquiry({ consumer_number: '8088' });
         expect(onebill.response_code).toBe('00');
         expect(onebill.cc).toBe('08088');
@@ -168,7 +171,7 @@ describe('UblService', () => {
     });
 
     const pay = (over: Record<string, unknown> = {}) => ({
-        consumer_number: '100000000008088',
+        consumer_number: '111001226508088',
         channel: 'ONEBILL' as const,
         payment_method: 'ACCOUNT_TRANSFER' as const,
         amount: 90053,
@@ -222,7 +225,7 @@ describe('UblService', () => {
         const data = prisma.ubl_transactions.create.mock.calls[0][0].data;
         expect(data).toMatchObject({
             transaction_id: 'T1',
-            consumer_number: '100000000008088',
+            consumer_number: '111001226508088',
             student_id: 8088,
             voucher_id: 500,
             channel: 'ONEBILL',
@@ -471,7 +474,7 @@ describe('UblService', () => {
                 voucher_type: 'EXTRACURRICULAR',
                 voucher_number: 'EC-1026-31',
                 billing_month: 'SCOUTS (OCT 26)',
-                onebill_consumer_number: '100000000008088',
+                onebill_consumer_number: '111001226508088',
                 amount_within_due_date: 3000,
                 amount_after_due_date: 3000,
                 amount_payable: 3000,
@@ -497,7 +500,7 @@ describe('UblService', () => {
 
         it('takes a 1Bill number to EC too, quoting the voucher + the 1Bill charge', async () => {
             const { svc } = build(voucher({ status: 'PAID' }), null, null, ec());
-            const res: any = await svc.billInquiry({ consumer_number: '100000000008088' });
+            const res: any = await svc.billInquiry({ consumer_number: '111001226508088' });
             expect(res).toMatchObject({
                 response_code: '00',
                 voucher_type: 'EXTRACURRICULAR',
@@ -510,7 +513,7 @@ describe('UblService', () => {
 
         it('keeps a 1Bill number on a pending school-fee voucher', async () => {
             const { svc, ecUbl } = build(voucher(), null, null, ec());
-            const res: any = await svc.billInquiry({ consumer_number: '100000000008088' });
+            const res: any = await svc.billInquiry({ consumer_number: '111001226508088' });
             expect(res.voucher_type).toBe('SCHOOL_FEE');
             expect(ecUbl.next).not.toHaveBeenCalled();
         });

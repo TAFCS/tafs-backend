@@ -48,13 +48,13 @@ UBL settlement statements are reconciled under Financial Reports $\rightarrow$ U
 \textbf{Sent as} & \textbf{Format} & \textbf{Amount quoted} \\
 \midrule
 Up to 5 digits & The student's CC, leading zeros optional (\texttt{8088} = \texttt{08088}) & The voucher amount \\
-15 digits & 10-digit TAFS 1Bill prefix + CC zero-padded to 5 (\texttt{100000000008088}) & The voucher amount + the 1Bill charge \\
+15 digits & 10-digit TAFS 1Bill prefix + CC zero-padded to 5 (\texttt{111001226508088}) & The voucher amount + the 1Bill charge \\
 \bottomrule
 \end{tabularx}
 \end{center}
 \begin{itemize}[nosep]
-  \item Until \texttt{UBL\_1BILL\_PREFIX} is set to the prefix UBL issues, the prefix is the placeholder
-        \texttt{1000000000}. Changing it changes every student's 1Bill number.
+  \item TAFS's 1Bill prefix is \texttt{1110012265}, issued by UBL on 16 December 2026. Numbers on the earlier test
+        placeholder \texttt{1000000000} no longer resolve.
   \item Any other length, a 15-digit number with another prefix, or CC 0 returns code \texttt{01}.
   \item More than 20 digits, or anything that is not digits, is a malformed request (HTTP 400).
 \end{itemize}
@@ -224,7 +224,7 @@ X-UBL-Password: <issued by TAFS>
   "response_code": "00",
   "response_desc": "Success",
   "consumer_number": "08088",
-  "onebill_consumer_number": "100000000008088",
+  "onebill_consumer_number": "111001226508088",
   "cc": "08088",
   "student_name": "<student name>",
   "gr_number": "7001",
@@ -249,7 +249,7 @@ X-UBL-Password: <issued by TAFS>
 \begin{lstlisting}
 {
   "response_code": "00",
-  "consumer_number": "100000000008088",
+  "consumer_number": "111001226508088",
   "voucher_status": "UNPAID",
   "amount_within_due_date": 90053,
   "amount_after_due_date": 91053,
@@ -330,7 +330,7 @@ Optional fields sent as \texttt{"\{\}"}, \texttt{""} or \texttt{null} are treate
 \begin{lstlisting}
 POST /api/v1/ubl/bill-payment
 {
-  "consumer_number": "100000000008088",
+  "consumer_number": "111001226508088",
   "amount": 90053,
   "payment_method": "ONEBILL",
   "transaction_id": "UBL20261005110000123",
@@ -436,7 +436,7 @@ Their payments post real deposits, so they must land only on these students.
 \end{tabularx}
 \end{center}
 \begin{itemize}[nosep]
-  \item 1Bill test numbers are \texttt{1000000000} + the CC padded to 5 (\texttt{100000000000044}).
+  \item 1Bill test numbers are \texttt{1110012265} + the CC padded to 5 (\texttt{111001226500044}).
   \item CC 5 is TAFS's own reconciliation test payment, not one of UBL's cases.
   \item States change as UBL pays. TAFS reverses \texttt{payment\_method = ubl} deposits on these students on request
         and at the end of testing, latest first. That removes them from TAFS only; it does not return the money at the
@@ -460,8 +460,8 @@ gaps, now covered above:
         that no longer exists.
   \item \texttt{transaction\_datetime} also accepts \texttt{YYYYMMDDHHmm} (no seconds).
   \item The inquiry still accepts, and ignores, an optional \texttt{channel} parameter.
-  \item Until \texttt{UBL\_1BILL\_PREFIX} is set, 1Bill numbers use the placeholder prefix \texttt{1000000000}. UBL had
-        not issued the production prefix as of 23 November 2026.
+  \item New (16 December 2026): 1Bill numbers, including \texttt{onebill\_consumer\_number} in the inquiry reply, use
+        the production prefix \texttt{1110012265} UBL issued, in place of the placeholder \texttt{1000000000}.
 \end{itemize}
 
 \end{document}

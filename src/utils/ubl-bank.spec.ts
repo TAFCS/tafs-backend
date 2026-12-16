@@ -25,9 +25,9 @@ describe('ubl1BillPrintedConsumerNumber', () => {
     else process.env.UBL_1BILL_PREFIX = saved;
   });
 
-  it('prints Xs for the prefix until the real one is configured', () => {
+  it('prints the full number with the prefix UBL issued (TAFSD-773)', () => {
     delete process.env.UBL_1BILL_PREFIX;
-    expect(ubl1BillPrintedConsumerNumber(5006)).toBe('XXXXXXXXXX05006');
+    expect(ubl1BillPrintedConsumerNumber(5006)).toBe('111001226505006');
   });
 
   it('prints the real number once UBL_1BILL_PREFIX is set', () => {

@@ -1,7 +1,7 @@
 import { UBL_RESPONSE } from '../../ubl/ubl.service';
 import { UBL_PAYMENT_METHODS, UBL_ONEBILL_METHOD } from '../../ubl/dto/ubl-bill.dto';
 import { DEFAULT_UBL_RATE_LIMIT_PER_MINUTE } from '../../ubl/ubl-access';
-import { UBL_1BILL_CHARGE_SLABS, UBL_1BILL_PREFIX_PLACEHOLDER, ubl1BillCharge } from '../../../utils/ubl.util';
+import { UBL_1BILL_CHARGE_SLABS, UBL_1BILL_PREFIX_DEFAULT, ubl1BillCharge } from '../../../utils/ubl.util';
 import type { ApiDoc } from '../api-docs.types';
 
 /**
@@ -110,13 +110,13 @@ export const UBL_DOC: ApiDoc = {
           head: ['Sent as', 'Format', 'Amount quoted'],
           rows: [
             ['Up to 5 digits', 'The student\'s CC, leading zeros optional (`8088` = `08088`)', 'The voucher amount'],
-            ['15 digits', '10-digit TAFS 1Bill prefix + CC zero-padded to 5 (`100000000008088`)', 'The voucher amount + the 1Bill charge'],
+            ['15 digits', '10-digit TAFS 1Bill prefix + CC zero-padded to 5 (`111001226508088`)', 'The voucher amount + the 1Bill charge'],
           ],
         },
         {
           type: 'list',
           items: [
-            `Until \`UBL_1BILL_PREFIX\` is set to the prefix UBL issues, the prefix is the placeholder \`${UBL_1BILL_PREFIX_PLACEHOLDER}\`. Changing it changes every student\'s 1Bill number.`,
+            `TAFS's 1Bill prefix is \`${UBL_1BILL_PREFIX_DEFAULT}\`, issued by UBL on 16 Dec 2026. Numbers on the earlier test placeholder \`1000000000\` no longer resolve.`,
             'Any other length, a 15-digit number with another prefix, or CC 0 returns code `01`.',
             'More than 20 digits, or anything that is not digits, is a malformed request (HTTP 400).',
           ],
@@ -273,12 +273,12 @@ export const UBL_DOC: ApiDoc = {
         {
           type: 'code',
           title: 'CC, after the due date',
-          code: 'GET /api/v1/ubl/bill-inquiry?consumer_number=08088\nX-UBL-User: <issued by TAFS>\nX-UBL-Password: <issued by TAFS>\n\n{\n  "response_code": "00",\n  "response_desc": "Success",\n  "consumer_number": "08088",\n  "onebill_consumer_number": "100000000008088",\n  "cc": "08088",\n  "student_name": "<student name>",\n  "gr_number": "7001",\n  "campus": "Gulistan-e-Jauhar Campus",\n  "class": "AS",\n  "voucher_number": "12461",\n  "billing_month": "OCT 26",\n  "voucher_status": "OVERDUE",\n  "issue_date": "20261001",\n  "due_date": "20261010",\n  "validity_date": "20261020",\n  "currency": "PKR",\n  "amount_within_due_date": 90000,\n  "amount_after_due_date": 91000,\n  "late_fee": 1000,\n  "channel_fee": 0,\n  "amount_payable": 91000\n}',
+          code: 'GET /api/v1/ubl/bill-inquiry?consumer_number=08088\nX-UBL-User: <issued by TAFS>\nX-UBL-Password: <issued by TAFS>\n\n{\n  "response_code": "00",\n  "response_desc": "Success",\n  "consumer_number": "08088",\n  "onebill_consumer_number": "111001226508088",\n  "cc": "08088",\n  "student_name": "<student name>",\n  "gr_number": "7001",\n  "campus": "Gulistan-e-Jauhar Campus",\n  "class": "AS",\n  "voucher_number": "12461",\n  "billing_month": "OCT 26",\n  "voucher_status": "OVERDUE",\n  "issue_date": "20261001",\n  "due_date": "20261010",\n  "validity_date": "20261020",\n  "currency": "PKR",\n  "amount_within_due_date": 90000,\n  "amount_after_due_date": 91000,\n  "late_fee": 1000,\n  "channel_fee": 0,\n  "amount_payable": 91000\n}',
         },
         {
           type: 'code',
           title: '1Bill number, before the due date (fields as above, amounts differ)',
-          code: '{\n  "response_code": "00",\n  "consumer_number": "100000000008088",\n  "voucher_status": "UNPAID",\n  "amount_within_due_date": 90053,\n  "amount_after_due_date": 91053,\n  "late_fee": 1000,\n  "channel_fee": 53,\n  "amount_payable": 90053,\n  …\n}',
+          code: '{\n  "response_code": "00",\n  "consumer_number": "111001226508088",\n  "voucher_status": "UNPAID",\n  "amount_within_due_date": 90053,\n  "amount_after_due_date": 91053,\n  "late_fee": 1000,\n  "channel_fee": 53,\n  "amount_payable": 90053,\n  …\n}',
         },
         {
           type: 'code',
@@ -324,7 +324,7 @@ export const UBL_DOC: ApiDoc = {
         {
           type: 'code',
           title: '1Bill payment',
-          code: 'POST /api/v1/ubl/bill-payment\n{\n  "consumer_number": "100000000008088",\n  "amount": 90053,\n  "payment_method": "ONEBILL",\n  "transaction_id": "UBL20261005110000123",\n  "transaction_datetime": "2026-10-05T11:00:00+05:00",\n  "voucher_number": "12461",\n  "payer_bank_code": "HBL",\n  "payer_bank_name": "Habib Bank Limited"\n}\n\n{\n  "response_code": "00",\n  "response_desc": "Success",\n  "transaction_id": "UBL20261005110000123",\n  "tafs_receipt_id": "48215",\n  "voucher_number": "12461",\n  "amount_booked": 90000,\n  "channel_fee": 53\n}',
+          code: 'POST /api/v1/ubl/bill-payment\n{\n  "consumer_number": "111001226508088",\n  "amount": 90053,\n  "payment_method": "ONEBILL",\n  "transaction_id": "UBL20261005110000123",\n  "transaction_datetime": "2026-10-05T11:00:00+05:00",\n  "voucher_number": "12461",\n  "payer_bank_code": "HBL",\n  "payer_bank_name": "Habib Bank Limited"\n}\n\n{\n  "response_code": "00",\n  "response_desc": "Success",\n  "transaction_id": "UBL20261005110000123",\n  "tafs_receipt_id": "48215",\n  "voucher_number": "12461",\n  "amount_booked": 90000,\n  "channel_fee": 53\n}',
         },
         {
           type: 'code',
@@ -396,7 +396,7 @@ export const UBL_DOC: ApiDoc = {
         {
           type: 'list',
           items: [
-            `1Bill test numbers are \`${UBL_1BILL_PREFIX_PLACEHOLDER}\` + the CC padded to 5 (\`${UBL_1BILL_PREFIX_PLACEHOLDER}00044\`).`,
+            `1Bill test numbers are \`${UBL_1BILL_PREFIX_DEFAULT}\` + the CC padded to 5 (\`${UBL_1BILL_PREFIX_DEFAULT}00044\`).`,
             'CC 5 is TAFS\'s own reconciliation test payment, not one of UBL\'s cases.',
             'States change as UBL pays. TAFS reverses `payment_method = ubl` deposits on these students on request and at the end of testing, latest first. That removes them from TAFS only; it does not return the money at the bank.',
             'The test credentials and full scenarios are in the separate test data document sent to UBL. They are not reproduced here.',
@@ -420,7 +420,7 @@ export const UBL_DOC: ApiDoc = {
             '`transaction_datetime` also accepts `YYYYMMDDHHmm` (no seconds).',
             'The inquiry still accepts, and ignores, an optional `channel` parameter.',
             'New (8 Dec 2026): a CC or 1Bill number whose school fees are clear is shown the student\'s next extracurricular voucher, and the inquiry reply carries `voucher_type`.',
-            `Until \`UBL_1BILL_PREFIX\` is set, 1Bill numbers use the placeholder prefix \`${UBL_1BILL_PREFIX_PLACEHOLDER}\`. UBL had not issued the production prefix as of 23 Nov 2026.`,
+            `New (16 Dec 2026): 1Bill numbers, including \`onebill_consumer_number\` in the inquiry reply, use the production prefix \`${UBL_1BILL_PREFIX_DEFAULT}\` UBL issued, in place of the placeholder \`1000000000\`.`,
           ],
         },
       ],
