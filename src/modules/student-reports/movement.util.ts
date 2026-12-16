@@ -26,8 +26,19 @@ export type DepartureType = (typeof DEPARTURE_TYPES)[number];
 /** The most columns one grid has: three sessions of months, or twenty sessions. */
 export const MAX_PERIODS = 36;
 
+/** TAFSD-734: every student action At a Glance counts; this report uses ADMITTED and the departures. */
+export type MovementEventType =
+  | 'ADMITTED'
+  | 'SOFT_ADMISSION'
+  | 'ENROLLED'
+  | 'READMITTED'
+  | 'REINSTATED'
+  | 'TRANSFERRED'
+  | 'PROMOTED'
+  | DepartureType;
+
 export interface MovementEvent {
-  type: 'ADMITTED' | DepartureType;
+  type: MovementEventType;
   /** YYYY-MM-DD (Pakistan time). */
   date: string;
   cc: number;
@@ -46,6 +57,8 @@ export interface MovementEvent {
   status: string;
   /** The reason given when they left, if any. */
   note: string | null;
+  /** TAFSD-734: recorded in bulk when history began, not on the day it happened. */
+  bulk?: boolean;
 }
 
 export interface MovementOptions {

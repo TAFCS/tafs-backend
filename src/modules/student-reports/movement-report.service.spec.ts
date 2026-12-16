@@ -61,6 +61,79 @@ const LEFT = [
   }),
 ];
 
+// TAFSD-734: an enrolment recorded in bulk when history began, a promotion.
+const HISTORY = [
+  period({
+    student_cc: 5,
+    change_type: 'ENROLLED',
+    changed_by: null,
+    section_id: 7,
+    valid_from: new Date('2026-08-12T06:00:00Z'),
+    valid_to: null,
+    notes: null,
+    students: { full_name: 'Enrolled', gr_number: '500', status: 'ENROLLED' },
+  }),
+  period({
+    student_cc: 6,
+    change_type: 'PROMOTED',
+    changed_by: 'hassan',
+    campus_id: 2,
+    campuses: { campus_name: 'North Nazimabad' },
+    section_id: null,
+    sections: null,
+    valid_from: new Date('2026-08-13T06:00:00Z'),
+    valid_to: null,
+    notes: null,
+    students: { full_name: 'Promoted', gr_number: '600', status: 'ENROLLED' },
+  }),
+];
+// TAFSD-734: Form #1 registrations. 8 is a real soft admission; 9 was a
+// legacy enrolment; 10 was admitted long before the form (an import).
+const placement = {
+  campus_id: 1,
+  class_id: 1,
+  section_id: null,
+  campuses: CAMPUS,
+  classes: { description: 'PN', segment_id: null },
+  sections: null,
+  student_progression_periods: [],
+};
+const APPLICATIONS = [
+  {
+    application_date: new Date('2026-08-14T05:00:00Z'),
+    students: {
+      cc: 8,
+      full_name: 'Applicant',
+      gr_number: null,
+      status: 'SOFT_ADMISSION',
+      doa: null,
+      ...placement,
+    },
+  },
+  {
+    application_date: new Date('2026-08-14T05:00:00Z'),
+    students: {
+      cc: 9,
+      full_name: 'Legacy',
+      gr_number: '900',
+      status: 'ENROLLED',
+      doa: new Date('2026-08-14T00:00:00Z'),
+      ...placement,
+    },
+  },
+  {
+    application_date: new Date('2026-08-14T05:00:00Z'),
+    students: {
+      cc: 10,
+      full_name: 'Imported',
+      gr_number: '1000',
+      status: 'ENROLLED',
+      doa: new Date('2019-08-01T00:00:00Z'),
+      ...placement,
+    },
+  },
+];
+
 function service(extra: typeof STUDENTS = []) {
   const prisma = {
     students: {
@@ -78,25 +151,42 @@ function service(extra: typeof STUDENTS = []) {
       ),
     },
     student_progression_periods: {
-      findMany: jest.fn((args: { where: { change_type: unknown } }) =>
-        Promise.resolve(
-          args.where.change_type === 'REINSTATED'
-            ? [{ student_cc: 4, valid_from: new Date('2026-09-12T06:00:00Z') }]
-            : LEFT,
-        ),
+      findMany: jest.fn(
+        (args: { where: { change_type: string | { in: string[] } } }) => {
+          const ct = args.where.change_type;
+          if (ct === 'REINSTATED')
+            return Promise.resolve([
+              { student_cc: 4, valid_from: new Date('2026-09-12T06:00:00Z') },
+            ]);
+          const types = typeof ct === 'string' ? [ct] : ct.in;
+          return Promise.resolve(
+            [...LEFT, ...HISTORY].filter((p) =>
+              types.includes(
+                (p as unknown as { change_type: string }).change_type,
+              ),
+            ),
+          );
+        },
       ),
       aggregate: jest.fn().mockResolvedValue({
         _min: { valid_from: new Date('2026-05-29T06:00:00Z') },
       }),
     },
     campuses: {
-      findMany: jest
-        .fn()
-        .mockResolvedValue([
-          { campus_name: 'Gulistan-e-Jauhar Campus', campus_code: 'GEJ' },
-        ]),
+      findMany: jest.fn().mockResolvedValue([
+        {
+          id: 1,
+          campus_name: 'Gulistan-e-Jauhar Campus',
+          campus_code: 'GEJ',
+        },
+      ]),
     },
     classes: { findMany: jest.fn().mockResolvedValue([]) },
+    sections: { findMany: jest.fn().mockResolvedValue([]) },
+    student_admissions: { findMany: jest.fn().mockResolvedValue(APPLICATIONS) },
+    audit_logs: {
+      findMany: jest.fn().mockResolvedValue([{ student_id: 9 }]),
+    },
     campus_classes: {
       findMany: jest.fn().mockResolvedValue([
         { campus_id: 1, class_id: 3, classes: { description: 'Class 3' } },
@@ -224,7 +314,7 @@ describe('TAFSD-453: MovementReportService', () => {
 describe('TAFSD-730: Admissions at a Glance', () => {
   it('counts admissions by day and class, every class a column', async () => {
     const g = await service().glance(
-      { from: '2018-08-01', to: '2026-10-31' },
+      { from: '2018-08-01', to: '2026-10-31', action: ['ADMITTED'] },
       user,
     );
     expect(g.columns.map((c) => c.label)).toEqual([
@@ -245,6 +335,7 @@ describe('TAFSD-730: Admissions at a Glance', () => {
       {
         from: '2026-08-01',
         to: '2026-10-31',
+        action: ['ADMITTED'],
         row: 'd:2026-08-12',
         column: 'k:3',
       },
@@ -255,7 +346,7 @@ describe('TAFSD-730: Admissions at a Glance', () => {
 
   it('exports the register in the school format', async () => {
     const file = await service().exportGlance(
-      { from: '2026-08-01', to: '2026-10-31' },
+      { from: '2026-08-01', to: '2026-10-31', action: ['ADMITTED'] },
       user,
     );
     expect(file.filename).toMatch(
@@ -297,7 +388,10 @@ describe('TAFSD-730: Admissions at a Glance', () => {
           }),
         ],
       },
-    ]).exportGlance({ from: '2026-08-01', to: '2026-10-31' }, user);
+    ]).exportGlance(
+      { from: '2026-08-01', to: '2026-10-31', action: ['ADMITTED'] },
+      user,
+    );
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.load(file.buffer as any);
     const sheetText = (i: number) => {
@@ -325,5 +419,92 @@ describe('TAFSD-730: Admissions at a Glance', () => {
     expect(sheetText(2)).toContain('NORTH NAZIMABAD CAMPUS');
     expect(sheetText(2)).not.toContain('PN');
     expect(sheetText(2)).toContain('12-08-2026 | WED | 1 | 1');
+  });
+});
+
+describe('TAFSD-734: At a Glance for every student action', () => {
+  const range = { from: '2026-08-01', to: '2026-10-31' };
+
+  it('counts every action when none is chosen, a departure undone by reinstatement left out', async () => {
+    const g = await service().glance(range, user);
+    expect(g.rows.map((r) => [r.date, r.total])).toEqual([
+      ['2026-08-12', 2], // admitted 1, enrolled 5
+      ['2026-08-13', 1], // promoted 6
+      ['2026-08-14', 1], // soft admission 8 only
+      ['2026-09-10', 1], // left 3 (4 was reinstated)
+    ]);
+    expect(g.totals.total).toBe(5);
+    expect(g.actions).toHaveLength(10);
+  });
+
+  it('counts only the actions chosen, several at once', async () => {
+    const g = await service().glance(
+      { ...range, action: ['LEFT', 'PROMOTED'] },
+      user,
+    );
+    expect(g.rows.map((r) => r.date)).toEqual(['2026-08-13', '2026-09-10']);
+    const r = await service().glanceStudents(
+      { ...range, action: ['LEFT', 'PROMOTED'] },
+      user,
+    );
+    expect(r.items.map((i) => [i.cc, i.type_label])).toEqual([
+      [6, 'Promoted'],
+      [3, 'Left'],
+    ]);
+  });
+
+  it('soft admissions leave out legacy students and students admitted before the form', async () => {
+    const r = await service().glanceStudents(
+      { ...range, action: ['SOFT_ADMISSION'] },
+      user,
+    );
+    expect(r.items.map((i) => [i.cc, i.date, i.class_name])).toEqual([
+      [8, '2026-08-14', 'PN'],
+    ]);
+  });
+
+  it('says when history was recorded in bulk', async () => {
+    const g = await service().glance({ ...range, action: ['ENROLLED'] }, user);
+    expect(g.totals.total).toBe(1);
+    expect(g.notes.join(' ')).toMatch(/1 was recorded in bulk .*12-08-2026/);
+  });
+
+  it('switches the columns to class and section, or to campus', async () => {
+    const bySection = await service().glance(
+      { ...range, action: ['ENROLLED', 'PROMOTED'], columns: 'section' },
+      user,
+    );
+    expect(bySection.columns).toEqual([
+      { key: 's:3:7', label: 'A', group: 'Class 3' },
+      { key: 's:3:none', label: 'No section', group: 'Class 3' },
+    ]);
+    const byCampus = await service().glance(
+      { ...range, action: ['ENROLLED', 'PROMOTED'], columns: 'campus' },
+      user,
+    );
+    expect(byCampus.columns.map((c) => c.label)).toEqual([
+      'Gulistan-e-Jauhar Campus',
+      'North Nazimabad',
+    ]);
+    expect(byCampus.totals.counts).toEqual({ 'c:1': 1, 'c:2': 1 });
+  });
+
+  it('filters by section', async () => {
+    const g = await service().glance(
+      { ...range, action: ['ENROLLED', 'PROMOTED'], section_id: [7] },
+      user,
+    );
+    expect(g.totals.total).toBe(1);
+  });
+
+  it('names the export after the one action chosen', async () => {
+    const file = await service().exportGlance(
+      { ...range, action: ['LEFT'], columns: 'campus' },
+      user,
+    );
+    expect(file.filename).toMatch(/^left-at-a-glance-2026-08-01-to-2026-10-31/);
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(file.buffer as any);
+    expect(wb.worksheets.map((w) => w.name)).toEqual(['All Campuses']);
   });
 });

@@ -22,6 +22,12 @@ import {
   type MovementPeriod,
   type MovementRows,
 } from '../movement.util';
+import {
+  GLANCE_ACTIONS,
+  GLANCE_COLUMNS,
+  type GlanceAction,
+  type GlanceColumns,
+} from '../glance.util';
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -98,7 +104,7 @@ export class ExportMovementQueryDto extends MovementQueryDto {
   part?: 'summary' | 'list';
 }
 
-/** TAFSD-730: Admissions at a Glance, days by classes. */
+/** TAFSD-730 / TAFSD-734: At a Glance, days by classes (or sections, or campuses). */
 export class GlanceQueryDto {
   @IsOptional()
   @Transform(toNumberArray)
@@ -111,6 +117,25 @@ export class GlanceQueryDto {
   @IsArray()
   @IsInt({ each: true })
   class_id?: number[];
+
+  /** TAFSD-734. */
+  @IsOptional()
+  @Transform(toNumberArray)
+  @IsArray()
+  @IsInt({ each: true })
+  section_id?: number[];
+
+  /** TAFSD-734: the actions counted. Omitted: every action. */
+  @IsOptional()
+  @Transform(toStringArray)
+  @IsArray()
+  @IsIn([...GLANCE_ACTIONS], { each: true })
+  action?: GlanceAction[];
+
+  /** TAFSD-734: what the columns are. Omitted: classes. */
+  @IsOptional()
+  @IsIn([...GLANCE_COLUMNS])
+  columns?: GlanceColumns;
 
   /** YYYY-MM-DD. Omitted: the start of this session. */
   @IsOptional()
@@ -130,10 +155,10 @@ export class GlanceCellQueryDto extends GlanceQueryDto {
   @MaxLength(20)
   row?: string;
 
-  /** "k:3", or "k:none". */
+  /** "k:3" / "k:none" (class), "s:3:7" / "s:3:none" (section), "c:2" / "c:none" (campus). */
   @IsOptional()
   @IsString()
-  @MaxLength(20)
+  @MaxLength(30)
   column?: string;
 }
 

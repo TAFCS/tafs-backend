@@ -34,10 +34,15 @@ import {
   type MovementOptions,
 } from './movement.util';
 import {
-  admissionInGlanceCell,
+  GLANCE_ACTION_LABEL,
   buildGlanceGrid,
+  eventInGlanceCell,
+  glanceActions,
   weekday,
+  type GlanceAction,
+  type GlanceCampus,
   type GlanceClass,
+  type GlanceColumns,
 } from './glance.util';
 import type {
   ExportGlanceQueryDto,
@@ -51,14 +56,27 @@ import type {
 /** An admission's class is the first one on record, if recorded within this many days of the date of admission. */
 const ADMISSION_CLASS_WINDOW_DAYS = 120;
 const CELL_STUDENT_CAP = 1000;
+const GLANCE_ACTION_COUNT = Object.keys(GLANCE_ACTION_LABEL).length;
 const PDF_LIST_CAP = 2_000;
 
-const TYPE_LABEL: Record<MovementEvent['type'], string> = {
-  ADMITTED: 'Admitted',
-  LEFT: 'Left',
-  EXPELLED: 'Expelled',
-  GRADUATED: 'Graduated',
-};
+const TYPE_LABEL: Record<MovementEvent['type'], string> = GLANCE_ACTION_LABEL;
+
+/** TAFSD-734: the actions read from student history (a period opened with that change). */
+const HISTORY_ACTIONS = [
+  'ENROLLED',
+  'READMITTED',
+  'REINSTATED',
+  'TRANSFERRED',
+  'PROMOTED',
+  'LEFT',
+  'EXPELLED',
+  'GRADUATED',
+] as const satisfies readonly GlanceAction[];
+type HistoryAction = (typeof HISTORY_ACTIONS)[number];
+
+/** History written in bulk when it began: no one recorded it, or the backfill did. */
+const isBulk = (changedBy: string | null) =>
+  !changedBy || changedBy === 'system-backfill';
 
 const pktDate = (d: Date) =>
   new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Karachi' }).format(d);
@@ -112,6 +130,7 @@ function glanceSheet(
         key: c.key,
         width: 6,
         total: true,
+        group: c.group?.toUpperCase(),
       })),
       { header: 'TOTAL', key: 'total', width: 7, total: true },
     ],
@@ -238,15 +257,14 @@ export class MovementReportService {
     );
   }
 
-  // ─── Admissions at a Glance (TAFSD-730) ─────────────────────────────────────
+  // ─── At a Glance (TAFSD-730, TAFSD-734) ─────────────────────────────────────
 
   async glance(query: GlanceQueryDto, user: IJwtStaffPayload) {
-    const { opts, events, notes } = await this.loadGlance(query, user);
+    const { opts, events, notes, actions } = await this.loadGlance(query, user);
     return {
-      ...buildGlanceGrid(
-        events,
-        glanceClassesOf(await this.glanceLinks(query)),
-      ),
+      ...buildGlanceGrid(events, await this.glanceLayout(query)),
+      actions,
+      columns_by: query.columns ?? 'class',
       from: opts.from,
       to: opts.to,
       notes,
@@ -256,7 +274,7 @@ export class MovementReportService {
   async glanceStudents(query: GlanceCellQueryDto, user: IJwtStaffPayload) {
     const { events } = await this.loadGlance(query, user);
     const hits = events
-      .filter((e) => admissionInGlanceCell(e, query))
+      .filter((e) => eventInGlanceCell(e, query, query.columns ?? 'class'))
       .sort(
         (a, b) =>
           a.date.localeCompare(b.date) ||
@@ -275,48 +293,32 @@ export class MovementReportService {
   /**
    * The register as a workbook: an "All Campuses" sheet (every campus chosen,
    * added together), then a sheet per campus with the classes that campus runs.
-   * With admissions at one campus only, just that campus's sheet.
+   * With actions at one campus only, just that campus's sheet. With campuses
+   * as the columns, the one sheet.
    */
   async exportGlance(query: ExportGlanceQueryDto, user: IJwtStaffPayload) {
-    const { opts, events, notes, today } = await this.loadGlance(query, user);
-    const title = 'ADMISSIONS AT A GLANCE';
-    const basename = `admissions-at-a-glance-${opts.from}-to-${opts.to}`;
+    const { opts, events, notes, today, actions } = await this.loadGlance(
+      query,
+      user,
+    );
+    const columnsBy = query.columns ?? 'class';
+    const one = actions.length === 1 ? actions[0] : null;
+    const title = one
+      ? `${(one === 'ADMITTED' ? 'ADMISSIONS' : TYPE_LABEL[one]).toUpperCase()} AT A GLANCE`
+      : 'STUDENTS AT A GLANCE';
+    const basename = `${title.toLowerCase().replace(/ /g, '-')}-${opts.from}-to-${opts.to}`;
     const workbook = new ExcelJS.Workbook();
     workbook.creator = 'The American Foundation School';
-    const links = await this.glanceLinks(query);
-    const grid = buildGlanceGrid(events, glanceClassesOf(links));
+    const layout = await this.glanceLayout(query);
+    const grid = buildGlanceGrid(events, layout);
     if (!grid.student_count) {
       writeEmptySheet(
         workbook,
-        'Admissions at a Glance',
-        'No admissions match the current filters.',
+        'At a Glance',
+        `No ${one ? TYPE_LABEL[one].toLowerCase() : 'student actions'} match the current filters.`,
       );
       return schoolWorkbookFile(workbook, query, basename, title);
     }
-
-    // One sheet per campus with admissions, A–Z.
-    const byCampus = new Map<number | null, MovementEvent[]>();
-    for (const e of events)
-      byCampus.set(e.campus_id, [...(byCampus.get(e.campus_id) ?? []), e]);
-    const tabs = await this.reports.campusTabs();
-    const campusSheets = [...byCampus]
-      .map(([campusId, list]) => ({
-        name: list[0].campus ?? 'No campus',
-        sheet: glanceSheet(
-          buildGlanceGrid(
-            list,
-            campusId == null ? [] : glanceClassesOf(links, campusId),
-          ),
-          '',
-          '',
-        ),
-      }))
-      .sort((a, b) => a.name.localeCompare(b.name))
-      .map(({ name, sheet }) => ({
-        ...sheet,
-        tab: tabs.get(name) ?? name.slice(0, 31),
-        campus: campusLine(name),
-      }));
 
     let allLine = 'ALL CAMPUSES';
     if (query.campus_id?.length) {
@@ -326,12 +328,50 @@ export class MovementReportService {
       });
       allLine = rows.map((r) => campusLine(r.campus_name)).join(', ');
     }
-    const sheets =
-      campusSheets.length > 1
-        ? [glanceSheet(grid, 'All Campuses', allLine), ...campusSheets]
-        : campusSheets;
 
-    const filterLines = ['ADMISSIONS BY DATE OF ADMISSION, DAY BY CLASS'];
+    let sheets: SchoolSheet[];
+    if (columnsBy === 'campus') {
+      sheets = [glanceSheet(grid, 'All Campuses', allLine)];
+    } else {
+      // One sheet per campus with actions, A–Z.
+      const byCampus = new Map<number | null, MovementEvent[]>();
+      for (const e of events)
+        byCampus.set(e.campus_id, [...(byCampus.get(e.campus_id) ?? []), e]);
+      const tabs = await this.reports.campusTabs();
+      const links = await this.glanceLinks(query);
+      const campusSheets = [...byCampus]
+        .map(([campusId, list]) => ({
+          name: list[0].campus ?? 'No campus',
+          sheet: glanceSheet(
+            buildGlanceGrid(list, {
+              columns: columnsBy,
+              classes: campusId == null ? [] : glanceClassesOf(links, campusId),
+            }),
+            '',
+            '',
+          ),
+        }))
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map(({ name, sheet }) => ({
+          ...sheet,
+          tab: tabs.get(name) ?? name.slice(0, 31),
+          campus: campusLine(name),
+        }));
+      sheets =
+        campusSheets.length > 1
+          ? [glanceSheet(grid, 'All Campuses', allLine), ...campusSheets]
+          : campusSheets;
+    }
+
+    const filterLines = [
+      `${actions.length === GLANCE_ACTION_COUNT ? 'EVERY STUDENT ACTION' : actions.map((a) => TYPE_LABEL[a].toUpperCase()).join(', ')}, BY DATE, DAY BY ${
+        columnsBy === 'campus'
+          ? 'CAMPUS'
+          : columnsBy === 'section'
+            ? 'CLASS AND SECTION'
+            : 'CLASS'
+      }`,
+    ];
     if (query.class_id?.length) {
       const rows = await this.prisma.classes.findMany({
         where: { id: { in: query.class_id } },
@@ -341,17 +381,27 @@ export class MovementReportService {
         `CLASS: ${rows.map((r) => r.description.toUpperCase()).join(', ')}`,
       );
     }
+    if (query.section_id?.length) {
+      const rows = await this.prisma.sections.findMany({
+        where: { id: { in: query.section_id } },
+        select: { description: true },
+      });
+      filterLines.unshift(
+        `SECTION: ${rows.map((r) => r.description.toUpperCase()).join(', ')}`,
+      );
+    }
 
+    const classes = new Map<number, string>();
+    for (const e of events)
+      if (e.class_id != null) classes.set(e.class_id, e.class_name ?? '');
     writeSchoolSheets(workbook, sheets, {
       reportTitle: title,
       heading: {
         ...defaulterSheetHeading(
-          grid.columns
-            .map((c) => ({
-              class_id: Number(c.key.slice(2)),
-              class_name: c.label,
-            }))
-            .filter((c) => Number.isInteger(c.class_id)),
+          [...classes].map(([class_id, class_name]) => ({
+            class_id,
+            class_name,
+          })),
           Boolean(query.class_id?.length),
           opts.to,
         ),
@@ -372,21 +422,122 @@ export class MovementReportService {
     );
   }
 
-  /** The admissions Admissions and Withdrawals counts, by class joined. */
-  private loadGlance(query: GlanceQueryDto, user: IJwtStaffPayload) {
-    return this.load(
-      {
-        campus_id: query.campus_id,
-        class_id: query.class_id,
-        from: query.from,
-        to: query.to,
+  /**
+   * TAFSD-734: every chosen action in the dates, placed where it happened,
+   * limited to the caller's scope and the campus / class / section filters.
+   */
+  private async loadGlance(query: GlanceQueryDto, user: IJwtStaffPayload) {
+    const today = pktDate(new Date());
+    const opts = {
+      from: query.from ?? sessionStartFor(today),
+      to: query.to ?? today,
+    };
+    if (opts.from > opts.to)
+      throw new BadRequestException('The start date is after the end date.');
+    const actions = glanceActions(query.action);
+    const wanted = new Set<GlanceAction>(actions);
+    const scope = await this.students.buildStudentsWhere({} as GetStudentsDto);
+    const notes: string[] = [];
+    const events: MovementEvent[] = [];
+
+    if (wanted.has('ADMITTED')) {
+      const admitted = await this.admissions(scope, {
+        ...opts,
         measure: 'admissions',
         rows: 'class',
-        // Days aren't months: no month cap on the range.
         period: 'session',
-      },
-      user,
+      });
+      events.push(...admitted);
+      if (admitted.some((e) => e.class_id == null))
+        notes.push(
+          'Class not recorded: admitted before class history was kept, so the class they joined is not known',
+        );
+    }
+    if (wanted.has('SOFT_ADMISSION'))
+      events.push(...(await this.softAdmissions(scope, opts)));
+
+    const history = HISTORY_ACTIONS.filter((a) => wanted.has(a));
+    if (history.length) {
+      const found = await this.history(scope, opts, history);
+      events.push(...found);
+      const first = await this.prisma.student_progression_periods.aggregate({
+        where: { change_type: { in: [...history] } },
+        _min: { valid_from: true },
+      });
+      const since = first._min.valid_from
+        ? pktDate(first._min.valid_from)
+        : null;
+      if (since && opts.from < since)
+        notes.push(
+          `${history.map((a) => TYPE_LABEL[a]).join(', ')}: recorded from ${dmy(since)}, so nothing before that is counted`,
+        );
+      const bulk = found.filter((e) => e.bulk);
+      if (bulk.length) {
+        const days = [...new Set(bulk.map((e) => dmy(e.date)))];
+        notes.push(
+          `${bulk.length.toLocaleString()} ${bulk.length === 1 ? 'was' : 'were'} recorded in bulk when student history began (${
+            days.length > 3 ? `${days.length} days` : days.join(', ')
+          }), so ${bulk.length === 1 ? 'it shows' : 'they show'} on the day recorded, not the day it happened`,
+        );
+      }
+    }
+
+    return {
+      opts,
+      today,
+      notes,
+      actions,
+      events: this.visible(events, user, query),
+    };
+  }
+
+  /** The events the caller may see, at the campuses / classes / sections chosen. */
+  private visible(
+    events: MovementEvent[],
+    user: IJwtStaffPayload,
+    query: { campus_id?: number[]; class_id?: number[]; section_id?: number[] },
+  ): MovementEvent[] {
+    const campusIds = query.campus_id?.length ? new Set(query.campus_id) : null;
+    const classIds = query.class_id?.length ? new Set(query.class_id) : null;
+    const sectionIds = query.section_id?.length
+      ? new Set(query.section_id)
+      : null;
+    return events.filter(
+      (e) =>
+        this.scope.canSeeStudent(user, {
+          campus_id: e.campus_id,
+          class_id: e.class_id,
+          section_id: e.section_id ?? null,
+          segment_id: e.segment_id ?? null,
+        }) &&
+        (!campusIds || (e.campus_id != null && campusIds.has(e.campus_id))) &&
+        (!classIds || (e.class_id != null && classIds.has(e.class_id))) &&
+        (!sectionIds || (e.section_id != null && sectionIds.has(e.section_id))),
     );
+  }
+
+  /** What the columns are, and the classes / campuses shown even when empty. */
+  private async glanceLayout(query: GlanceQueryDto) {
+    const columns = query.columns ?? 'class';
+    const links = await this.glanceLinks(query);
+    let campuses: GlanceCampus[] = [];
+    if (columns === 'campus') {
+      const ids = [...new Set(links.map((l) => l.campus_id))];
+      const rows = await this.prisma.campuses.findMany({
+        where: { id: { in: query.campus_id?.length ? query.campus_id : ids } },
+        select: { id: true, campus_name: true },
+      });
+      campuses = rows.map((r) => ({ id: r.id, name: r.campus_name.trim() }));
+    }
+    return {
+      columns,
+      classes: glanceClassesOf(links),
+      campuses,
+    } satisfies {
+      columns: GlanceColumns;
+      classes: GlanceClass[];
+      campuses: GlanceCampus[];
+    };
   }
 
   /** The classes each chosen campus runs (every campus when none chosen). */
@@ -405,6 +556,113 @@ export class MovementReportService {
         classes: { select: { description: true } },
       },
     });
+  }
+
+  /**
+   * TAFSD-734: soft admissions, each Form #1 registration on the day it was
+   * made. Legacy students entered with an old CC, and students already
+   * admitted before the form was filled (the bulk imports), are not soft
+   * admissions and are left out. Placed in the class they first joined when
+   * that was recorded soon after, else where the student is now.
+   */
+  private async softAdmissions(
+    scope: object,
+    o: { from: string; to: string },
+  ): Promise<MovementEvent[]> {
+    const rows = await this.prisma.student_admissions.findMany({
+      where: {
+        is_readmission: false,
+        application_date: {
+          gte: new Date(`${o.from}T00:00:00+05:00`),
+          lte: new Date(`${o.to}T23:59:59.999+05:00`),
+        },
+        students: { is: scope },
+      },
+      orderBy: { application_date: 'asc' },
+      select: {
+        application_date: true,
+        students: {
+          select: {
+            cc: true,
+            full_name: true,
+            gr_number: true,
+            status: true,
+            doa: true,
+            campus_id: true,
+            class_id: true,
+            section_id: true,
+            campuses: { select: { campus_name: true } },
+            classes: { select: { description: true, segment_id: true } },
+            sections: { select: { description: true } },
+            student_progression_periods: {
+              orderBy: { valid_from: 'asc' },
+              take: 1,
+              select: {
+                valid_from: true,
+                campus_id: true,
+                class_id: true,
+                section_id: true,
+                campuses: { select: { campus_name: true } },
+                classes: { select: { description: true, segment_id: true } },
+                sections: { select: { description: true } },
+              },
+            },
+          },
+        },
+      },
+    });
+    const legacy = new Set(
+      (
+        await this.prisma.audit_logs.findMany({
+          where: {
+            action: 'LEGACY_ENROLLMENT',
+            student_id: { in: [...new Set(rows.map((r) => r.students.cc))] },
+          },
+          select: { student_id: true },
+        })
+      ).map((l) => l.student_id),
+    );
+    const seen = new Set<number>();
+    const out: MovementEvent[] = [];
+    for (const r of rows) {
+      const s = r.students;
+      if (!r.application_date || seen.has(s.cc) || legacy.has(s.cc)) continue;
+      const date = pktDate(r.application_date);
+      // Admitted before they applied: an imported student, not a soft admission.
+      if (s.doa && ymd(s.doa) < date) continue;
+      seen.add(s.cc);
+      const first = s.student_progression_periods[0];
+      const known =
+        first &&
+        pktDate(first.valid_from) <= addDays(date, ADMISSION_CLASS_WINDOW_DAYS);
+      out.push({
+        type: 'SOFT_ADMISSION',
+        date,
+        cc: s.cc,
+        full_name: s.full_name,
+        gr_number: s.gr_number ?? null,
+        campus_id: known ? first.campus_id : s.campus_id,
+        campus:
+          (known
+            ? first.campuses?.campus_name
+            : s.campuses?.campus_name
+          )?.trim() ?? null,
+        class_id: known ? first.class_id : s.class_id,
+        class_name: known
+          ? (first.classes?.description ?? null)
+          : (s.classes?.description ?? null),
+        section: known
+          ? (first.sections?.description ?? null)
+          : (s.sections?.description ?? null),
+        section_id: known ? first.section_id : s.section_id,
+        segment_id: known
+          ? (first.classes?.segment_id ?? null)
+          : (s.classes?.segment_id ?? null),
+        status: String(s.status),
+        note: null,
+      });
+    }
+    return out;
   }
 
   // ─── Loading ────────────────────────────────────────────────────────────────
@@ -550,14 +808,28 @@ export class MovementReportService {
     });
   }
 
-  private async withdrawals(
+  private withdrawals(
     scope: object,
     o: MovementOptions,
     departures: DepartureType[],
   ): Promise<MovementEvent[]> {
+    return this.history(scope, o, departures);
+  }
+
+  /**
+   * Each time a student's history opened a period with one of these changes,
+   * on the date it was recorded, in the campus and class it placed them in
+   * (for a departure, the one they left from). A departure that was undone
+   * (reinstated) doesn't count.
+   */
+  private async history(
+    scope: object,
+    o: { from: string; to: string },
+    types: readonly HistoryAction[],
+  ): Promise<MovementEvent[]> {
     const periods = await this.prisma.student_progression_periods.findMany({
       where: {
-        change_type: { in: departures },
+        change_type: { in: [...types] },
         valid_from: {
           gte: new Date(`${o.from}T00:00:00+05:00`),
           lte: new Date(`${o.to}T23:59:59.999+05:00`),
@@ -567,6 +839,7 @@ export class MovementReportService {
       select: {
         student_cc: true,
         change_type: true,
+        changed_by: true,
         valid_from: true,
         valid_to: true,
         notes: true,
@@ -592,13 +865,16 @@ export class MovementReportService {
     const undone = new Set(
       reinstated.map((r) => `${r.student_cc}@${r.valid_from.getTime()}`),
     );
+    const departure = new Set<string>(DEPARTURE_TYPES);
     return periods
       .filter(
         (p) =>
-          !p.valid_to || !undone.has(`${p.student_cc}@${p.valid_to.getTime()}`),
+          !departure.has(p.change_type) ||
+          !p.valid_to ||
+          !undone.has(`${p.student_cc}@${p.valid_to.getTime()}`),
       )
       .map((p) => ({
-        type: p.change_type as DepartureType,
+        type: p.change_type as HistoryAction,
         date: pktDate(p.valid_from),
         cc: p.student_cc,
         full_name: p.students.full_name,
@@ -612,6 +888,7 @@ export class MovementReportService {
         segment_id: p.classes?.segment_id ?? null,
         status: String(p.students.status),
         note: p.notes?.trim() || null,
+        bulk: isBulk(p.changed_by),
       }));
   }
 

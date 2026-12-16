@@ -1,7 +1,8 @@
 import {
-  admissionInGlanceCell,
   buildGlanceGrid,
   dayLabel,
+  eventInGlanceCell,
+  glanceActions,
 } from './glance.util';
 import type { MovementEvent } from './movement.util';
 
@@ -36,7 +37,9 @@ describe('TAFSD-730: buildGlanceGrid', () => {
     ev({ cc: 5, date: '2026-08-10', class_id: null, class_name: null }),
     ev({ cc: 6, type: 'LEFT', date: '2026-08-11' }),
   ];
-  const g = buildGlanceGrid(events, CLASSES);
+  // The service picks the actions; here, admissions only.
+  const admitted = events.filter((e) => e.type === 'ADMITTED');
+  const g = buildGlanceGrid(admitted, CLASSES);
 
   it('has a column per class, then other classes, then not recorded', () => {
     expect(g.columns.map((c) => c.label)).toEqual([
@@ -73,7 +76,7 @@ describe('TAFSD-730: buildGlanceGrid', () => {
 
   it('finds the admissions behind a cell', () => {
     const hit = (cell: { row?: string; column?: string }) =>
-      events.filter((e) => admissionInGlanceCell(e, cell)).map((e) => e.cc);
+      admitted.filter((e) => eventInGlanceCell(e, cell)).map((e) => e.cc);
     expect(hit({ row: 'd:2026-08-10', column: 'k:3' })).toEqual([1]);
     expect(hit({ row: 'd:2026-08-03' })).toEqual([3, 4]);
     expect(hit({ column: 'k:none' })).toEqual([5]);
@@ -82,5 +85,36 @@ describe('TAFSD-730: buildGlanceGrid', () => {
 
   it('labels a day with its weekday', () => {
     expect(dayLabel('2026-06-01')).toBe('Mon 1 Jun 2026');
+  });
+
+  it('TAFSD-734: counts every action passed, with campus or section columns', () => {
+    const all = buildGlanceGrid(events, { classes: CLASSES });
+    expect(all.totals.total).toBe(6);
+    const byCampus = buildGlanceGrid(events, {
+      columns: 'campus',
+      campuses: [{ id: 3, name: 'Empty Campus' }],
+    });
+    expect(byCampus.columns.map((c) => c.label)).toEqual([
+      'Empty Campus',
+      'Gulistan',
+      'North',
+    ]);
+    expect(byCampus.totals.counts).toEqual({ 'c:1': 5, 'c:2': 1 });
+    const bySection = buildGlanceGrid(
+      [ev({ section_id: 2, section: 'B' }), ev({ cc: 2, section_id: 1 })],
+      { columns: 'section', classes: CLASSES },
+    );
+    expect(bySection.columns.map((c) => [c.group, c.label])).toEqual([
+      ['Class 3', 'A'],
+      ['Class 3', 'B'],
+    ]);
+    expect(
+      eventInGlanceCell(ev({ section_id: 2 }), { column: 's:3:2' }, 'section'),
+    ).toBe(true);
+  });
+
+  it('TAFSD-734: no action chosen means every action', () => {
+    expect(glanceActions([])).toHaveLength(10);
+    expect(glanceActions(['LEFT', 'LEFT'])).toEqual(['LEFT']);
   });
 });

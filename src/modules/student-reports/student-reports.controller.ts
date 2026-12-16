@@ -154,25 +154,28 @@ export class StudentReportsController {
     });
     res.send(file.buffer);
   }
-  /** TAFSD-730: Admissions at a Glance, days by classes. */
-  @Get('admissions-glance')
+  /**
+   * TAFSD-734: At a Glance, days by classes (or sections, or campuses), for
+   * the student actions chosen (every action when none are).
+   */
+  @Get('glance')
   @CheckPolicies((ability) => ability.can(Action.Read, 'Student'))
   @RequireAction('student.directory#view')
-  async admissionsGlance(
+  async glance(
     @Query() query: GlanceQueryDto,
     @CurrentUser() user: IJwtStaffPayload,
   ) {
     return createApiResponse(
       await this.movementReport.glance(query, user),
       HttpStatus.OK,
-      'Admissions at a glance retrieved',
+      'At a glance retrieved',
     );
   }
 
-  @Get('admissions-glance/students')
+  @Get('glance/students')
   @CheckPolicies((ability) => ability.can(Action.Read, 'Student'))
   @RequireAction('student.directory#view')
-  async admissionsGlanceStudents(
+  async glanceStudents(
     @Query() query: GlanceCellQueryDto,
     @CurrentUser() user: IJwtStaffPayload,
   ) {
@@ -183,10 +186,10 @@ export class StudentReportsController {
     );
   }
 
-  @Get('admissions-glance/export')
+  @Get('glance/export')
   @CheckPolicies((ability) => ability.can(Action.Read, 'Student'))
   @RequireAction('student.directory#export')
-  async exportAdmissionsGlance(
+  async exportGlance(
     @Query() query: ExportGlanceQueryDto,
     @CurrentUser() user: IJwtStaffPayload,
     @Res() res: Response,
@@ -199,4 +202,41 @@ export class StudentReportsController {
     });
     res.send(file.buffer);
   }
+
+  /** TAFSD-730: Admissions at a Glance. Kept for older pages: admissions unless other actions are asked for. */
+  @Get('admissions-glance')
+  @CheckPolicies((ability) => ability.can(Action.Read, 'Student'))
+  @RequireAction('student.directory#view')
+  async admissionsGlance(
+    @Query() query: GlanceQueryDto,
+    @CurrentUser() user: IJwtStaffPayload,
+  ) {
+    return this.glance(admissionsOnly(query), user);
+  }
+
+  @Get('admissions-glance/students')
+  @CheckPolicies((ability) => ability.can(Action.Read, 'Student'))
+  @RequireAction('student.directory#view')
+  async admissionsGlanceStudents(
+    @Query() query: GlanceCellQueryDto,
+    @CurrentUser() user: IJwtStaffPayload,
+  ) {
+    return this.glanceStudents(admissionsOnly(query), user);
+  }
+
+  @Get('admissions-glance/export')
+  @CheckPolicies((ability) => ability.can(Action.Read, 'Student'))
+  @RequireAction('student.directory#export')
+  async exportAdmissionsGlance(
+    @Query() query: ExportGlanceQueryDto,
+    @CurrentUser() user: IJwtStaffPayload,
+    @Res() res: Response,
+  ) {
+    return this.exportGlance(admissionsOnly(query), user, res);
+  }
+}
+
+/** TAFSD-730's routes count admissions when no action is given. */
+function admissionsOnly<T extends GlanceQueryDto>(query: T): T {
+  return query.action?.length ? query : { ...query, action: ['ADMITTED'] };
 }
