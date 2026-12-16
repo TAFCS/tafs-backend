@@ -13,7 +13,7 @@ import {
 const toTime = (value?: string | null) => (value ? new Date(`1970-01-01T${value}:00Z`) : null);
 const fmtTime = (d: Date | null | undefined) => (d ? d.toISOString().slice(11, 16) : '—');
 
-import { IsArray, IsBoolean, IsDateString, IsInt, IsOptional, IsString, Matches, Max, Min, ValidateNested } from 'class-validator';
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsDateString, IsInt, IsOptional, IsString, Matches, Max, Min, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
 
 /** "HH:MM" or "HH:MM:SS" — what an <input type="time"> sends. */
@@ -105,6 +105,112 @@ export class UpdateClassScheduleDto {
 }
 
 /** One weekday that runs to different times. Replaces the base for that day. */
+// ─── TAFSD-760: bulk actions on the Attendance Settings class schedules ───
+
+/** One set of timings saved as a new schedule for each picked class. */
+export class BulkCreateClassScheduleDto {
+  @IsInt()
+  campus_id: number;
+
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(100)
+  @IsInt({ each: true })
+  class_ids: number[];
+
+  @IsString()
+  @Matches(TIME_PATTERN, { message: 'expected_check_in must be HH:MM' })
+  expected_check_in: string;
+
+  @IsOptional()
+  @IsString()
+  @Matches(TIME_PATTERN, { message: 'end_time must be HH:MM' })
+  end_time?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @Matches(TIME_PATTERN, { message: 'intermediate_time must be HH:MM' })
+  intermediate_time?: string | null;
+
+  @IsDateString()
+  effective_from: string;
+
+  @IsOptional()
+  @IsDateString()
+  effective_to?: string | null;
+
+  /** Weekday overrides, the same for every class. Omitted means none. */
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => ScheduleDayDto)
+  days?: ScheduleDayDto[];
+
+  @IsOptional()
+  @IsBoolean()
+  notify_parents?: boolean;
+}
+
+/**
+ * The same change to every picked schedule. A field left out keeps each
+ * row's own value; weekday overrides are never touched.
+ */
+export class BulkUpdateClassScheduleDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(200)
+  @IsInt({ each: true })
+  ids: number[];
+
+  @IsOptional()
+  @IsString()
+  @Matches(TIME_PATTERN, { message: 'expected_check_in must be HH:MM' })
+  expected_check_in?: string;
+
+  @IsOptional()
+  @IsString()
+  @Matches(TIME_PATTERN, { message: 'end_time must be HH:MM' })
+  end_time?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @Matches(TIME_PATTERN, { message: 'intermediate_time must be HH:MM' })
+  intermediate_time?: string | null;
+
+  @IsOptional()
+  @IsDateString()
+  effective_from?: string;
+
+  @IsOptional()
+  @IsDateString()
+  effective_to?: string | null;
+
+  @IsOptional()
+  @IsBoolean()
+  notify_parents?: boolean;
+}
+
+export class BulkScheduleIdsDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(200)
+  @IsInt({ each: true })
+  ids: number[];
+}
+
+export interface BulkScheduleResult {
+  total: number;
+  /** Rows created, updated, deleted or announced. */
+  done: number;
+  /** bulk-create: a schedule for that class already starts on that date. */
+  skipped: number;
+  failed: number;
+  errors: { id?: number; class_id?: number; message: string }[];
+  /** Summed over every announcement made, when parents were notified. */
+  notification: { families_notified: number; skipped_no_family: number; failed: number } | null;
+  notification_warning: string | null;
+}
+
 export class ScheduleDayDto {
   /** 0 = Sunday … 6 = Saturday. */
   @IsInt()
@@ -556,6 +662,152 @@ export class ClassCheckInScheduleService {
     });
 
     return existing;
+  }
+
+  // ─── TAFSD-760: bulk actions ─────────────────────────────────────────
+  // Each row goes through the single-row method, so scope, validation, the
+  // duplicate check and the audit log are exactly what one save does. A row
+  // that fails is reported and the rest carry on.
+
+  private newBulkResult(total: number): BulkScheduleResult {
+    return { total, done: 0, skipped: 0, failed: 0, errors: [], notification: null, notification_warning: null };
+  }
+
+  private addNotification(result: BulkScheduleResult, report: ClassTimingNotificationReport | null | undefined, warning?: string | null) {
+    if (report) {
+      result.notification ??= { families_notified: 0, skipped_no_family: 0, failed: 0 };
+      result.notification.families_notified += report.families_notified;
+      result.notification.skipped_no_family += report.skipped_no_family;
+      result.notification.failed += report.failed;
+    } else if (warning) {
+      // The save went through but the announcement threw.
+      result.notification ??= { families_notified: 0, skipped_no_family: 0, failed: 0 };
+      result.notification.failed += 1;
+    }
+  }
+
+  private finishBulk(result: BulkScheduleResult): BulkScheduleResult {
+    const n = result.notification;
+    if (n && (n.failed > 0 || n.skipped_no_family > 0)) {
+      result.notification_warning =
+        `Parents notified: ${n.families_notified} famil${n.families_notified === 1 ? 'y' : 'ies'}` +
+        (n.skipped_no_family ? `, ${n.skipped_no_family} student(s) with no family link` : '') +
+        (n.failed ? `, ${n.failed} failed` : '') + '.';
+    }
+    return result;
+  }
+
+  private messageOf(err: unknown): string {
+    return err instanceof Error ? err.message : String(err);
+  }
+
+  async bulkCreate(dto: BulkCreateClassScheduleDto, createdBy?: string, changedBy?: string, user?: IJwtStaffPayload) {
+    const classIds = [...new Set(dto.class_ids)];
+    // Every class is checked before anything is written, so an out-of-scope
+    // pick refuses the whole save instead of half-applying it.
+    for (const classId of classIds) this.assertCampus(user, dto.campus_id, classId);
+
+    const result = this.newBulkResult(classIds.length);
+    for (const classId of classIds) {
+      try {
+        const saved = await this.create(
+          {
+            campus_id: dto.campus_id,
+            class_id: classId,
+            expected_check_in: dto.expected_check_in,
+            end_time: dto.end_time,
+            intermediate_time: dto.intermediate_time,
+            effective_from: dto.effective_from,
+            effective_to: dto.effective_to,
+            days: dto.days,
+            notify_parents: dto.notify_parents,
+          },
+          createdBy,
+          changedBy,
+          user,
+        );
+        result.done++;
+        this.addNotification(result, saved.notification_report, saved.notification_warning);
+      } catch (err) {
+        const message = this.messageOf(err);
+        if (message.includes('already exists')) result.skipped++;
+        else {
+          result.failed++;
+          result.errors.push({ class_id: classId, message });
+        }
+      }
+    }
+    if (result.done === 0 && result.failed > 0) {
+      throw new BadRequestException(`No schedule was created: ${result.errors[0].message}`);
+    }
+    return this.finishBulk(result);
+  }
+
+  async bulkUpdate(dto: BulkUpdateClassScheduleDto, changedBy?: string, user?: IJwtStaffPayload) {
+    const { ids, ...change } = dto;
+    const fields = Object.entries(change).filter(([key, v]) => key !== 'notify_parents' && v !== undefined);
+    if (fields.length === 0 && !change.notify_parents) {
+      throw new BadRequestException('Nothing to change');
+    }
+    const unique = [...new Set(ids)];
+    const rows = await this.assertAllVisible(unique, user);
+
+    const result = this.newBulkResult(rows.length);
+    for (const row of rows) {
+      try {
+        const saved = await this.update(row.id, change, changedBy, user);
+        result.done++;
+        this.addNotification(result, saved.notification_report, saved.notification_warning);
+      } catch (err) {
+        result.failed++;
+        result.errors.push({ id: row.id, class_id: row.class_id, message: this.messageOf(err) });
+      }
+    }
+    if (result.done === 0 && result.failed > 0) {
+      throw new BadRequestException(`No schedule was changed: ${result.errors[0].message}`);
+    }
+    return this.finishBulk(result);
+  }
+
+  async bulkRemove(ids: number[], changedBy?: string, user?: IJwtStaffPayload) {
+    const rows = await this.assertAllVisible([...new Set(ids)], user);
+    const result = this.newBulkResult(rows.length);
+    for (const row of rows) {
+      try {
+        await this.remove(row.id, changedBy, user);
+        result.done++;
+      } catch (err) {
+        result.failed++;
+        result.errors.push({ id: row.id, class_id: row.class_id, message: this.messageOf(err) });
+      }
+    }
+    return result;
+  }
+
+  /** Announce each picked schedule's current timings to its class's parents. */
+  async bulkNotify(ids: number[], changedBy?: string, user?: IJwtStaffPayload) {
+    const rows = await this.assertAllVisible([...new Set(ids)], user);
+    const result = this.newBulkResult(rows.length);
+    for (const row of rows) {
+      const announced = await this.announceIfRequested(true, row, changedBy);
+      if (announced.report) result.done++;
+      else {
+        result.failed++;
+        result.errors.push({ id: row.id, class_id: row.class_id, message: announced.warning ?? 'Not sent' });
+      }
+      this.addNotification(result, announced.report, announced.warning);
+    }
+    return this.finishBulk(result);
+  }
+
+  /**
+   * Every id must exist and be in the caller's scope before anything is
+   * changed; otherwise the whole request 404s, as a single-row call would.
+   */
+  private async assertAllVisible(ids: number[], user?: IJwtStaffPayload) {
+    const rows: Awaited<ReturnType<ClassCheckInScheduleService['findOne']>>[] = [];
+    for (const id of ids) rows.push(await this.findOne(id, user));
+    return rows;
   }
 
   /**

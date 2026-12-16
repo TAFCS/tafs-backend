@@ -219,3 +219,94 @@ describe('ClassCheckInScheduleService', () => {
     });
   });
 });
+
+describe('ClassCheckInScheduleService bulk actions (TAFSD-760)', () => {
+  const bulkCreate = {
+    campus_id: 7,
+    class_ids: [6, 8, 6],
+    expected_check_in: '08:00',
+    end_time: '14:00',
+    intermediate_time: '11:30',
+    effective_from: '2026-09-01',
+  };
+
+  it('creates one schedule per picked class, once each', async () => {
+    const { service, prisma } = makeService();
+    const result = await service.bulkCreate(bulkCreate, 'u1', 'admin', USER);
+
+    expect(prisma.class_check_in_schedules.create).toHaveBeenCalledTimes(2);
+    expect(prisma.class_check_in_schedules.create.mock.calls.map((c: any[]) => c[0].data.class_id)).toEqual([6, 8]);
+    expect(result).toEqual(expect.objectContaining({ total: 2, done: 2, skipped: 0, failed: 0 }));
+  });
+
+  it('counts a class that already has a schedule from that date as skipped', async () => {
+    const { service, prisma } = makeService();
+    prisma.class_check_in_schedules.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: 5 });
+
+    const result = await service.bulkCreate(bulkCreate, 'u1', 'admin', USER);
+
+    expect(result.done).toBe(1);
+    expect(result.skipped).toBe(1);
+  });
+
+  it('refuses the whole save when any picked class is out of scope, writing nothing', async () => {
+    const { service, prisma } = makeService({ outOfScope: true });
+
+    await expect(service.bulkCreate(bulkCreate, 'u1', 'admin', USER)).rejects.toThrow(ForbiddenException);
+    expect(prisma.class_check_in_schedules.create).not.toHaveBeenCalled();
+  });
+
+  it('bulk update changes only the fields sent, on every picked row', async () => {
+    const { service, prisma } = makeService();
+
+    const result = await service.bulkUpdate({ ids: [1, 2], end_time: '13:30' }, 'admin', USER);
+
+    expect(prisma.class_check_in_schedules.update).toHaveBeenCalledTimes(2);
+    expect(prisma.class_check_in_schedules.update.mock.calls[0][0].data).toEqual({ end_time: time('13:30') });
+    expect(result.done).toBe(2);
+  });
+
+  it('bulk update with nothing to change is refused', async () => {
+    const { service } = makeService();
+    await expect(service.bulkUpdate({ ids: [1] }, 'admin', USER)).rejects.toThrow('Nothing to change');
+  });
+
+  it('bulk update reports a row whose new times do not fit, and saves the others', async () => {
+    const { service, prisma } = makeService();
+    // Row 2's own cut-off (13:00) sits after an end of 12:30.
+    prisma.class_check_in_schedules.findUnique.mockImplementation(({ where }: any) =>
+      Promise.resolve(where.id === 2 ? { ...EXISTING, id: 2, intermediate_time: time('13:00') } : { ...EXISTING, intermediate_time: time('11:00') }),
+    );
+
+    const result = await service.bulkUpdate({ ids: [1, 2], end_time: '12:30' }, 'admin', USER);
+
+    expect(result.done).toBe(1);
+    expect(result.failed).toBe(1);
+    expect(result.errors[0]).toEqual(expect.objectContaining({ id: 2, message: expect.stringContaining('before the end time') }));
+  });
+
+  it('bulk delete removes every picked row', async () => {
+    const { service, prisma } = makeService();
+    const result = await service.bulkRemove([1, 2], 'admin', USER);
+    expect(prisma.class_check_in_schedules.delete).toHaveBeenCalledTimes(2);
+    expect(result.done).toBe(2);
+  });
+
+  it('bulk delete 404s before deleting anything when a row is out of scope', async () => {
+    const { service, prisma } = makeService({ outOfScope: true });
+    await expect(service.bulkRemove([1, 2], 'admin', USER)).rejects.toThrow('not found');
+    expect(prisma.class_check_in_schedules.delete).not.toHaveBeenCalled();
+  });
+
+  it('bulk notify announces each row and sums the coverage', async () => {
+    const { service, timingNotifications } = makeService();
+    const result = await service.bulkNotify([1, 2], 'admin', USER);
+
+    expect(timingNotifications.notifyPairing).toHaveBeenCalledTimes(2);
+    expect(result.done).toBe(2);
+    expect(result.notification).toEqual({ families_notified: 4, skipped_no_family: 2, failed: 0 });
+    expect(result.notification_warning).toContain('2 student(s) with no family link');
+  });
+});

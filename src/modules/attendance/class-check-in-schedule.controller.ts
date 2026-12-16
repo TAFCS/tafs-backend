@@ -24,6 +24,9 @@ import { createApiResponse } from '../../utils/serializer.util';
 import type { IJwtStaffPayload } from '../auth/interfaces/jwt-payload.interface';
 import { auditActorLabel } from '../../common/utils/audit-actor.util';
 import {
+  BulkCreateClassScheduleDto,
+  BulkScheduleIdsDto,
+  BulkUpdateClassScheduleDto,
   ClassCheckInScheduleService,
   CreateClassScheduleDto,
   UpdateClassScheduleDto,
@@ -92,6 +95,41 @@ export class ClassCheckInScheduleController {
   async create(@Body() dto: CreateClassScheduleDto, @Req() req: { user: IJwtStaffPayload }) {
     const data = await this.service.create(dto, req.user.sub, auditActorLabel(req.user), req.user);
     return createApiResponse(data, HttpStatus.CREATED, 'Class schedule created successfully');
+  }
+
+  // ─── TAFSD-760: bulk actions. Same action and policy as a single write;
+  // each row is still checked against the caller's campus and class scope.
+
+  @Post('bulk-create')
+  @CheckPolicies((ability) => ability.can(Action.Manage, 'Policy'))
+  @RequireAction('attendance.settings#schedules.manage')
+  async bulkCreate(@Body() dto: BulkCreateClassScheduleDto, @Req() req: { user: IJwtStaffPayload }) {
+    const data = await this.service.bulkCreate(dto, req.user.sub, auditActorLabel(req.user), req.user);
+    return createApiResponse(data, HttpStatus.CREATED, 'Class schedules created');
+  }
+
+  @Post('bulk-update')
+  @CheckPolicies((ability) => ability.can(Action.Manage, 'Policy'))
+  @RequireAction('attendance.settings#schedules.manage')
+  async bulkUpdate(@Body() dto: BulkUpdateClassScheduleDto, @Req() req: { user: IJwtStaffPayload }) {
+    const data = await this.service.bulkUpdate(dto, auditActorLabel(req.user), req.user);
+    return createApiResponse(data, HttpStatus.OK, 'Class schedules updated');
+  }
+
+  @Post('bulk-delete')
+  @CheckPolicies((ability) => ability.can(Action.Manage, 'Policy'))
+  @RequireAction('attendance.settings#schedules.manage')
+  async bulkDelete(@Body() dto: BulkScheduleIdsDto, @Req() req: { user: IJwtStaffPayload }) {
+    const data = await this.service.bulkRemove(dto.ids, auditActorLabel(req.user), req.user);
+    return createApiResponse(data, HttpStatus.OK, 'Class schedules deleted');
+  }
+
+  @Post('bulk-notify')
+  @CheckPolicies((ability) => ability.can(Action.Manage, 'Policy'))
+  @RequireAction('attendance.settings#schedules.manage')
+  async bulkNotify(@Body() dto: BulkScheduleIdsDto, @Req() req: { user: IJwtStaffPayload }) {
+    const data = await this.service.bulkNotify(dto.ids, auditActorLabel(req.user), req.user);
+    return createApiResponse(data, HttpStatus.OK, 'Parents notified');
   }
 
   @Patch(':id')
