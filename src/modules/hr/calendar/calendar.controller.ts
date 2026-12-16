@@ -18,6 +18,7 @@ import {
   CalendarService,
   CreateCalendarDayDto,
   CreateBulkCalendarDayDto,
+  CreateScopedCalendarDaysDto,
   CreateEmployeeCalendarDaysDto,
   SyncCalendarAttendanceDto,
 } from './calendar.service';
@@ -146,6 +147,23 @@ export class CalendarController {
     this.assertAllCampuses(req.user);
     const data = await this.calendarService.createBulk(dto, req.user.sub, auditActorLabel(req.user));
     return createApiResponse(data, HttpStatus.CREATED, 'Calendar days created for all campuses');
+  }
+
+  // TAFSD-761: a student holiday for several campuses, classes and sections in
+  // one save. Every picked campus, class and section must be in the caller's
+  // scope, as a single save checks its one campus/class/section.
+  @Post('bulk-scoped')
+  @CheckPolicies((ability) => ability.can(Action.Manage, 'Calendar'))
+  @RequireAction('attendance.academic_calendar#manage')
+  async createForScopes(
+    @Body() dto: CreateScopedCalendarDaysDto,
+    @Req() req: { user: IJwtStaffPayload },
+  ) {
+    for (const campusId of dto.campus_ids) this.assertCampus(req.user, campusId);
+    for (const classId of dto.class_ids ?? []) this.scope.assertClass(req.user, classId);
+    for (const sectionId of dto.section_ids ?? []) this.scope.assertSection(req.user, sectionId);
+    const data = await this.calendarService.createForScopes(dto, req.user.sub, auditActorLabel(req.user));
+    return createApiResponse(data, HttpStatus.CREATED, 'Calendar days created for the selected campuses, classes and sections');
   }
 
   @Post('bulk-employees')

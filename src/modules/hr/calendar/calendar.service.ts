@@ -5,6 +5,7 @@ import { HolidayAttendanceSyncService } from './holiday-attendance-sync.service'
 import { CalendarNotificationService, formatNotificationReport, type CalendarNotificationReport } from './calendar-notification.service';
 import { StaffCalendarNotificationService } from './staff-calendar-notification.service';
 import { AuditLogsService } from '../../audit-logs/audit-logs.service';
+import { expandHolidayTargets, type NotOfferedTarget } from './scoped-holiday-targets';
 
 import { IsInt, IsDateString, IsString, IsOptional, IsIn, IsArray, ArrayMinSize, ArrayMaxSize } from 'class-validator';
 import { Type } from 'class-transformer';
@@ -71,6 +72,61 @@ export class CreateBulkCalendarDayDto {
   @IsIn(['STUDENT', 'STAFF'])
   applies_to: string;
 }
+
+/**
+ * TAFSD-761: a student holiday (or weekend opening) for several campuses,
+ * classes and sections in one save. No classes = whole campus; no sections =
+ * whole class. See scoped-holiday-targets.ts.
+ */
+export class CreateScopedCalendarDaysDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(50)
+  @IsInt({ each: true })
+  @Type(() => Number)
+  campus_ids: number[];
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(100)
+  @IsInt({ each: true })
+  @Type(() => Number)
+  class_ids?: number[];
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(100)
+  @IsInt({ each: true })
+  @Type(() => Number)
+  section_ids?: number[];
+
+  @IsDateString()
+  date: string;
+
+  @IsString()
+  @IsIn(['WORKDAY', 'HOLIDAY'])
+  day_type: string;
+
+  @IsOptional()
+  @IsString()
+  description?: string;
+}
+
+export interface ScopedCalendarCreateResult {
+  targets_total: number;
+  created: number;
+  /** Already had an entry with exactly this scope on this date. */
+  skipped: number;
+  failed: number;
+  errors: { campus_id: number; class_id: number | null; section_id: number | null; message: string }[];
+  /** Picked combinations the campus doesn't run, so nothing was written. */
+  not_offered: NotOfferedTarget[];
+  notification_report?: CalendarNotificationReport | null;
+  notification_warning?: string | null;
+}
+
+/** Most rows one scoped save may write. */
+export const MAX_SCOPED_TARGETS = 500;
 
 export class CreateEmployeeCalendarDaysDto {
   @IsArray()
@@ -467,6 +523,148 @@ export class CalendarService {
     if (result.created === 0 && result.failed > 0) {
       throw new BadRequestException(
         `Failed to create calendar entry on all campuses (${result.failed} failed${result.skipped > 0 ? `, ${result.skipped} already exist` : ''}).`,
+      );
+    }
+
+    if (aggregatedNotify.attempted > 0 || aggregatedNotify.failed > 0 || aggregatedNotify.skipped_no_family > 0) {
+      result.notification_report = aggregatedNotify;
+      result.notification_warning = formatNotificationReport(aggregatedNotify);
+    }
+
+    return result;
+  }
+
+  /**
+   * TAFSD-761: one student calendar entry per selected campus × class × section
+   * the school runs. Each row goes through create(), so duplicates, family
+   * notifications and the audit log behave exactly as a single save; the
+   * attendance re-sync runs once per campus in the background afterwards.
+   */
+  async createForScopes(
+    dto: CreateScopedCalendarDaysDto,
+    createdBy?: string,
+    changedBy?: string,
+  ): Promise<ScopedCalendarCreateResult> {
+    const campusIds = [...new Set(dto.campus_ids)];
+    const classIds = [...new Set(dto.class_ids ?? [])];
+    const sectionIds = [...new Set(dto.section_ids ?? [])];
+    if (sectionIds.length > 0 && classIds.length === 0) {
+      throw new BadRequestException('Pick at least one class to narrow a holiday to sections');
+    }
+    this.validateStudentDayType({
+      campus_id: 0,
+      date: dto.date,
+      day_type: dto.day_type,
+      applies_to: 'STUDENT',
+    });
+
+    const [offeredClasses, offeredSections] = classIds.length === 0
+      ? [[], []]
+      : await Promise.all([
+          this.prisma.campus_classes.findMany({
+            where: { campus_id: { in: campusIds }, class_id: { in: classIds }, is_active: true },
+            select: { campus_id: true, class_id: true },
+          }),
+          sectionIds.length === 0
+            ? Promise.resolve([])
+            : this.prisma.campus_sections.findMany({
+                where: {
+                  campus_id: { in: campusIds },
+                  class_id: { in: classIds },
+                  section_id: { in: sectionIds },
+                  is_active: true,
+                },
+                select: { campus_id: true, class_id: true, section_id: true },
+              }),
+        ]);
+
+    const { targets, not_offered } = expandHolidayTargets(
+      { campus_ids: campusIds, class_ids: classIds, section_ids: sectionIds },
+      { classes: offeredClasses, sections: offeredSections },
+    );
+    if (targets.length === 0) {
+      throw new BadRequestException('None of the picked classes or sections run at the picked campuses');
+    }
+    if (targets.length > MAX_SCOPED_TARGETS) {
+      throw new BadRequestException(
+        `That is ${targets.length} separate entries; save at most ${MAX_SCOPED_TARGETS} at a time`,
+      );
+    }
+
+    const aggregatedNotify: CalendarNotificationReport = {
+      attempted: 0,
+      notified: 0,
+      already_notified: 0,
+      skipped_no_family: 0,
+      failed: 0,
+      failures: [],
+    };
+    const result: ScopedCalendarCreateResult = {
+      targets_total: targets.length,
+      created: 0,
+      skipped: 0,
+      failed: 0,
+      errors: [],
+      not_offered,
+      notification_report: null,
+      notification_warning: null,
+    };
+
+    for (const target of targets) {
+      try {
+        const day = await this.create(
+          {
+            campus_id: target.campus_id,
+            class_id: target.class_id ?? undefined,
+            section_id: target.section_id ?? undefined,
+            date: dto.date,
+            day_type: dto.day_type,
+            description: dto.description,
+            applies_to: 'STUDENT',
+          },
+          createdBy,
+          changedBy,
+          { skipSync: true },
+        );
+        result.created++;
+        const nr = day.notification_report as CalendarNotificationReport | null | undefined;
+        if (nr) {
+          aggregatedNotify.attempted += nr.attempted;
+          aggregatedNotify.notified += nr.notified;
+          aggregatedNotify.already_notified += nr.already_notified;
+          aggregatedNotify.skipped_no_family += nr.skipped_no_family;
+          aggregatedNotify.failed += nr.failed;
+          if (aggregatedNotify.failures.length < 20) {
+            aggregatedNotify.failures.push(...nr.failures.slice(0, 20 - aggregatedNotify.failures.length));
+          }
+        }
+      } catch (err) {
+        const message = err instanceof BadRequestException ? String(err.message) : (err as Error).message;
+        if (message.includes('same scope already exists')) {
+          result.skipped++;
+        } else {
+          result.failed++;
+          result.errors.push({ ...target, message });
+        }
+      }
+    }
+
+    // Re-sync each touched campus once, in the background, like the
+    // all-campuses save.
+    for (const campusId of new Set(targets.map((t) => t.campus_id))) {
+      void this.holidaySync
+        .syncAfterCalendarChange(campusId, dto.date)
+        .catch((err) =>
+          console.error(
+            `[Calendar] Scoped background attendance sync failed for campus ${campusId} on ${dto.date}:`,
+            (err as Error)?.message,
+          ),
+        );
+    }
+
+    if (result.created === 0 && result.failed > 0) {
+      throw new BadRequestException(
+        `Failed to create any of the ${targets.length} calendar entries (${result.failed} failed${result.skipped > 0 ? `, ${result.skipped} already exist` : ''}).`,
       );
     }
 
