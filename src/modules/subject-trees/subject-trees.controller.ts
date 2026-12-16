@@ -132,6 +132,21 @@ export class SubjectTreesController {
     return { success: true, data: await this.trees.restoreNode(id, by(u)) };
   }
 
+  /** TAFSD-769: exams that use this node (and what is under it), before removing it. ?also= as for remove. */
+  @Get('nodes/:id/exam-usage')
+  @RequireAction('school-setup.subjects#view')
+  async nodeExamUsage(@Param('id', ParseIntPipe) id: number, @Query('also') also?: string) {
+    const alsoIds = also ? also.split(',').map((x) => Number(x.trim())).filter((x) => Number.isInteger(x) && x > 0) : undefined;
+    return { success: true, data: await this.trees.examUsageForNode(id, alsoIds) };
+  }
+
+  /** TAFSD-769: exams built on this tree, before deleting it. */
+  @Get(':id/exam-usage')
+  @RequireAction('school-setup.subjects#view')
+  async treeExamUsage(@Param('id', ParseIntPipe) id: number) {
+    return { success: true, data: await this.trees.examUsageForTree(id) };
+  }
+
   @Delete('nodes/:id')
   @RequireAction('school-setup.subjects#trees.manage')
   async removeNode(@Param('id', ParseIntPipe) id: number, @CurrentUser() u: IJwtStaffPayload, @Query('also') also?: string) {

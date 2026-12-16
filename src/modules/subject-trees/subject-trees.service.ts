@@ -817,6 +817,60 @@ export class SubjectTreesService {
     return this.getTree(node.tree_id);
   }
 
+  /**
+   * TAFSD-769: the exam runs that tick or date this node or anything under it,
+   * here and in the classes a remove would also reach (a template's class copies,
+   * or the ticked classes). Read only, for the warning before a remove.
+   */
+  async examUsageForNode(nodeId: number, alsoTreeIds?: number[]) {
+    const affected = await this.prisma.$transaction(async (tx) => {
+      const node = await this.nodeOr404(nodeId, tx);
+      const tree = node.subject_trees;
+      const rowsOf = (tid: number) => tx.subject_tree_nodes.findMany({ where: { tree_id: tid }, select: { id: true, parent_id: true, sort_order: true } });
+      const ids = new Set<number>(subtreeIds(await rowsOf(tree.id), nodeId));
+      if (tree.kind === 'TEMPLATE') {
+        const linked = await tx.subject_tree_nodes.findMany({ where: { template_node_id: { in: [...ids] } }, select: { id: true, tree_id: true } });
+        for (const tid of new Set(linked.map((l) => l.tree_id))) {
+          const trows = await rowsOf(tid);
+          for (const l of linked.filter((x) => x.tree_id === tid)) subtreeIds(trows, l.id).forEach((i) => ids.add(i));
+        }
+      } else if (alsoTreeIds?.length) {
+        const { source, targets } = await this.spreadTargets(tx, tree.id, alsoTreeIds);
+        const src: TreeRows = { kind: source.kind, rows: await this.matchRows(tx, source.id) };
+        for (const t of targets.filter((x) => x.kind === 'CLASS')) {
+          const dst: TreeRows = { kind: t.kind, rows: await this.matchRows(tx, t.id) };
+          const m = this.matchNode(src, nodeId, dst);
+          if (m && !m.is_removed) subtreeIds(dst.rows, m.id).forEach((i) => ids.add(i));
+        }
+      }
+      return [...ids];
+    });
+    return { runs: await this.runsUsing({ nodeIds: affected }) };
+  }
+
+  /** TAFSD-769: the exam runs built on a tree, for the warning before deleting it. */
+  async examUsageForTree(treeId: number) {
+    return { runs: await this.runsUsing({ treeId }) };
+  }
+
+  private async runsUsing(by: { nodeIds: number[] } | { treeId: number }) {
+    const where: Prisma.exam_runsWhereInput =
+      'treeId' in by
+        ? { tree_id: by.treeId }
+        : { OR: [{ items: { some: { node_id: { in: by.nodeIds } } } }, { slots: { some: { node_id: { in: by.nodeIds } } } }] };
+    const runs = await this.prisma.exam_runs.findMany({
+      where,
+      select: {
+        id: true,
+        name: true,
+        status: true,
+        subject_trees: { select: { id: true, classes: { select: { description: true } } } },
+      },
+      orderBy: [{ tree_id: 'asc' }, { id: 'asc' }],
+    });
+    return runs.map((r) => ({ id: r.id, name: r.name, status: r.status, tree_id: r.subject_trees.id, class: r.subject_trees.classes?.description ?? null }));
+  }
+
   /** TAFSD-762: whether any exam run ticks or dates one of these nodes (their FKs restrict deletes). */
   private async usedByExamRuns(tx: Tx, nodeIds: number[]) {
     if (!nodeIds.length) return false;
