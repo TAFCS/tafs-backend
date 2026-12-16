@@ -201,6 +201,20 @@ describe('exam runs', () => {
         expect(t.blocks[0].papers[0].includes).toEqual(['Grammar', 'Literature', 'Spelling Competition']);
     });
 
+    it('lists the exams a remove would touch, here and in the ticked classes (TAFSD-769)', async () => {
+        type Usage = { runs: { id: number; class: string; name: string; status: string }[] };
+        const here: Usage = (await admin.get(`/subject-trees/nodes/${node.Grammar}/exam-usage`).expect(200)).body.data;
+        expect(here.runs.map((r) => r.id)).toEqual([runId]);
+        expect(here.runs[0]).toMatchObject({ name: 'First Semester Exams', status: 'PUBLISHED' });
+        const both: Usage = (await admin.get(`/subject-trees/nodes/${node.Grammar}/exam-usage?also=${tree.apr}`).expect(200)).body.data;
+        expect(both.runs).toHaveLength(2);
+        const unused: Usage = (await admin.get(`/subject-trees/nodes/${aprNode.Literature}/exam-usage`).expect(200)).body.data;
+        expect(unused.runs).toEqual([]);
+        const onTree: Usage = (await admin.get(`/subject-trees/${tree.aug}/exam-usage`).expect(200)).body.data;
+        expect(onTree.runs.map((r) => r.id)).toEqual([runId]);
+        await clerk.get(`/subject-trees/nodes/${node.Grammar}/exam-usage`).expect(403);
+    });
+
     it('removing a subject a run uses hides it in Subjects instead of deleting it; the run keeps it', async () => {
         await admin.delete(`/subject-trees/nodes/${node.Practical}`).expect(200);
         const n = await prisma.subject_tree_nodes.findUnique({ where: { id: node.Practical } });
