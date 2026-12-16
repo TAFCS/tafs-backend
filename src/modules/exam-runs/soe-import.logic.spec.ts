@@ -1,4 +1,7 @@
 import {
+  componentOf,
+  fillNode,
+  proposeFill,
   ImportNode,
   SoePaper,
   matchPaper,
@@ -136,7 +139,7 @@ describe('SOE import — reading paper text', () => {
     const nodes = [ps, hist, geo];
     expect(
       matchPaper(nodes, paper('PAKISTAN STUDIES P1', '2026-12-11')).matches,
-    ).toEqual([
+    ).toMatchObject([
       {
         text: 'PAKISTAN STUDIES P1',
         node_id: hist.id,
@@ -299,5 +302,94 @@ describe('SOE import — planning a class', () => {
       ]),
     );
     expect(plan.ticked).not.toContain(id('ENGLISH SPELLING COMPETITION'));
+  });
+});
+
+describe('SOE import — filling subjects', () => {
+  const catalogue = [
+    { id: 1, name: 'BIOLOGY', code: '9700' },
+    { id: 2, name: 'CHEMISTRY', code: '9701' },
+    { id: 9, name: 'BUSINESS STUDIES', code: '9609' },
+    { id: 4, name: 'MATHEMATICS', code: '9709' },
+    { id: 34, name: 'ENGLISH', code: null },
+  ];
+  const coded = (subject: string, date: string, code: string, time = '10:00 - 11:15'): SoePaper => ({ id: paperId++, subject, code, paper_date: date, time_text: time });
+  const withFill = (nodes: ImportNode[], papers: SoePaper[]) => {
+    const fill = proposeFill(nodes, papers, catalogue);
+    return { fill, all: [...nodes, ...fill.map((r) => fillNode(r, nodes.length))] };
+  };
+
+  it('reads paper numbers from O Level and A Level codes', () => {
+    expect(componentOf('2059/01')).toBe('1');
+    expect(componentOf('9700/12')).toBe('1');
+    expect(componentOf('9702/4')).toBe('4');
+    expect(componentOf('2059')).toBeNull();
+  });
+
+  it('fills an empty AS class: subjects from the catalogue by name and code, a part per component', () => {
+    const papers = [
+      coded('BIOLOGY (PRACTICAL)', '2026-12-07', '9700/33', '12:00 – 2:00'),
+      coded('BIOLOGY (MULTIPLE CHOICE)', '2026-12-15', '9700/12'),
+      coded('BIOLOGY', '2026-12-15', '9700/22', '11:15 - 12:30'),
+      coded('BUSINESS', '2026-12-17', '9609/12'),
+      coded('MATHEMATICS (PURE MATHEMATICS)', '2026-12-18', '9709/12', '10:00 - 11:50'),
+    ];
+    const { fill, all } = withFill([], papers);
+    expect(fill.filter((r) => r.kind === 'SUBJECT').map((r) => [r.name, r.board_code])).toEqual([
+      ['BIOLOGY', '9700'],
+      ['BUSINESS STUDIES', '9609'],
+      ['MATHEMATICS', '9709'],
+    ]);
+    expect(fill.filter((r) => r.kind === 'PART').map((r) => [r.name, r.paper_code])).toEqual([
+      ['PAPER 1 (MULTIPLE CHOICE)', '9700/12'],
+      ['PAPER 2', '9700/22'],
+      ['PAPER 3 (PRACTICAL)', '9700/33'],
+    ]);
+    const plan = planClass(all, new Map([[1, papers]]), [1]);
+    expect(plan.undated).toEqual([]);
+    const bio = fill.find((r) => r.name === 'BIOLOGY')!;
+    const p3 = fill.find((r) => r.name.startsWith('PAPER 3'))!;
+    expect(plan.slots.find((s) => s.node_id === p3.id)).toMatchObject({ paper_date: '2026-12-07', start_time: '12:00', end_time: '14:00' });
+    expect(plan.slots.some((s) => s.node_id === bio.id)).toBe(false);
+    expect(plan.slots.find((s) => s.node_id === fill.find((r) => r.name === 'MATHEMATICS')!.id)).toMatchObject({ paper_date: '2026-12-18' });
+  });
+
+  it('splits an O Level subject sitting P1, P4 and P2 on two days into coded papers', () => {
+    nextId = 400;
+    const chem = node('CHEMISTRY', null, { board_code: '5070' });
+    const papers = [paper('ECONOMICS P2 / CHEMISTRY P1, P4', '2026-12-09'), paper('ACCOUNTING P2 / CHEMISTRY P2', '2026-12-10')];
+    const { fill, all } = withFill([chem], papers);
+    expect(fill.map((r) => [r.name, r.paper_code, r.parent_id])).toEqual([
+      ['PAPER 1', '5070/01', chem.id],
+      ['PAPER 2', '5070/02', chem.id],
+      ['PAPER 4', '5070/04', chem.id],
+    ]);
+    const plan = planClass(all, new Map([[1, papers]]), [1]);
+    expect(plan.undated).toEqual([]);
+    expect(plan.slots.map((s) => [fill.find((r) => r.id === s.node_id)?.name, s.paper_date]).sort()).toEqual([
+      ['PAPER 1', '2026-12-09'],
+      ['PAPER 2', '2026-12-10'],
+      ['PAPER 4', '2026-12-09'],
+    ]);
+  });
+
+  it('gives Matric theory and practical their own parts', () => {
+    nextId = 500;
+    const phy = node('PHYSICS');
+    const { fill } = withFill([phy], [paper('PHYSICS PRACTICAL', '2026-12-09'), paper('PHYSICS THEORY', '2026-12-12')]);
+    expect(fill.map((r) => r.name)).toEqual(['PHYSICS PRACTICAL', 'PHYSICS THEORY']);
+  });
+
+  it('leaves alone a row that already has parts, a name and code that disagree, and a single paper', () => {
+    nextId = 600;
+    const eng = node('ENGLISH', null, { board_code: '1123' });
+    const nodes = [eng, node('ENGLISH GRAMMAR', eng.id), node('MATHEMATICS')];
+    const papers = [
+      paper('ENGLISH P1', '2026-12-16'),
+      paper('ENGLISH P2', '2026-12-19'),
+      paper('MATHEMATICS', '2026-12-15'),
+      coded('CHEMISTRY', '2026-12-11', '9700/22'),
+    ];
+    expect(proposeFill(nodes, papers, catalogue)).toEqual([]);
   });
 });

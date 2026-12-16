@@ -38,8 +38,8 @@ export class ExamRunsController {
   /** TAFSD-768: what importing the year's SOE schedules would create. Writes nothing. */
   @Get('soe-import')
   @RequireAction('school-setup.exams#view')
-  async soeImportPreview(@Query('year') year?: string) {
-    return { success: true, data: await this.runs.soeImportPreview(year) };
+  async soeImportPreview(@Query('year') year?: string, @Query('fill') fill?: string) {
+    return { success: true, data: await this.runs.soeImportPreview(year, fill === '1' || fill === 'true') };
   }
 
   /** TAFSD-768: create Draft runs from the chosen SOE schedules. */

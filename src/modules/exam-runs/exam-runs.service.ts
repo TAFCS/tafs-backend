@@ -19,7 +19,7 @@ import {
   slotTimeError,
 } from './exam-run.logic';
 import { CopyRunDto, CreateRunDto, SaveRowsDto, SoeImportDto, UpdateRunDto } from './exam-runs.dto';
-import { ImportNode, SoePaper, planClass } from './soe-import.logic';
+import { CatalogueSubject, FillRow, ImportNode, SoePaper, fillNode, planClass, proposeFill } from './soe-import.logic';
 
 type Tx = Prisma.TransactionClient;
 type Db = Tx | PrismaService;
@@ -42,6 +42,9 @@ type SoeImportClass = {
   papers?: { subject: string; paper_date: string; time_text: string; rows: { node_id: number; label: string; part: string | null }[]; unmatched: string[] }[];
   dates?: { label: string; campus: string | null; paper_date: string; start_time: string | null; end_time: string | null }[];
   undated?: { label: string; reason: string }[];
+  /** TAFSD-768: rows the import adds to the class's subjects (fill on). */
+  fill?: { kind: 'SUBJECT' | 'PART'; label: string; paper_code: string | null; why: string }[];
+  fillRows?: FillRow[];
   plan?: ReturnType<typeof planClass>;
 };
 
@@ -81,7 +84,11 @@ export class ExamRunsService {
   private async loadNodes(treeId: number, db: Db = this.prisma): Promise<ImportNode[]> {
     const rows = await db.subject_tree_nodes.findMany({
       where: { tree_id: treeId },
-      include: { subjects: { select: { name: true } }, campus_exclusions: { select: { campus_id: true } } },
+      include: {
+        subjects: { select: { name: true } },
+        campus_exclusions: { select: { campus_id: true } },
+        codes: { where: { board: 'Cambridge' }, select: { code: true } },
+      },
       orderBy: [{ sort_order: 'asc' }, { id: 'asc' }],
     });
     return rows.map((n) => ({
@@ -95,6 +102,8 @@ export class ExamRunsService {
       counts_toward_total: n.counts_toward_total,
       excluded_campus_ids: n.campus_exclusions.map((e) => e.campus_id),
       paper_code: n.paper_code,
+      subject_id: n.subject_id,
+      board_code: n.codes[0]?.code ?? null,
     }));
   }
 
@@ -560,7 +569,7 @@ export class ExamRunsService {
    * per class and schedule title, built from the schedule's papers. Nothing is
    * written. scheduleIds: only these schedules (default: all of the year's).
    */
-  async soeImportPlan(year?: string, scheduleIds?: number[]) {
+  async soeImportPlan(year?: string, scheduleIds?: number[], fill = false) {
     const academicYear = year && ACADEMIC_YEAR.test(year) ? year : currentAcademicYear();
     const schedules = await this.prisma.exam_schedules.findMany({
       where: { academic_year: academicYear, ...(scheduleIds ? { id: { in: scheduleIds } } : {}) },
@@ -600,6 +609,9 @@ export class ExamRunsService {
       }
     }
 
+    const catalogue: CatalogueSubject[] = fill
+      ? await this.prisma.subjects.findMany({ where: { is_active: true }, select: { id: true, name: true, code: true } })
+      : [];
     const classes: SoeImportClass[] = [];
     for (const g of groups.values()) {
       const tree = treeOf.get(g.classId);
@@ -609,10 +621,14 @@ export class ExamRunsService {
         continue;
       }
       const existing = tree.exam_runs.find((r) => r.name.toUpperCase() === g.name.toUpperCase());
-      const [nodes, campuses] = await Promise.all([this.loadNodes(tree.id), this.classCampuses(g.classId)]);
+      const [treeNodes, campuses] = await Promise.all([this.loadNodes(tree.id), this.classCampuses(g.classId)]);
       const classCampusIds = campuses.map((c) => c.id);
       const papersByCampus = new Map([...g.papersByCampus].filter(([c]) => classCampusIds.includes(c)));
       const ignoredCampuses = [...g.papersByCampus.keys()].filter((c) => !classCampusIds.includes(c)).map((c) => g.campusNames.get(c)!);
+      // TAFSD-768: with fill on, the subjects and parts the SOE shows are missing (proposeFill).
+      const allPapers = [...new Map([...papersByCampus.values()].flat().map((p) => [p.id, p])).values()];
+      const fillRows: FillRow[] = fill && !existing ? proposeFill(treeNodes, allPapers, catalogue) : [];
+      const nodes = [...treeNodes, ...fillRows.map((r) => fillNode(r, treeNodes.length))];
       const plan = planClass(nodes, papersByCampus, classCampusIds);
       const byId = new Map(nodes.map((n) => [n.id, n]));
       const pathOf = (id: number) => {
@@ -650,6 +666,8 @@ export class ExamRunsService {
           .map((s) => ({ label: pathOf(s.node_id), campus: s.campus_id == null ? null : (campusName.get(s.campus_id) ?? `#${s.campus_id}`), paper_date: s.paper_date, start_time: s.start_time, end_time: s.end_time }))
           .sort((a, b) => a.paper_date.localeCompare(b.paper_date) || a.label.localeCompare(b.label)),
         undated: plan.undated.map((u) => ({ label: pathOf(u.node_id), reason: u.reason })),
+        fill: fillRows.map((r) => ({ kind: r.kind, label: pathOf(r.id), paper_code: r.paper_code ?? r.board_code, why: r.why })),
+        fillRows,
         plan,
       });
     }
@@ -670,10 +688,10 @@ export class ExamRunsService {
   }
 
   /** The preview, without the internal plan. */
-  async soeImportPreview(year?: string) {
-    const r = await this.soeImportPlan(year);
+  async soeImportPreview(year?: string, fill = false) {
+    const r = await this.soeImportPlan(year, undefined, fill);
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    return { ...r, classes: r.classes.map(({ plan, ...c }) => c) };
+    return { ...r, classes: r.classes.map(({ plan, fillRows, ...c }) => c) };
   }
 
   /**
@@ -681,8 +699,8 @@ export class ExamRunsService {
    * A class that has gained a run with the same name since is skipped.
    */
   async soeImport(dto: SoeImportDto, by: string) {
-    const { academic_year, classes } = await this.soeImportPlan(dto.academic_year, dto.schedule_ids);
-    const results: { class: string; name: string; status: 'CREATED' | 'SKIPPED'; reason?: string; run_id?: number | null }[] = [];
+    const { academic_year, classes } = await this.soeImportPlan(dto.academic_year, dto.schedule_ids, dto.fill_subjects === true);
+    const results: { class: string; name: string; status: 'CREATED' | 'SKIPPED'; reason?: string; run_id?: number | null; added_rows?: number }[] = [];
     for (const c of classes) {
       if (c.status !== 'READY' || !c.plan || c.tree_id == null) {
         results.push({ class: c.class, name: c.name, status: 'SKIPPED', reason: c.reason, run_id: c.existing_run_id ?? null });
@@ -690,19 +708,39 @@ export class ExamRunsService {
       }
       const plan = c.plan;
       const treeId = c.tree_id;
+      const fillRows = c.fillRows ?? [];
       const note = `Imported from SOE schedule${c.schedule_ids.length > 1 ? 's' : ''} #${c.schedule_ids.join(', #')}.`;
       try {
         const run = await this.prisma.$transaction(async (tx) => {
           await this.assertNameFree(treeId, c.name, undefined, tx);
+          // Subject rows first (parents before parts), then the run on the real ids.
+          const real = new Map<number, number>();
+          const idOf = (id: number) => (id < 0 ? real.get(id)! : id);
+          for (const f of fillRows) {
+            const parentId = f.parent_id == null ? null : idOf(f.parent_id);
+            const last = await tx.subject_tree_nodes.aggregate({ where: { tree_id: treeId, parent_id: parentId }, _max: { sort_order: true } });
+            const n = await tx.subject_tree_nodes.create({
+              data: {
+                tree_id: treeId,
+                parent_id: parentId,
+                subject_id: f.subject_id,
+                paper_name: f.subject_id ? null : f.name,
+                paper_code: f.paper_code,
+                sort_order: (last._max.sort_order ?? 0) + 1,
+                ...(f.board_code ? { codes: { create: [{ board: 'Cambridge', code: f.board_code }] } } : {}),
+              },
+            });
+            real.set(f.id, n.id);
+          }
           const r = await tx.exam_runs.create({ data: { tree_id: treeId, name: c.name, notes: note, created_by: by, updated_by: by } });
           if (plan.ticked.length) {
-            await tx.exam_run_items.createMany({ data: plan.ticked.map((n) => ({ run_id: r.id, node_id: n, max_marks: null })) });
+            await tx.exam_run_items.createMany({ data: plan.ticked.map((n) => ({ run_id: r.id, node_id: idOf(n), max_marks: null })) });
           }
           if (plan.slots.length) {
             await tx.exam_run_slots.createMany({
               data: plan.slots.map((s) => ({
                 run_id: r.id,
-                node_id: s.node_id,
+                node_id: idOf(s.node_id),
                 campus_id: s.campus_id,
                 paper_date: new Date(`${s.paper_date}T00:00:00Z`),
                 start_time: s.start_time,
@@ -719,7 +757,17 @@ export class ExamRunsService {
           by,
           `${note} ${c.class} ${academic_year}: ${plan.ticked.length} row(s) ticked, ${plan.slots.length} date(s), ${plan.undated.length} left undated, ${unmatched} paper part(s) not matched.`,
         );
-        results.push({ class: c.class, name: c.name, status: 'CREATED', run_id: run.id });
+        if (fillRows.length) {
+          await this.auditLogs.log({
+            entity_type: 'SUBJECT_TREE',
+            entity_id: String(treeId),
+            action: 'NODES_ADDED_FROM_SOE',
+            changed_by: by || 'system',
+            note: `Added from the SOE for exam run #${run.id}: ${(c.fill ?? []).map((f) => f.label + (f.paper_code ? ` (${f.paper_code})` : '')).join('; ')}.`,
+            section: 'Subjects',
+          });
+        }
+        results.push({ class: c.class, name: c.name, status: 'CREATED', run_id: run.id, added_rows: fillRows.length });
       } catch (e) {
         if (!(e instanceof ConflictException)) throw e;
         results.push({ class: c.class, name: c.name, status: 'SKIPPED', reason: e.message });

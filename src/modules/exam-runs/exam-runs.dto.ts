@@ -118,4 +118,9 @@ export class SoeImportDto {
   @ArrayMaxSize(100)
   @IsInt({ each: true })
   schedule_ids: number[];
+
+  /** Also add the subjects and paper parts the SOE shows are missing (proposeFill). */
+  @IsOptional()
+  @IsBoolean()
+  fill_subjects?: boolean;
 }

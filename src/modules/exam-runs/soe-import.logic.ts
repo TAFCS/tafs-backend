@@ -15,7 +15,12 @@ import {
   slotTimeError,
 } from './exam-run.logic';
 
-export type ImportNode = RunNode & { paper_code?: string | null };
+export type ImportNode = RunNode & {
+  paper_code?: string | null;
+  subject_id?: number | null;
+  /** The row's Cambridge syllabus code (subject_node_codes), e.g. "5070". */
+  board_code?: string | null;
+};
 
 export type SoePaper = {
   /** exam_schedule_papers.id */
@@ -35,6 +40,12 @@ export type PartMatch = {
   partial: boolean;
   /** What made it partial, e.g. "P1" or "PRACTICAL". */
   part_label: string | null;
+  /** The components it sits, unresolved: paper numbers ("1", "4") or "THEORY" / "PRACTICAL". */
+  keys: string[];
+  /** The SOE's bracketed words, e.g. "MULTIPLE CHOICE". */
+  qualifier: string | null;
+  /** The component code when the paper is one subject, e.g. "9700/12". */
+  component_code: string | null;
 };
 
 export type PaperMatch = {
@@ -42,6 +53,8 @@ export type PaperMatch = {
   matches: PartMatch[];
   /** Parts of the paper's text that match no row. */
   unmatched: string[];
+  /** The same, with what else the paper says about them. */
+  unmatched_parts: { text: string; code_prefix: string | null }[];
 };
 
 const STOP_TAILS = new Set(['THEORY', 'PRACTICAL']);
@@ -80,6 +93,30 @@ function splitPaperNumbers(text: string): { base: string; papers: number[] } {
   if (!m) return { base: text, papers: [] };
   const rest = (m[3] ?? '').match(/\d/g) ?? [];
   return { base: m[1].trim(), papers: [Number(m[2]), ...rest.map(Number)] };
+}
+
+/**
+ * The paper number in a component code: "2059/01" → "1" (O Level), "9700/12" →
+ * "1" (A Level: paper 1, variant 2), "9702/4" → "4". Anything else: null.
+ */
+export function componentOf(code: string | null | undefined): string | null {
+  const last = (code ?? '').split('/').pop()?.trim() ?? '';
+  if (/^0\d$/.test(last)) return last[1];
+  if (/^\d\d$/.test(last)) return last[0];
+  if (/^\d$/.test(last)) return last;
+  return null;
+}
+
+/** "9700/33" → { prefix: "9700", keys: ["3"] }; "9618/32/42" → keys ["3", "4"]. One subject's code only. */
+function readCode(code: string | null): { prefix: string | null; keys: string[] } {
+  const m = (code ?? '').replace(/\s+/g, '').match(/^(\d{4})((?:\/\d{1,2})*)$/);
+  if (!m) return { prefix: null, keys: [] };
+  const keys = (m[2] ?? '')
+    .split('/')
+    .filter(Boolean)
+    .map((c) => componentOf(`/${c}`))
+    .filter((k): k is string => k != null);
+  return { prefix: m[1], keys };
 }
 
 /**
@@ -122,12 +159,18 @@ function nameIndex(nodes: ImportNode[]) {
   return { by, hidden };
 }
 
+/** The visible part of a row that is component `key`, if exactly one is. */
+function partFor(kids: ImportNode[], key: string): ImportNode | null {
+  const hits = /^\d$/.test(key)
+    ? kids.filter((k) => componentOf(k.paper_code) === key || new RegExp(`^PAPER ${key}( |$)`).test(norm(k.name)))
+    : kids.filter((k) => norm(k.name) === key || norm(k.name).endsWith(` ${key}`));
+  return hits.length === 1 ? hits[0] : null;
+}
+
 /** Match one paper's text against a class's rows. */
 export function matchPaper(nodes: ImportNode[], paper: SoePaper): PaperMatch {
   const { by, hidden } = nameIndex(nodes);
-  const byId = new Map(nodes.map((n) => [n.id, n]));
-  const kidsOf = (id: number) =>
-    nodes.filter((n) => n.parent_id === id && !hidden.has(n.id));
+  const kidsOf = (id: number) => nodes.filter((n) => n.parent_id === id && !hidden.has(n.id));
   const find = (text: string): number | null => {
     for (const s of spellings(text)) {
       const ids = by.get(s);
@@ -136,18 +179,25 @@ export function matchPaper(nodes: ImportNode[], paper: SoePaper): PaperMatch {
     return null;
   };
 
-  const parts = norm(paper.subject)
+  // "BIOLOGY (MULTIPLE CHOICE)": the brackets qualify a one-subject paper.
+  const bracket = paper.subject.match(/\(([^)]*)\)/);
+  const subject = bracket ? paper.subject.replace(bracket[0], ' ') : paper.subject;
+  const qualifier = bracket ? norm(bracket[1]) || null : null;
+
+  const parts = norm(subject)
     .split(/\s*(?:\/|&|\bAND\b)\s*/)
     .map((p) => p.trim())
     .filter(Boolean);
+  const single = parts.length === 1;
+  const code = single ? readCode(paper.code) : { prefix: null, keys: [] };
   const lastWords = parts.length > 1 ? parts[parts.length - 1].split(' ') : [];
   const tail = lastWords.length > 1 ? lastWords[lastWords.length - 1] : null;
 
   const matches: PartMatch[] = [];
   const unmatched: string[] = [];
+  const unmatchedParts: PaperMatch['unmatched_parts'] = [];
   parts.forEach((raw, i) => {
     const split = splitPaperNumbers(raw);
-    const papers = split.papers;
     let base = split.base;
     let component: string | null = null;
 
@@ -168,47 +218,151 @@ export function matchPaper(nodes: ImportNode[], paper: SoePaper): PaperMatch {
       }
     }
     if (id == null) {
-      unmatched.push(raw);
+      unmatched.push(bracket && single ? `${raw} (${qualifier})` : raw);
+      unmatchedParts.push({ text: base, code_prefix: code.prefix });
       return;
     }
 
-    // "PAKISTAN STUDIES P1": the part whose paper code ends /01, when the row has one per paper.
-    if (papers.length) {
+    // Which components of the row it sits: P1, P4 / the code's paper number / THEORY.
+    let keys: string[] = split.papers.map(String);
+    if (!keys.length && code.keys.length) keys = code.keys;
+    if (!keys.length && component) keys = [component];
+    if (!keys.length && qualifier && STOP_TAILS.has(qualifier)) keys = [qualifier];
+    const componentCode = single && code.prefix && code.keys.length === 1 ? (paper.code ?? '').replace(/\s+/g, '') : null;
+
+    if (keys.length) {
       const kids = kidsOf(id);
-      const picked = papers.map((p) =>
-        kids.filter((k) =>
-          new RegExp(`/0?${p}$`).test(
-            (byId.get(k.id)?.paper_code ?? '').trim(),
-          ),
-        ),
-      );
-      if (picked.every((list) => list.length === 1)) {
-        papers.forEach((p, j) =>
-          matches.push({
-            text: raw,
-            node_id: picked[j][0].id,
-            partial: false,
-            part_label: null,
-          }),
-        );
+      const picked = keys.map((k) => partFor(kids, k));
+      if (kids.length && picked.every((x) => x != null)) {
+        for (const k of picked) {
+          matches.push({ text: raw, node_id: k!.id, partial: false, part_label: null, keys: [], qualifier, component_code: componentCode });
+        }
         return;
       }
-      matches.push({
-        text: raw,
-        node_id: id,
-        partial: true,
-        part_label: papers.map((p) => `P${p}`).join(', '),
-      });
-      return;
     }
     matches.push({
       text: raw,
       node_id: id,
-      partial: component != null,
-      part_label: component,
+      partial: keys.length > 0,
+      part_label: keys.length ? keys.map((k) => (/^\d$/.test(k) ? `P${k}` : k)).join(', ') : null,
+      keys,
+      qualifier,
+      component_code: componentCode,
     });
   });
-  return { paper, matches, unmatched };
+  return { paper, matches, unmatched, unmatched_parts: unmatchedParts };
+}
+
+export type CatalogueSubject = { id: number; name: string; code: string | null };
+
+/** A row the import would add to the class's subjects. id is negative until saved. */
+export type FillRow = {
+  id: number;
+  parent_id: number | null;
+  name: string;
+  subject_id: number | null;
+  paper_code: string | null;
+  /** Cambridge code for a new subject row (subject_node_codes). */
+  board_code: string | null;
+  kind: 'SUBJECT' | 'PART';
+  why: string;
+};
+
+const sittingKey = (p: SoePaper) => `${p.paper_date}|${p.time_text.trim()}`;
+
+/**
+ * What to add to a class's subjects so its papers can be dated. Two cases only,
+ * both read straight off the SOE:
+ *  1. A paper names a catalogue subject the class has no row for, and its code
+ *     agrees (9700 → BIOLOGY): add that subject.
+ *  2. A row with no parts sits several papers at different times, each saying
+ *     which component it is (P1 / P2, 9700/12 / 9700/22, THEORY / PRACTICAL):
+ *     add one part per component, coded like the school's existing parts.
+ * Anything else (a name and code that disagree, a row that already has parts,
+ * a paper that doesn't say which component) is left alone.
+ */
+export function proposeFill(nodes: ImportNode[], papers: SoePaper[], catalogue: CatalogueSubject[]): FillRow[] {
+  const out: FillRow[] = [];
+  let next = -1;
+  const usedSubjects = new Set(nodes.map((n) => n.subject_id).filter((x): x is number => x != null));
+  const catByName = new Map(catalogue.map((c) => [norm(c.name), c]));
+  const catByCode = new Map(catalogue.filter((c) => c.code).map((c) => [c.code!.trim(), c]));
+
+  // 1. Subjects the class is missing.
+  for (const p of papers) {
+    for (const u of matchPaper(nodes, p).unmatched_parts) {
+      const words = u.text.split(' ');
+      const bases = STOP_TAILS.has(words[words.length - 1]) && words.length > 1 ? [u.text, words.slice(0, -1).join(' ')] : [u.text];
+      const byName = bases.flatMap(spellings).map((s) => catByName.get(s)).find((c) => c != null) ?? null;
+      const byCode = u.code_prefix ? (catByCode.get(u.code_prefix) ?? null) : null;
+      if (!byName || (byCode && byCode.id !== byName.id) || usedSubjects.has(byName.id)) continue;
+      usedSubjects.add(byName.id);
+      out.push({
+        id: next--,
+        parent_id: null,
+        name: byName.name,
+        subject_id: byName.id,
+        paper_code: null,
+        board_code: u.code_prefix,
+        kind: 'SUBJECT',
+        why: byCode ? `On the SOE as "${u.text}" with code ${u.code_prefix}` : `On the SOE as "${u.text}"`,
+      });
+    }
+  }
+  const withSubjects: ImportNode[] = [...nodes, ...out.map((r) => fillNode(r, nodes.length))];
+
+  // 2. Parts for rows that sit several components at different times.
+  const hidden = hiddenIds(withSubjects, null);
+  const sittings = new Map<number, { paper: SoePaper; m: PartMatch }[]>();
+  for (const p of papers) {
+    for (const m of matchPaper(withSubjects, p).matches) sittings.set(m.node_id, [...(sittings.get(m.node_id) ?? []), { paper: p, m }]);
+  }
+  for (const [nodeId, list] of sittings) {
+    const node = withSubjects.find((n) => n.id === nodeId)!;
+    if (withSubjects.some((n) => n.parent_id === nodeId && !hidden.has(n.id))) continue;
+    if (new Set(list.map((x) => sittingKey(x.paper))).size < 2) continue;
+    if (!list.every((x) => x.m.keys.length > 0)) continue;
+    const keys = [...new Set(list.flatMap((x) => x.m.keys))];
+    const digits = keys.every((k) => /^\d$/.test(k));
+    if (!digits && !keys.every((k) => STOP_TAILS.has(k))) continue;
+    keys.sort();
+    const board = node.board_code ?? out.find((r) => r.id === nodeId)?.board_code ?? null;
+    for (const k of keys) {
+      const alone = list.filter((x) => x.m.keys.length === 1 && x.m.keys[0] === k);
+      const quals = [...new Set(alone.map((x) => x.m.qualifier))];
+      const qual = quals.length === 1 && quals[0] && !STOP_TAILS.has(quals[0]) ? ` (${quals[0]})` : quals[0] === 'PRACTICAL' ? ' (PRACTICAL)' : '';
+      const codes = [...new Set(alone.map((x) => x.m.component_code).filter(Boolean))];
+      out.push({
+        id: next--,
+        parent_id: nodeId,
+        name: digits ? `PAPER ${k}${qual}` : `${node.name} ${k}`,
+        subject_id: null,
+        paper_code: digits ? (codes.length === 1 ? codes[0] : board ? `${board}/0${k}` : null) : null,
+        board_code: null,
+        kind: 'PART',
+        why: `${node.name} sits ${list.length} papers at different times (${list.map((x) => x.m.part_label).join(', ')})`,
+      });
+    }
+  }
+  return out;
+}
+
+/** A proposed row as a tree node, after the existing ones. */
+export function fillNode(r: FillRow, order: number): ImportNode {
+  return {
+    id: r.id,
+    parent_id: r.parent_id,
+    name: r.name,
+    grading_kind: 'MARKS',
+    is_removed: false,
+    sort_order: 10_000 + order - r.id,
+    counts_toward_parent: true,
+    counts_toward_total: true,
+    excluded_campus_ids: [],
+    paper_code: r.paper_code,
+    subject_id: r.subject_id,
+    board_code: r.board_code,
+  };
 }
 
 export type PlannedSlot = {
