@@ -492,11 +492,13 @@ export class SubjectTreesService {
 
   async deleteTree(id: number, by: string) {
     const tree = await this.treeOr404(id);
-    const [choices, linked] = await Promise.all([
+    const [choices, linked, runs] = await Promise.all([
       this.prisma.student_subject_choices.count({ where: { subject_tree_nodes: { tree_id: id } } }),
       this.prisma.subject_trees.count({ where: { template_id: id } }),
+      this.prisma.exam_runs.count({ where: { tree_id: id } }),
     ]);
     if (choices) throw new ConflictException(`${choices} student subject choice(s) use this tree. A tree with history cannot be deleted.`);
+    if (runs) throw new ConflictException(`${runs} exam run(s) are built on this tree. Delete them in Exams first.`);
     if (linked) throw new ConflictException(`${linked} class tree(s) inherit from this template. Delete those first.`);
     await this.prisma.$transaction(async (tx) => {
       // Children first is handled by the cascade on parent_id; the self-references are SetNull.
@@ -780,9 +782,21 @@ export class SubjectTreesService {
         }
         await this.assertNoChoices(tx, [...doomed], 'any');
         const classRoots = linkedRoots.filter((r) => !linkedRoots.some((o) => o.id === r.parent_id)).map((r) => r.id);
-        if (classRoots.length) await tx.subject_tree_nodes.deleteMany({ where: { id: { in: classRoots } } });
+        // TAFSD-762: a class node an exam run uses is hidden, not deleted, so the run keeps its values.
+        const keep: number[] = [];
+        for (const r of classRoots) {
+          const trows = await tx.subject_tree_nodes.findMany({ where: { tree_id: linkedRoots.find((x) => x.id === r)!.tree_id }, select: { id: true, parent_id: true, sort_order: true } });
+          if (await this.usedByExamRuns(tx, [...subtreeIds(trows, r)])) keep.push(r);
+        }
+        if (keep.length) await tx.subject_tree_nodes.updateMany({ where: { id: { in: keep } }, data: { is_removed: true } });
+        const drop = classRoots.filter((r) => !keep.includes(r));
+        if (drop.length) await tx.subject_tree_nodes.deleteMany({ where: { id: { in: drop } } });
         await tx.subject_tree_nodes.delete({ where: { id: nodeId } });
       } else if (node.template_node_id != null) {
+        await this.assertNoChoices(tx, ids, 'open');
+        await tx.subject_tree_nodes.update({ where: { id: nodeId }, data: { is_removed: true } });
+      } else if (await this.usedByExamRuns(tx, ids)) {
+        // TAFSD-762: an exam run uses it; hide it so the run keeps its values.
         await this.assertNoChoices(tx, ids, 'open');
         await tx.subject_tree_nodes.update({ where: { id: nodeId }, data: { is_removed: true } });
       } else {
@@ -801,6 +815,16 @@ export class SubjectTreesService {
     await this.prisma.subject_tree_nodes.update({ where: { id: nodeId }, data: { is_removed: false } });
     await this.audit('SUBJECT_TREE', node.tree_id, 'NODE_RESTORED', by, `Restored node #${nodeId}.`);
     return this.getTree(node.tree_id);
+  }
+
+  /** TAFSD-762: whether any exam run ticks or dates one of these nodes (their FKs restrict deletes). */
+  private async usedByExamRuns(tx: Tx, nodeIds: number[]) {
+    if (!nodeIds.length) return false;
+    const [items, slots] = await Promise.all([
+      tx.exam_run_items.count({ where: { node_id: { in: nodeIds } } }),
+      tx.exam_run_slots.count({ where: { node_id: { in: nodeIds } } }),
+    ]);
+    return items + slots > 0;
   }
 
   private async assertNoChoices(tx: Tx, nodeIds: number[], which: 'any' | 'open') {
@@ -1019,7 +1043,7 @@ export class SubjectTreesService {
         if (open) throw new ConflictException(`${open} student(s) in ${w.tree.label === 'this class' ? 'this class' : w.tree.label} are taking this as an elective. Untick them in Student electives first.`);
       }
       for (const w of work.filter((x) => x.tree.kind === 'CLASS')) {
-        const history = await tx.student_subject_choices.count({ where: { node_id: { in: ids.get(w)! } } });
+        const history = (await tx.student_subject_choices.count({ where: { node_id: { in: ids.get(w)! } } })) || (await this.usedByExamRuns(tx, ids.get(w)!));
         if (history) await tx.subject_tree_nodes.update({ where: { id: w.nodeId }, data: { is_removed: true } });
         else await tx.subject_tree_nodes.delete({ where: { id: w.nodeId } });
       }

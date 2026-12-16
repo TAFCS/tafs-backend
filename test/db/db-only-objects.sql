@@ -153,3 +153,9 @@ CREATE UNIQUE INDEX "subject_trees_class_year_key" ON "subject_trees"("academic_
 ALTER TABLE "student_subject_choices" ADD CONSTRAINT "student_subject_choices_dates_chk"
   CHECK ("ends_on" IS NULL OR "ends_on" >= "starts_on");
 CREATE UNIQUE INDEX "student_subject_choices_open_key" ON "student_subject_choices"("student_id", "node_id") WHERE "ends_on" IS NULL;
+
+-- ── 20261216120000_tafsd762_exam_runs ───────────────────────────────────────
+CREATE UNIQUE INDEX "exam_run_slots_all_campus_key" ON "exam_run_slots"("run_id", "node_id") WHERE "campus_id" IS NULL;
+CREATE UNIQUE INDEX "exam_run_slots_campus_key" ON "exam_run_slots"("run_id", "node_id", "campus_id") WHERE "campus_id" IS NOT NULL;
+ALTER TABLE "exam_run_items" ADD CONSTRAINT "exam_run_items_max_marks_chk" CHECK ("max_marks" IS NULL OR "max_marks" > 0);
+ALTER TABLE "exam_runs" ADD CONSTRAINT "exam_runs_name_chk" CHECK (NULLIF(BTRIM("name"), '') IS NOT NULL);
