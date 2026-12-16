@@ -107,10 +107,21 @@ export class UpdateClassScheduleDto {
 /** One weekday that runs to different times. Replaces the base for that day. */
 // ─── TAFSD-760: bulk actions on the Attendance Settings class schedules ───
 
-/** One set of timings saved as a new schedule for each picked class. */
+/**
+ * One set of timings saved as a new schedule for each picked class — at each
+ * picked campus (TAFSD-772). `campus_id` is the one-campus form the page sent
+ * before; either may be given, and both are merged.
+ */
 export class BulkCreateClassScheduleDto {
+  @IsOptional()
   @IsInt()
-  campus_id: number;
+  campus_id?: number;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsInt({ each: true })
+  campus_ids?: number[];
 
   @IsArray()
   @ArrayMinSize(1)
@@ -185,6 +196,16 @@ export class BulkUpdateClassScheduleDto {
   @IsDateString()
   effective_to?: string | null;
 
+  /**
+   * TAFSD-772: replaces every picked row's weekday overrides when present; an
+   * empty array clears them. Omitted leaves each row's own overrides alone.
+   */
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => ScheduleDayDto)
+  days?: ScheduleDayDto[];
+
   @IsOptional()
   @IsBoolean()
   notify_parents?: boolean;
@@ -204,8 +225,10 @@ export interface BulkScheduleResult {
   done: number;
   /** bulk-create: a schedule for that class already starts on that date. */
   skipped: number;
+  /** bulk-create: a picked class that a picked campus does not offer. */
+  not_offered: number;
   failed: number;
-  errors: { id?: number; class_id?: number; message: string }[];
+  errors: { id?: number; campus_id?: number; class_id?: number; message: string }[];
   /** Summed over every announcement made, when parents were notified. */
   notification: { families_notified: number; skipped_no_family: number; failed: number } | null;
   notification_warning: string | null;
@@ -259,27 +282,44 @@ export class ClassCheckInScheduleService {
     if (classId != null) this.scope.assertClass(user, classId);
   }
 
-  async findAll(campusId: number, user?: IJwtStaffPayload) {
-    this.assertCampus(user, campusId);
+  /**
+   * TAFSD-772: one campus, several, or none. Named campuses are asserted one by
+   * one; none means every campus in the caller's scope (all of them when
+   * campus is unrestricted). A class-restricted caller sees only their classes.
+   */
+  async findAll(campusIds: number | number[] | null | undefined, user?: IJwtStaffPayload) {
+    const requested = campusIds == null ? [] : Array.isArray(campusIds) ? campusIds : [campusIds];
+    let campuses: number[] | undefined = requested.length ? requested : undefined;
+    let classes: number[] | undefined;
+    if (user) {
+      campuses = this.scope.campusIdsFor(user, requested);
+      classes = this.scope.classIdsFor(user);
+    }
+    const where = {
+      ...(campuses ? { campus_id: { in: campuses } } : {}),
+      ...(classes ? { class_id: { in: classes } } : {}),
+    };
     const schedules = await this.prisma.class_check_in_schedules.findMany({
-      where: { campus_id: campusId },
+      where,
       include: SCHEDULE_INCLUDE,
-      orderBy: { effective_from: 'desc' },
+      orderBy: [{ campus_id: 'asc' }, { effective_from: 'desc' }],
     });
 
     // What was last announced, so the settings page can show whether parents
     // have been told about the timings currently on screen.
     const announcements = await this.prisma.class_timing_notifications.findMany({
-      where: { campus_id: campusId },
+      where,
       orderBy: { created_at: 'desc' },
     });
-    const lastByClass = new Map<number, (typeof announcements)[number]>();
+    const pairKey = (campusId: number, classId: number) => `${campusId}:${classId}`;
+    const lastByPair = new Map<string, (typeof announcements)[number]>();
     for (const row of announcements) {
-      if (!lastByClass.has(row.class_id)) lastByClass.set(row.class_id, row);
+      const key = pairKey(row.campus_id, row.class_id);
+      if (!lastByPair.has(key)) lastByPair.set(key, row);
     }
 
     return schedules.map((schedule) => {
-      const last = lastByClass.get(schedule.class_id) ?? null;
+      const last = lastByPair.get(pairKey(schedule.campus_id, schedule.class_id)) ?? null;
       return {
         ...schedule,
         last_notified_at: last?.created_at ?? null,
@@ -670,7 +710,7 @@ export class ClassCheckInScheduleService {
   // that fails is reported and the rest carry on.
 
   private newBulkResult(total: number): BulkScheduleResult {
-    return { total, done: 0, skipped: 0, failed: 0, errors: [], notification: null, notification_warning: null };
+    return { total, done: 0, skipped: 0, not_offered: 0, failed: 0, errors: [], notification: null, notification_warning: null };
   }
 
   private addNotification(result: BulkScheduleResult, report: ClassTimingNotificationReport | null | undefined, warning?: string | null) {
@@ -701,18 +741,51 @@ export class ClassCheckInScheduleService {
     return err instanceof Error ? err.message : String(err);
   }
 
+  /**
+   * Which of the picked classes each picked campus offers. A campus with no
+   * class mapping at all is taken to offer every class, so a campus whose
+   * mapping was never filled in behaves as it did before this check.
+   */
+  private async offeredPairs(campusIds: number[], classIds: number[]) {
+    const rows = await this.prisma.campus_classes.findMany({
+      where: { campus_id: { in: campusIds } },
+      select: { campus_id: true, class_id: true, is_active: true },
+    });
+    const mapped = new Set(rows.map((r) => r.campus_id));
+    const offered = new Set(rows.filter((r) => r.is_active !== false).map((r) => `${r.campus_id}:${r.class_id}`));
+    const pairs: { campusId: number; classId: number; offered: boolean }[] = [];
+    for (const campusId of campusIds) {
+      for (const classId of classIds) {
+        pairs.push({ campusId, classId, offered: !mapped.has(campusId) || offered.has(`${campusId}:${classId}`) });
+      }
+    }
+    return pairs;
+  }
+
   async bulkCreate(dto: BulkCreateClassScheduleDto, createdBy?: string, changedBy?: string, user?: IJwtStaffPayload) {
     const classIds = [...new Set(dto.class_ids)];
-    // Every class is checked before anything is written, so an out-of-scope
+    const campusIds = [...new Set([...(dto.campus_ids ?? []), ...(dto.campus_id != null ? [dto.campus_id] : [])])];
+    if (campusIds.length === 0) {
+      throw new BadRequestException('Pick at least one campus');
+    }
+    if (campusIds.length * classIds.length > 1000) {
+      throw new BadRequestException('Too many campus and class pairs in one save (at most 1000)');
+    }
+    // Every pair is checked before anything is written, so an out-of-scope
     // pick refuses the whole save instead of half-applying it.
-    for (const classId of classIds) this.assertCampus(user, dto.campus_id, classId);
+    for (const campusId of campusIds) for (const classId of classIds) this.assertCampus(user, campusId, classId);
 
-    const result = this.newBulkResult(classIds.length);
-    for (const classId of classIds) {
+    const pairs = await this.offeredPairs(campusIds, classIds);
+    const result = this.newBulkResult(pairs.length);
+    for (const { campusId, classId, offered } of pairs) {
+      if (!offered) {
+        result.not_offered++;
+        continue;
+      }
       try {
         const saved = await this.create(
           {
-            campus_id: dto.campus_id,
+            campus_id: campusId,
             class_id: classId,
             expected_check_in: dto.expected_check_in,
             end_time: dto.end_time,
@@ -733,7 +806,7 @@ export class ClassCheckInScheduleService {
         if (message.includes('already exists')) result.skipped++;
         else {
           result.failed++;
-          result.errors.push({ class_id: classId, message });
+          result.errors.push({ campus_id: campusId, class_id: classId, message });
         }
       }
     }
@@ -760,7 +833,7 @@ export class ClassCheckInScheduleService {
         this.addNotification(result, saved.notification_report, saved.notification_warning);
       } catch (err) {
         result.failed++;
-        result.errors.push({ id: row.id, class_id: row.class_id, message: this.messageOf(err) });
+        result.errors.push({ id: row.id, campus_id: row.campus_id, class_id: row.class_id, message: this.messageOf(err) });
       }
     }
     if (result.done === 0 && result.failed > 0) {
@@ -778,7 +851,7 @@ export class ClassCheckInScheduleService {
         result.done++;
       } catch (err) {
         result.failed++;
-        result.errors.push({ id: row.id, class_id: row.class_id, message: this.messageOf(err) });
+        result.errors.push({ id: row.id, campus_id: row.campus_id, class_id: row.class_id, message: this.messageOf(err) });
       }
     }
     return result;
@@ -793,7 +866,7 @@ export class ClassCheckInScheduleService {
       if (announced.report) result.done++;
       else {
         result.failed++;
-        result.errors.push({ id: row.id, class_id: row.class_id, message: announced.warning ?? 'Not sent' });
+        result.errors.push({ id: row.id, campus_id: row.campus_id, class_id: row.class_id, message: announced.warning ?? 'Not sent' });
       }
       this.addNotification(result, announced.report, announced.warning);
     }

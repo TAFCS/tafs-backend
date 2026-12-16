@@ -45,11 +45,19 @@ export class ClassCheckInScheduleController {
   @Get()
   @CheckPolicies((ability) => ability.can(Action.Read, 'Policy'))
   @RequireAction('attendance.settings#view')
-  async findAll(@Query('campus_id') campusId: string, @Req() req: { user: IJwtStaffPayload }) {
-    if (!campusId) {
-      throw new BadRequestException('campus_id is required');
+  async findAll(
+    @Query('campus_id') campusId: string | string[] | undefined,
+    @Query('campus_ids') campusIds: string | string[] | undefined,
+    @Req() req: { user: IJwtStaffPayload },
+  ) {
+    // TAFSD-772: repeated or comma-joined; none means every campus in scope.
+    const raw = [campusId, campusIds].flat().filter((v): v is string => typeof v === 'string');
+    const ids = raw.flatMap((v) => v.split(',')).map((v) => v.trim()).filter(Boolean);
+    const parsed = ids.map((v) => Number(v));
+    if (parsed.some((n) => !Number.isInteger(n) || n <= 0)) {
+      throw new BadRequestException('campus_id must be a list of campus ids');
     }
-    const data = await this.service.findAll(parseInt(campusId, 10), req.user);
+    const data = await this.service.findAll([...new Set(parsed)], req.user);
     return createApiResponse(data, HttpStatus.OK, 'Class schedules retrieved successfully');
   }
 

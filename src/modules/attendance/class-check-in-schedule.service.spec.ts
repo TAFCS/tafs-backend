@@ -30,6 +30,10 @@ const makeService = (overrides: {
       delete: jest.fn(),
     },
     class_timing_notifications: { findMany: jest.fn().mockResolvedValue([]) },
+    // No mapping: every campus is taken to offer every class.
+    campus_classes: { findMany: jest.fn().mockResolvedValue([]) },
+    class_check_in_schedule_days: { deleteMany: jest.fn(), create: jest.fn() },
+    $transaction: jest.fn().mockResolvedValue([]),
   };
 
   const auditLogs = { log: jest.fn().mockResolvedValue(undefined) };
@@ -50,6 +54,8 @@ const makeService = (overrides: {
       if (overrides.outOfScope) throw new ForbiddenException('out of scope');
     }),
     assertClass: jest.fn(),
+    campusIdsFor: jest.fn((_user: unknown, requested: number[]) => (requested.length ? requested : undefined)),
+    classIdsFor: jest.fn(() => undefined),
   };
 
   const service = new ClassCheckInScheduleService(
@@ -308,5 +314,70 @@ describe('ClassCheckInScheduleService bulk actions (TAFSD-760)', () => {
     expect(result.done).toBe(2);
     expect(result.notification).toEqual({ families_notified: 4, skipped_no_family: 2, failed: 0 });
     expect(result.notification_warning).toContain('2 student(s) with no family link');
+  });
+
+  // ─── TAFSD-772: across campuses ───────────────────────────────────────
+
+  it('creates one schedule per campus × class when several campuses are picked', async () => {
+    const { service, prisma } = makeService();
+    const { campus_id: _ignored, ...rest } = bulkCreate;
+    const result = await service.bulkCreate({ ...rest, campus_ids: [7, 9] }, 'u1', 'admin', USER);
+
+    const made = prisma.class_check_in_schedules.create.mock.calls.map((c: any[]) => `${c[0].data.campus_id}:${c[0].data.class_id}`);
+    expect(made).toEqual(['7:6', '7:8', '9:6', '9:8']);
+    expect(result).toEqual(expect.objectContaining({ total: 4, done: 4 }));
+  });
+
+  it('skips a class a campus does not offer, and says so', async () => {
+    const { service, prisma } = makeService();
+    // Campus 9 offers class 6 only; campus 7 has no mapping, so it takes both.
+    prisma.campus_classes.findMany.mockResolvedValue([{ campus_id: 9, class_id: 6, is_active: true }]);
+    const result = await service.bulkCreate({ ...bulkCreate, campus_ids: [9] }, 'u1', 'admin', USER);
+
+    const made = prisma.class_check_in_schedules.create.mock.calls.map((c: any[]) => `${c[0].data.campus_id}:${c[0].data.class_id}`);
+    expect(made).toEqual(['9:6', '7:6', '7:8']);
+    expect(result).toEqual(expect.objectContaining({ total: 4, done: 3, not_offered: 1 }));
+  });
+
+  it('refuses a bulk create that names no campus', async () => {
+    const { service } = makeService();
+    const { campus_id: _ignored, ...rest } = bulkCreate;
+    await expect(service.bulkCreate(rest, 'u1', 'admin', USER)).rejects.toThrow('Pick at least one campus');
+  });
+
+  it('bulk update replaces weekday overrides on every row when days are sent', async () => {
+    const { service, prisma } = makeService();
+    const days = [{ day_of_week: 5, expected_check_in: '08:00', end_time: '11:30', intermediate_time: '10:00' }];
+
+    const result = await service.bulkUpdate({ ids: [1, 2], days }, 'admin', USER);
+
+    expect(result.done).toBe(2);
+    expect(prisma.class_check_in_schedule_days.deleteMany).toHaveBeenCalledTimes(2);
+    expect(prisma.class_check_in_schedule_days.create).toHaveBeenCalledTimes(2);
+  });
+
+  it('bulk update with an empty days list clears the overrides', async () => {
+    const { service, prisma } = makeService();
+    const result = await service.bulkUpdate({ ids: [1], days: [] }, 'admin', USER);
+    expect(result.done).toBe(1);
+    expect(prisma.class_check_in_schedule_days.deleteMany).toHaveBeenCalledWith({ where: { schedule_id: 1 } });
+    expect(prisma.class_check_in_schedule_days.create).not.toHaveBeenCalled();
+  });
+
+  it('lists several campuses at once, matching announcements by campus and class', async () => {
+    const { service, prisma } = makeService();
+    prisma.class_check_in_schedules.findMany.mockResolvedValue([
+      { ...EXISTING, id: 1, campus_id: 7, end_time: time('14:00') },
+      { ...EXISTING, id: 2, campus_id: 9, end_time: time('14:00') },
+    ]);
+    prisma.class_timing_notifications.findMany.mockResolvedValue([
+      { campus_id: 9, class_id: 6, start_time: time('08:00'), end_time: time('14:00'), created_at: new Date() },
+    ]);
+
+    const rows = await service.findAll([7, 9], USER);
+
+    expect(prisma.class_check_in_schedules.findMany.mock.calls[0][0].where).toEqual({ campus_id: { in: [7, 9] } });
+    // Campus 9 was told; campus 7 was not, even though it is the same class.
+    expect(rows.map((r: any) => r.parents_out_of_date)).toEqual([true, false]);
   });
 });
