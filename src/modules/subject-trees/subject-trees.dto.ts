@@ -146,6 +146,19 @@ export class CreateNodeDto extends NodeSettingsDto {
   subject_id?: number | null;
 }
 
+/** TAFSD-783: bring subjects and papers another class of the segment has into this one. */
+export class AddFromSisterDto {
+  @IsInt()
+  source_tree_id: number;
+
+  /** The other class's nodes to add. A missing subject above a chosen paper comes too. */
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(500)
+  @IsInt({ each: true })
+  source_node_ids: number[];
+}
+
 export class CreateTreeDto {
   @Matches(YEAR, { message: 'academic_year must look like 2026-2027' })
   academic_year: string;

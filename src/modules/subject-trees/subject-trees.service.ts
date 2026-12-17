@@ -18,16 +18,20 @@ import {
   OfferNode,
   dayKey,
   isNodeField,
+  liveIds,
   nest,
   offeredNodeIds,
   studentNodeIds,
   studentWarnings,
   subtreeIds,
+  treeOrder,
   weightWarnings,
+  withMissingAncestors,
   wouldCycle,
 } from './subject-tree.logic';
 import { isElective } from './student-subjects.logic';
 import {
+  AddFromSisterDto,
   CopyYearDto,
   CreateNodeDto,
   CreateTreeDto,
@@ -53,6 +57,21 @@ type MatchRow = {
 };
 type TreeRows = { kind: SubjectTreeKind; rows: MatchRow[] };
 type SpreadTarget = { id: number; kind: SubjectTreeKind; label: string };
+
+/** TAFSD-783: one other class's subjects and papers that this class lacks. */
+export type MissingFromSister = {
+  tree_id: number;
+  class: { id: number; description: string } | null;
+  items: {
+    source_node_id: number;
+    parent_source_node_id: number | null;
+    label: string;
+    parent_label: string | null;
+    codes: string[];
+    kind: 'subject' | 'part';
+    removed_here: boolean;
+  }[];
+};
 
 /** The settings without the list of other classes. */
 function withoutAlso<T extends { also_tree_ids?: number[] }>(dto: T): T {
@@ -909,12 +928,7 @@ export class SubjectTreesService {
     if (!tree) throw new NotFoundException('Subject tree not found');
     if (tree.kind !== 'CLASS') throw new BadRequestException('Changes are made on a class.');
     const segmentId = tree.classes?.segment_id ?? null;
-    const siblings = segmentId == null
-      ? []
-      : await tx.subject_trees.findMany({
-          where: { academic_year: tree.academic_year, kind: 'CLASS', id: { not: treeId }, classes: { segment_id: segmentId } },
-          select: { id: true, classes: { select: { description: true } } },
-        });
+    const siblings = await this.sisterTrees(tx, treeId, tree.academic_year, segmentId);
     const want = new Set(alsoIds.filter((id) => id !== treeId));
     if ([...want].some((id) => !siblings.some((t) => t.id === id))) {
       throw new BadRequestException('Some of the chosen classes are not in this segment and year.');
@@ -926,6 +940,16 @@ export class SubjectTreesService {
     }
     for (const t of siblings) if (want.has(t.id)) targets.push({ id: t.id, kind: 'CLASS', label: t.classes?.description ?? `#${t.id}` });
     return { source: { id: tree.id, kind: tree.kind as SubjectTreeKind }, targets };
+  }
+
+  /** The other class trees of the same segment and year, by class. */
+  private async sisterTrees(tx: Tx, treeId: number, year: string, segmentId: number | null) {
+    if (segmentId == null) return [];
+    return tx.subject_trees.findMany({
+      where: { academic_year: year, kind: 'CLASS', id: { not: treeId }, classes: { segment_id: segmentId } },
+      select: { id: true, classes: { select: { id: true, description: true } } },
+      orderBy: { class_id: 'asc' },
+    });
   }
 
   private async matchRows(tx: Tx, treeId: number): Promise<MatchRow[]> {
@@ -1385,6 +1409,136 @@ export class SubjectTreesService {
       choices: choices.map((c) => ({ ...this.choiceView(c), label: nodes.find((n) => n.id === c.node_id)?.label ?? null })),
       warnings: studentWarnings(rows, taken, groups, tree.min_subjects, tree.max_subjects),
     };
+  }
+
+  // ------------------------------- TAFSD-783: what another class has and this one doesn't
+
+  /**
+   * The sister's nodes that show (not removed there) and have no live match here,
+   * in the sister's order. Matched the way a spread edit is (matchNode).
+   * removed_here: the match exists here but was removed earlier.
+   */
+  private missingFrom(src: TreeRows, dst: TreeRows): { id: number; removedHere: boolean }[] {
+    const live = liveIds(src.rows);
+    const out: { id: number; removedHere: boolean }[] = [];
+    for (const id of treeOrder(src.rows)) {
+      if (!live.has(id)) continue;
+      const m = this.matchNode(src, id, dst);
+      if (m && !m.is_removed) continue;
+      out.push({ id, removedHere: m != null });
+    }
+    return out;
+  }
+
+  /** For each other class of the segment and year: its subjects and papers this class lacks. Class trees only. */
+  async missingFromSisters(treeId: number): Promise<MissingFromSister[]> {
+    return this.prisma.$transaction(async (tx) => {
+      const tree = await this.treeOr404(treeId, tx);
+      if (tree.kind !== 'CLASS') return [];
+      const sisters = await this.sisterTrees(tx, treeId, tree.academic_year, tree.classes?.segment_id ?? null);
+      if (!sisters.length) return [];
+      const dst: TreeRows = { kind: 'CLASS', rows: await this.matchRows(tx, treeId) };
+      const out: MissingFromSister[] = [];
+      for (const s of sisters) {
+        const src: TreeRows = { kind: 'CLASS', rows: await this.matchRows(tx, s.id) };
+        const missing = this.missingFrom(src, dst);
+        if (!missing.length) continue;
+        const views = new Map((await this.loadNodes(s.id, tx)).map((n) => [n.id, n]));
+        out.push({
+          tree_id: s.id,
+          class: s.classes,
+          items: missing.map(({ id, removedHere }) => {
+            const n = views.get(id)!;
+            const parent = n.parent_id != null ? views.get(n.parent_id) : undefined;
+            return {
+              source_node_id: n.id,
+              parent_source_node_id: n.parent_id,
+              label: n.label,
+              parent_label: parent?.label ?? null,
+              codes: [...new Set([n.paper_code, ...n.codes.map((c) => c.code)].filter((c): c is string => !!c))],
+              kind: n.parent_id == null ? 'subject' : 'part',
+              removed_here: removedHere,
+            };
+          }),
+        });
+      }
+      return out;
+    });
+  }
+
+  /**
+   * Adds the chosen nodes of a sister class (same segment and year) to this class
+   * only, parents first, with a missing subject above a chosen paper coming too.
+   * Settings are copied as copyNodes copies them; option groups stay per class.
+   * A node removed here earlier comes back with the sister's settings. Anything
+   * already here is skipped, so a second run adds nothing.
+   */
+  async addFromSister(treeId: number, dto: AddFromSisterDto, by: string) {
+    if (dto.source_tree_id === treeId) throw new BadRequestException('Pick another class.');
+    const result = await this.prisma.$transaction(async (tx) => {
+      // Refuses a tree that is not a class, or a source outside its segment and year.
+      const { targets } = await this.spreadTargets(tx, treeId, [dto.source_tree_id]);
+      const source = targets.find((t) => t.kind === 'CLASS' && t.id === dto.source_tree_id);
+      if (!source) throw new BadRequestException('That class is not in this segment and year.');
+      const src: TreeRows = { kind: 'CLASS', rows: await this.matchRows(tx, source.id) };
+      const missing = new Set(this.missingFrom(src, { kind: 'CLASS', rows: await this.matchRows(tx, treeId) }).map((m) => m.id));
+      const chosen = [...new Set(dto.source_node_ids)];
+      const order = withMissingAncestors(src.rows, chosen.filter((id) => missing.has(id)), missing);
+      let skipped = chosen.filter((id) => !missing.has(id)).length;
+      const nodes = new Map(
+        (await tx.subject_tree_nodes.findMany({ where: { tree_id: source.id }, include: NODE_INCLUDE })).map((n) => [n.id, n]),
+      );
+      let added = 0;
+      for (const id of order) {
+        const n = nodes.get(id)!;
+        const dst: TreeRows = { kind: 'CLASS', rows: await this.matchRows(tx, treeId) };
+        const m = this.matchNode(src, id, dst);
+        if (m && !m.is_removed) {
+          skipped++;
+          continue;
+        }
+        const parent = n.parent_id != null ? this.matchNode(src, n.parent_id, dst) : null;
+        if (n.parent_id != null && !parent) {
+          skipped++;
+          continue;
+        }
+        const settings: NodeSettingsDto = {
+          paper_name: n.paper_name,
+          sor_label: n.sor_label,
+          children_on_sor: n.children_on_sor,
+          weight: n.weight == null ? null : Number(n.weight),
+          counts_toward_parent: n.counts_toward_parent,
+          counts_toward_total: n.counts_toward_total,
+          grading_kind: n.grading_kind,
+          is_compulsory: n.is_compulsory,
+          short_code: n.short_code,
+          paper_code: n.paper_code,
+          is_taught: n.is_taught,
+          codes: n.codes.map((c) => ({ board: c.board, code: c.code })),
+          excluded_campus_ids: n.campus_exclusions.map((e) => e.campus_id),
+        };
+        const made = await this.insertNode(
+          tx,
+          treeId,
+          { ...settings, subject_id: n.subject_id, parent_id: parent?.id ?? null, sort_order: n.sort_order },
+          n.template_node_id,
+        );
+        if (made.is_removed) {
+          // insertNode brought back a node removed earlier: give it the sister's settings.
+          await this.writeNode(tx, made.id, settings);
+          if (made.template_node_id == null && n.template_node_id != null) {
+            await tx.subject_tree_nodes.update({ where: { id: made.id }, data: { template_node_id: n.template_node_id } });
+          }
+        } else if (n.template_node_id != null && n.overridden_fields.length) {
+          // Same template link as the sister, so it keeps the sister's own changes (as copyNodes does).
+          await tx.subject_tree_nodes.update({ where: { id: made.id }, data: { overridden_fields: n.overridden_fields } });
+        }
+        added++;
+      }
+      return { added, skipped, label: source.label };
+    }, TREE_TX);
+    await this.audit('SUBJECT_TREE', treeId, 'NODES_ADDED_FROM_CLASS', by, `Added ${result.added} from ${result.label}.`);
+    return { ...(await this.getTree(treeId)), added: result.added, skipped: result.skipped };
   }
 
   // ---------------------------------------------------------------- misc

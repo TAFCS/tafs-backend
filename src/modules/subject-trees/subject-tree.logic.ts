@@ -324,3 +324,59 @@ function normalise(v: unknown): string {
   if (typeof v === 'object' && 'toString' in (v as object)) return String(v);
   return String(v);
 }
+
+// ------------------------------------------------ TAFSD-783: add from a sister class
+
+/** Ids in the order the tree shows them: each node before its children, siblings by sort_order then id. */
+export function treeOrder(rows: readonly FlatNode[]): number[] {
+  const out: number[] = [];
+  const walk = (list: Nested<FlatNode>[]) => {
+    for (const n of list) {
+      out.push(n.id);
+      walk(n.children);
+    }
+  };
+  walk(nest(rows));
+  return out;
+}
+
+/** Nodes that show: not removed, and nothing above them removed. */
+export function liveIds(rows: readonly FlatNode[]): Set<number> {
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const out = new Set<number>();
+  for (const r of rows) {
+    let cur: FlatNode | undefined = r;
+    let ok = true;
+    let guard = 0;
+    while (cur && guard++ < 100) {
+      if (cur.is_removed) {
+        ok = false;
+        break;
+      }
+      cur = cur.parent_id != null ? byId.get(cur.parent_id) : undefined;
+    }
+    if (ok) out.add(r.id);
+  }
+  return out;
+}
+
+/**
+ * The chosen nodes plus every node above them that is missing too (a paper
+ * cannot go in without its subject), in tree order so parents come first.
+ * Chosen ids outside `rows` are dropped.
+ */
+export function withMissingAncestors(rows: readonly FlatNode[], chosen: Iterable<number>, missing: ReadonlySet<number>): number[] {
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const want = new Set<number>();
+  for (const id of chosen) {
+    if (!byId.has(id)) continue;
+    want.add(id);
+    let p = byId.get(id)!.parent_id;
+    let guard = 0;
+    while (p != null && missing.has(p) && guard++ < 100) {
+      want.add(p);
+      p = byId.get(p)?.parent_id ?? null;
+    }
+  }
+  return treeOrder(rows).filter((id) => want.has(id));
+}
