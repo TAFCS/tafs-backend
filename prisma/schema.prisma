@@ -601,6 +601,7 @@ model subject_tree_nodes {
   student_choices      student_subject_choices[]
   exam_run_items       exam_run_items[]
   exam_run_slots       exam_run_slots[]
+  teaching_groups      teaching_groups[]                @relation("TeachingGroupPaper")
 
   @@index([tree_id, parent_id])
   @@index([template_node_id])
@@ -748,6 +749,8 @@ model teaching_groups {
   academic_year               String                        @db.VarChar(10)
   label                       String?                       @db.VarChar(100)
   is_active                   Boolean                       @default(true)
+  /// TAFSD-787: the part (paper) of the subject this group teaches. Null: the whole subject.
+  paper_node_id               Int?
   created_at                  DateTime                      @default(now()) @db.Timestamp(6)
   updated_at                  DateTime                      @updatedAt @db.Timestamp(6)
   attendance_roll_sessions    attendance_roll_sessions[]
@@ -757,10 +760,14 @@ model teaching_groups {
   classes                     classes                       @relation(fields: [class_id], references: [id], onDelete: Cascade)
   employee_profiles           employee_profiles             @relation(fields: [employee_id], references: [id], onDelete: Cascade)
   subjects                    subjects                      @relation(fields: [subject_id], references: [id])
+  paper_node                  subject_tree_nodes?           @relation("TeachingGroupPaper", fields: [paper_node_id], references: [id], onDelete: Restrict)
   timetables                  timetables[]
 
-  @@unique([campus_id, class_id, subject_id, employee_id, academic_year], map: "teaching_groups_scope_key")
+  /// NULLS NOT DISTINCT in the database (migration 20261218120000), which schema.prisma cannot say:
+  /// one whole-subject group per teacher, as before, and one group per teacher per part.
+  @@unique([campus_id, class_id, subject_id, employee_id, academic_year, paper_node_id], map: "teaching_groups_scope_key")
   @@index([class_id, subject_id])
+  @@index([paper_node_id])
 }
 
 model student_subject_enrollments {

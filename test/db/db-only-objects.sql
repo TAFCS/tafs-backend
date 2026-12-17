@@ -162,3 +162,10 @@ ALTER TABLE "exam_runs" ADD CONSTRAINT "exam_runs_name_chk" CHECK (NULLIF(BTRIM(
 
 -- ── 20261217120000_tafsd780_exam_run_counts_as ─────────────────────────────
 ALTER TABLE "exam_run_items" ADD CONSTRAINT "exam_run_items_counts_as_chk" CHECK ("counts_as" IS NULL OR "counts_as" > 0);
+
+-- ── 20261218120000_tafsd787_teaching_group_part ────────────────────────────
+-- schema.prisma cannot say NULLS NOT DISTINCT, so db push made a plain index.
+DROP INDEX "teaching_groups_scope_key";
+CREATE UNIQUE INDEX "teaching_groups_scope_key"
+  ON "teaching_groups"("campus_id", "class_id", "subject_id", "employee_id", "academic_year", "paper_node_id")
+  NULLS NOT DISTINCT;

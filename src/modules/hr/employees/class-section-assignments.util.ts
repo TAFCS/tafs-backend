@@ -250,6 +250,12 @@ type SubjectOptionsReader = {
  * whole (active) catalogue when the class has no tree that year. The employee
  * form's Subjects choices and the Teacher subjects screen's columns (TAFSD-782)
  * both come from here. Two queries.
+ *
+ * TAFSD-787: also the parts that have their own catalogue subject (English
+ * Literature under English), each listed after its subject with `part_of` set
+ * to that subject. A part is offered only when it and every node above it are
+ * taught and not removed. Papers with no catalogue subject cannot be named per
+ * section.
  */
 export async function loadAssignmentSubjectOptions(
   prisma: SubjectOptionsReader,
@@ -282,18 +288,18 @@ export async function loadAssignmentSubjectOptions(
       select: {
         class_id: true,
         nodes: {
-          where: {
-            parent_id: null,
-            is_removed: false,
-            is_taught: true,
-            subject_id: { not: null },
+          where: { is_removed: false, is_taught: true },
+          select: {
+            id: true,
+            parent_id: true,
+            subjects: { select: subjectSelect },
           },
-          select: { subjects: { select: subjectSelect } },
           orderBy: [{ sort_order: 'asc' }, { id: 'asc' }],
         },
       },
     }),
   ]);
+  type Option = (typeof catalogue)[number] & { part_of: number | null };
   const treeByClass = new Map(trees.map((t) => [t.class_id!, t]));
   return {
     academic_year: academicYear,
@@ -304,12 +310,35 @@ export async function loadAssignmentSubjectOptions(
         return {
           class_id: classId,
           source: 'CATALOGUE' as const,
-          subjects: catalogue,
+          subjects: catalogue.map((s): Option => ({ ...s, part_of: null })),
         };
+      // Children in tree order; a node whose parent is removed or not taught
+      // is not reached, so neither is anything under it.
+      const children = new Map<number | null, typeof tree.nodes>();
+      for (const n of tree.nodes)
+        children.set(n.parent_id, [...(children.get(n.parent_id) ?? []), n]);
+      const tops = (children.get(null) ?? []).filter((n) => n.subjects);
+      // A subject taught at the top is never also listed as someone's part.
       const seen = new Set<number>();
-      const subjects = tree.nodes
-        .map((n) => n.subjects!)
-        .filter((sub) => sub && !seen.has(sub.id) && seen.add(sub.id));
+      const topIds = new Set(tops.map((n) => n.subjects!.id));
+      const subjects: Option[] = [];
+      const take = (sub: Option) => {
+        if (seen.has(sub.id)) return;
+        seen.add(sub.id);
+        subjects.push(sub);
+      };
+      const walk = (parentId: number, topSubjectId: number, depth: number) => {
+        if (depth > 20) return; // a cycle; trees are a few levels deep
+        for (const n of children.get(parentId) ?? []) {
+          if (n.subjects && !topIds.has(n.subjects.id))
+            take({ ...n.subjects, part_of: topSubjectId });
+          walk(n.id, topSubjectId, depth + 1);
+        }
+      };
+      for (const top of tops) {
+        take({ ...top.subjects!, part_of: null });
+        walk(top.id, top.subjects!.id, 1);
+      }
       return { class_id: classId, source: 'TREE' as const, subjects };
     }),
   };

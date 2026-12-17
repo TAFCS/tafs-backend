@@ -1,6 +1,8 @@
 import {
   AssignmentFact,
   GroupFact,
+  NodeFact,
+  nodeTeachers,
   sectionRuleTeachers,
   studentTeachers,
   teachersForKey,
@@ -34,12 +36,14 @@ const g = (
   employeeId: number,
   subjectId: number,
   campusId = CAMPUS,
+  paperNodeId: number | null = null,
 ): GroupFact => ({
   groupId,
   employeeId,
   campusId,
   classId: CLASS,
   subjectId,
+  paperNodeId,
 });
 const key = (sectionId: number, subjectId: number, campusId = CAMPUS) => ({
   campusId,
@@ -208,6 +212,7 @@ describe('TAFSD-777 TeachingResolver runs a fixed number of queries', () => {
             campus_id: CAMPUS,
             class_id: CLASS,
             subject_id: PHYSICS,
+            paper_node_id: null,
           },
         ]),
       },
@@ -232,6 +237,7 @@ describe('TAFSD-777 TeachingResolver runs a fixed number of queries', () => {
               campus_id: CAMPUS,
               class_id: CLASS,
               subject_id: PHYSICS,
+              paper_node_id: null,
             },
           },
         ]),
@@ -272,7 +278,8 @@ describe('TAFSD-777 TeachingResolver runs a fixed number of queries', () => {
     const map = await resolver.teachersForMany('2026-2027', keys);
     expect(calls.sort()).toEqual(['assignments', 'groups']);
     expect(map.get('1:10:1:101')).toEqual([2, 9]);
-    expect(map.get('1:10:2:101')).toEqual([3, 9]);
+    // TAFSD-787: section B's "All subjects" teacher (3) is no longer added: the group names Physics's teacher.
+    expect(map.get('1:10:2:101')).toEqual([9]);
     expect(map.get('1:10:1:100')).toEqual([1]);
   });
 
@@ -339,5 +346,221 @@ describe('TAFSD-777 TeachingResolver runs a fixed number of queries', () => {
         { runId: 7, nodeId: 701, campusId: CAMPUS, sectionId: SEC_A },
       ),
     ).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------- TAFSD-787
+
+const ENG_LIT = 103;
+// Physics: P1 and P2 (theory), P3 (practical); no part has a catalogue subject.
+// English: Literature has its own catalogue subject; Poetry sits under it.
+const PHY = 600;
+const P1 = 601;
+const P2 = 602;
+const P3 = 603;
+const ENG = 610;
+const LIT = 611;
+const POETRY = 612;
+const ORPHAN = 620;
+const tree = new Map<number, NodeFact>(
+  [
+    { id: PHY, parentId: null, subjectId: PHYSICS },
+    { id: P1, parentId: PHY, subjectId: null },
+    { id: P2, parentId: PHY, subjectId: null },
+    { id: P3, parentId: PHY, subjectId: null },
+    { id: ENG, parentId: null, subjectId: ENGLISH },
+    { id: LIT, parentId: ENG, subjectId: ENG_LIT },
+    { id: POETRY, parentId: LIT, subjectId: null },
+    { id: ORPHAN, parentId: 999, subjectId: null },
+  ].map((n) => [n.id, n]),
+);
+const at = (nodeId: number, sectionId = SEC_A, campusId = CAMPUS) => ({
+  campusId,
+  classId: CLASS,
+  sectionId,
+  nodeId,
+});
+const THEORY = g(72, 244, PHYSICS);
+const PRACTICAL = g(95, 252, PHYSICS, CAMPUS, P3);
+
+describe('TAFSD-787 who teaches a part: climb from the paper to its subject', () => {
+  it("a part's own teacher beats the subject's: practical has Paper 3, theory Papers 1 and 2", () => {
+    const groups = [THEORY, PRACTICAL];
+    expect(nodeTeachers(tree, [], groups, at(P3))).toEqual([252]);
+    expect(nodeTeachers(tree, [], groups, at(P1))).toEqual([244]);
+    expect(nodeTeachers(tree, [], groups, at(P2))).toEqual([244]);
+    expect(nodeTeachers(tree, [], groups, at(PHY))).toEqual([244]);
+  });
+
+  it("a part with nobody named falls to the subject's teacher", () => {
+    expect(nodeTeachers(tree, [], [THEORY], at(P3))).toEqual([244]);
+  });
+
+  it('the subject\'s teacher beats "All subjects", in every section', () => {
+    const assignments = [a(1, SEC_A), a(3, SEC_B)];
+    expect(nodeTeachers(tree, assignments, [THEORY], at(P1))).toEqual([244]);
+    expect(nodeTeachers(tree, assignments, [THEORY], at(P1, SEC_B))).toEqual([
+      244,
+    ]);
+    expect(teachersForKey(assignments, [THEORY], key(SEC_B, PHYSICS))).toEqual([
+      244,
+    ]);
+  });
+
+  it('nobody named anywhere: the section\'s "All subjects" teachers', () => {
+    const assignments = [a(1, SEC_A), a(4, SEC_A)];
+    expect(nodeTeachers(tree, assignments, [], at(P3))).toEqual([1, 4]);
+    expect(nodeTeachers(tree, assignments, [], at(P3, SEC_B))).toEqual([]);
+  });
+
+  it('a section teacher named on a part with its own catalogue subject covers that part and what is under it', () => {
+    const assignments = [
+      a(5, SEC_A, [ENG_LIT]),
+      a(6, SEC_A, [ENGLISH]),
+      a(1, SEC_A),
+      a(3, SEC_B),
+    ];
+    expect(nodeTeachers(tree, assignments, [], at(LIT))).toEqual([5]);
+    expect(nodeTeachers(tree, assignments, [], at(POETRY))).toEqual([5]);
+    expect(nodeTeachers(tree, assignments, [], at(ENG))).toEqual([6]);
+    // Section B names nobody for English or Literature.
+    expect(nodeTeachers(tree, assignments, [], at(LIT, SEC_B))).toEqual([3]);
+  });
+
+  it('at one level, the "All sections" teacher and the section teacher both count', () => {
+    const assignments = [a(5, SEC_A, [ENG_LIT]), a(3, SEC_B)];
+    const groups = [g(80, 7, ENGLISH, CAMPUS, LIT)];
+    expect(nodeTeachers(tree, assignments, groups, at(LIT))).toEqual([5, 7]);
+    expect(nodeTeachers(tree, assignments, groups, at(LIT, SEC_B))).toEqual([
+      7,
+    ]);
+    // The part's group does not teach the rest of English.
+    expect(nodeTeachers(tree, assignments, groups, at(ENG, SEC_B))).toEqual([
+      3,
+    ]);
+  });
+
+  it("another campus's group does not count", () => {
+    const groups = [
+      g(72, 244, PHYSICS, OTHER_CAMPUS),
+      g(95, 252, PHYSICS, OTHER_CAMPUS, P3),
+    ];
+    expect(nodeTeachers(tree, [a(1, SEC_A)], groups, at(P3))).toEqual([1]);
+  });
+
+  it('a node that is missing, or whose chain is broken, resolves to nobody', () => {
+    const assignments = [a(1, SEC_A)];
+    expect(nodeTeachers(tree, assignments, [THEORY], at(999))).toEqual([]);
+    expect(nodeTeachers(tree, assignments, [THEORY], at(ORPHAN))).toEqual([]);
+  });
+
+  it('a part group does not count at the subject level', () => {
+    expect(
+      teachersForKey([a(1, SEC_A)], [PRACTICAL], key(SEC_A, PHYSICS)),
+    ).toEqual([1]);
+  });
+
+  it("a part group's students are taught the subject by the subject's teacher", () => {
+    const result = studentTeachers({
+      subjectId: PHYSICS,
+      students: [
+        { cc: 1, campusId: CAMPUS, classId: CLASS, sectionId: SEC_A }, // theory and practical
+        { cc: 2, campusId: CAMPUS, classId: CLASS, sectionId: SEC_A }, // practical only
+      ],
+      enrollments: [
+        { cc: 1, groupId: 72 },
+        { cc: 1, groupId: 95 },
+        { cc: 2, groupId: 95 },
+      ],
+      groups: [THEORY, PRACTICAL],
+      assignments: [a(1, SEC_A)],
+    });
+    expect(result.get(1)).toEqual({ teacherIds: [244], via: 'GROUP' });
+    expect(result.get(2)).toEqual({ teacherIds: [1], via: 'SECTION' });
+  });
+});
+
+describe('TAFSD-787 TeachingResolver: marks for a part', () => {
+  it("canEnterMarksMany: a part group's teacher may enter that part, in every section, and nothing else", async () => {
+    const calls: string[] = [];
+    const track = (name: string, value: unknown) =>
+      jest.fn(() => {
+        calls.push(name);
+        return Promise.resolve(value);
+      });
+    const prisma = {
+      employee_profiles: {
+        findUnique: track('employee', { id: 252, employment_status: 'ACTIVE' }),
+      },
+      exam_runs: {
+        findMany: track('runs', [
+          {
+            id: 7,
+            tree_id: 70,
+            subject_trees: { class_id: CLASS, academic_year: '2026-2027' },
+          },
+        ]),
+      },
+      subject_tree_nodes: {
+        findMany: track('nodes', [
+          { id: PHY, parent_id: null, tree_id: 70, subject_id: PHYSICS },
+          { id: P1, parent_id: PHY, tree_id: 70, subject_id: null },
+          { id: P3, parent_id: PHY, tree_id: 70, subject_id: null },
+        ]),
+      },
+      employee_class_section_assignments: {
+        findMany: track('assignments', [
+          {
+            employee_id: 1,
+            campus_id: CAMPUS,
+            class_id: CLASS,
+            section_id: SEC_A,
+            subjects: [],
+          },
+        ]),
+      },
+      teaching_groups: {
+        findMany: track('groups', [
+          {
+            id: 72,
+            employee_id: 244,
+            campus_id: CAMPUS,
+            class_id: CLASS,
+            subject_id: PHYSICS,
+            paper_node_id: null,
+          },
+          {
+            id: 95,
+            employee_id: 252,
+            campus_id: CAMPUS,
+            class_id: CLASS,
+            subject_id: PHYSICS,
+            paper_node_id: P3,
+          },
+        ]),
+      },
+    };
+    const resolver = new TeachingResolver(prisma as never);
+    const cell = (nodeId: number, sectionId: number) => ({
+      runId: 7,
+      nodeId,
+      campusId: CAMPUS,
+      sectionId,
+    });
+    expect(
+      await resolver.canEnterMarksMany({ userId: 'u252' }, [
+        cell(P3, SEC_A),
+        cell(P3, SEC_B),
+        cell(P1, SEC_A),
+        cell(PHY, SEC_A),
+      ]),
+    ).toEqual([true, true, false, false]);
+    expect(calls.sort()).toEqual([
+      'assignments',
+      'employee',
+      'groups',
+      'nodes',
+      'runs',
+    ]);
   });
 });

@@ -139,6 +139,9 @@ export type MatrixGroup = {
   employee_id: number;
   name: string;
   label: string | null;
+  /** TAFSD-787: the part this group teaches (a practical); null for the whole subject. */
+  paper_node_id: number | null;
+  part: string | null;
   /** Enrolled students of this group who are in this section. */
   students: number;
 };
@@ -150,6 +153,9 @@ export type GroupInput = {
   employeeId: number;
   name: string;
   label: string | null;
+  paperNodeId: number | null;
+  /** The part's name (paper name, else its catalogue subject). */
+  part: string | null;
   /** Section of each enrolled student of the class (null = no section). */
   studentSections: (number | null)[];
 };
@@ -159,6 +165,8 @@ export type GroupInput = {
  * in each section where its students sit, with how many of them. Read-only:
  * groups are edited on the Teaching Groups page. Only the given rows and
  * subjects are keyed; a group with no students in a row is left out there.
+ * TAFSD-787: a part group (a practical) shows in its subject's cell, with the
+ * part's name.
  */
 export function buildGroupCells(
   groups: GroupInput[],
@@ -179,6 +187,8 @@ export function buildGroupCells(
         employee_id: g.employeeId,
         name: g.name,
         label: g.label,
+        paper_node_id: g.paperNodeId,
+        part: g.part,
         students: n,
       });
     }

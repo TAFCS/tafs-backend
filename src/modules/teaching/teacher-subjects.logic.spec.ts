@@ -159,6 +159,8 @@ describe('buildGroupCells (TAFSD-784)', () => {
     employeeId: 100,
     name: 'Qamar',
     label: null,
+    paperNodeId: null as number | null,
+    part: null as string | null,
     studentSections: [] as (number | null)[],
     ...over,
   });
@@ -166,7 +168,7 @@ describe('buildGroupCells (TAFSD-784)', () => {
   it('shows a group in each section of its campus where its students sit, with counts', () => {
     const out = buildGroupCells([g({ studentSections: [10, 10, 11, null] })], rows, [5]);
     expect(out[cellKey(1, 10, 5)]).toEqual([
-      { group_id: 1, employee_id: 100, name: 'Qamar', label: null, students: 2 },
+      { group_id: 1, employee_id: 100, name: 'Qamar', label: null, paper_node_id: null, part: null, students: 2 },
     ]);
     expect(out[cellKey(1, 11, 5)]?.[0].students).toBe(1);
     expect(out[cellKey(2, 10, 5)]).toBeUndefined();
@@ -191,5 +193,16 @@ describe('buildGroupCells (TAFSD-784)', () => {
       [5],
     );
     expect(out[cellKey(1, 10, 5)].map((x) => x.name)).toEqual(['Ghulam', 'Qamar']);
+  });
+
+  it("TAFSD-787: a part group shows in its subject's cell with the part's name", () => {
+    const out = buildGroupCells(
+      [g({ id: 2, paperNodeId: 615, part: 'PAPER 3 (PRACTICAL)', studentSections: [10] })],
+      rows,
+      [5],
+    );
+    expect(out[cellKey(1, 10, 5)]).toEqual([
+      expect.objectContaining({ group_id: 2, paper_node_id: 615, part: 'PAPER 3 (PRACTICAL)' }),
+    ]);
   });
 });
