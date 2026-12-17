@@ -113,3 +113,117 @@ export function optionGroupCounts(
     };
   });
 }
+
+// ------------------------------------------------------------ bulk (TAFSD-782)
+
+export type BulkAction = 'tick' | 'untick';
+export type BulkSkipReason =
+  | 'not_offered'
+  | 'already_ticked'
+  | 'not_ticked'
+  | 'in_teaching_group';
+
+/** One student's state for one elective, as the bulk tick/untick sees it. */
+export interface BulkCell {
+  cc: number;
+  /** Offered at the student's campus. */
+  offered: boolean;
+  /** Has a choice with no end: a tick would change nothing (as openChoices counts it). */
+  open: boolean;
+  /** Has a choice that an untick would end (no end, or ending after today). */
+  endable: boolean;
+  /** An active teaching group of the subject holds the student. */
+  in_group: boolean;
+}
+
+/**
+ * Who a bulk tick / untick acts on and who it skips, with the single cell's
+ * rules: a tick needs the subject offered at the student's campus; an untick
+ * takes a student out of a teaching group only when asked to (otherwise they
+ * are left as they are).
+ */
+export function planBulk(
+  action: BulkAction,
+  cells: readonly BulkCell[],
+  removeFromGroups: boolean,
+): {
+  act: number[];
+  leave_groups: number[];
+  skipped: { cc: number; reason: BulkSkipReason }[];
+} {
+  const act: number[] = [];
+  const leaveGroups: number[] = [];
+  const skipped: { cc: number; reason: BulkSkipReason }[] = [];
+  for (const c of cells) {
+    if (action === 'tick') {
+      if (!c.offered) skipped.push({ cc: c.cc, reason: 'not_offered' });
+      else if (c.open) skipped.push({ cc: c.cc, reason: 'already_ticked' });
+      else act.push(c.cc);
+      continue;
+    }
+    if (!c.endable && !c.in_group)
+      skipped.push({ cc: c.cc, reason: 'not_ticked' });
+    else if (c.in_group && !removeFromGroups)
+      skipped.push({ cc: c.cc, reason: 'in_teaching_group' });
+    else {
+      act.push(c.cc);
+      if (c.in_group) leaveGroups.push(c.cc);
+    }
+  }
+  return { act, leave_groups: leaveGroups, skipped };
+}
+
+/** A G.R. compared loosely: case, spaces and hyphens ignored (as gr-number.util compares them). */
+export function grKey(gr: string): string {
+  return gr.replace(/[-\s]/g, '').toUpperCase();
+}
+
+/**
+ * Pasted G.R. numbers matched against one class's students. An exact match
+ * (loosely compared) wins; a bare number matches the one student whose G.R.
+ * ends in that number ("123" finds "K-1-123"), and is not found when none or
+ * several do. Students come back once each, in the order first pasted.
+ */
+export function matchGrNumbers<
+  T extends { cc: number; gr_number: string | null },
+>(
+  students: readonly T[],
+  pasted: readonly string[],
+): { matched: T[]; not_found: string[] } {
+  const byKey = new Map<string, T[]>();
+  const byTail = new Map<number, T[]>();
+  for (const s of students) {
+    const gr = s.gr_number?.trim();
+    if (!gr) continue;
+    const k = grKey(gr);
+    byKey.set(k, [...(byKey.get(k) ?? []), s]);
+    const tail = /(\d+)$/.exec(gr)?.[1];
+    if (tail) {
+      const n = Number(tail);
+      byTail.set(n, [...(byTail.get(n) ?? []), s]);
+    }
+  }
+  const seen = new Set<number>();
+  const seenRaw = new Set<string>();
+  const matched: T[] = [];
+  const notFound: string[] = [];
+  for (const raw of pasted) {
+    const token = raw.trim();
+    if (!token) continue;
+    const k = grKey(token);
+    if (seenRaw.has(k)) continue;
+    seenRaw.add(k);
+    let hit = byKey.get(k);
+    if ((!hit || hit.length !== 1) && /^\d+$/.test(token))
+      hit = byTail.get(Number(token));
+    if (!hit || hit.length !== 1) {
+      notFound.push(token);
+      continue;
+    }
+    if (!seen.has(hit[0].cc)) {
+      seen.add(hit[0].cc);
+      matched.push(hit[0]);
+    }
+  }
+  return { matched, not_found: notFound };
+}
