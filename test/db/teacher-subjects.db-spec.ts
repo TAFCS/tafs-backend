@@ -216,7 +216,13 @@ beforeAll(async () => {
   clerk = client(app, tokenFor(jwt, USERS.clerk));
   viewer = client(app, tokenFor(jwt, USERS.viewer));
 
-  for (const name of ['MATHEMATICS', 'PHYSICS', 'ENGLISH', 'PAPER ONLY']) {
+  for (const name of [
+    'MATHEMATICS',
+    'PHYSICS',
+    'ENGLISH',
+    'PAPER ONLY',
+    'NOT IN TREE',
+  ]) {
     subj[name] = (await prisma.subjects.create({ data: { name } })).id;
   }
   // Class VI's tree: Mathematics, Physics and English at the top; PAPER ONLY under English.
@@ -255,7 +261,7 @@ afterAll(async () => {
 });
 
 describe('TAFSD-782: the class matrix', () => {
-  it("rows are the class's sections by campus, columns its top-level subjects, cells who teaches", async () => {
+  it("rows are the class's sections by campus, columns its subjects (and parts with a catalogue subject), cells who teaches", async () => {
     const sara = await employee('SARA');
     const omar = await employee('OMAR', {
       allSubjectsAt: [[CAMPUS_A, SECTION]],
@@ -282,10 +288,12 @@ describe('TAFSD-782: the class matrix', () => {
 
     const m = await matrix();
     expect(m.source).toBe('TREE');
+    // TAFSD-787: a part with its own catalogue subject is a column too, after its subject.
     expect(m.subjects.map((s) => s.label)).toEqual([
       'MATHEMATICS',
       'PHYSICS',
       'ENGLISH',
+      'PAPER ONLY',
     ]);
     expect(m.campuses.map((c) => c.id)).toEqual([CAMPUS_A, CAMPUS_B]);
     expect(
@@ -461,14 +469,15 @@ describe('TAFSD-782: add and remove', () => {
     ).toEqual([omar]);
   });
 
-  it('adds are refused for a left teacher, a section the class lacks, and a subject not at the top of the tree', async () => {
+  it('adds are refused for a left teacher, a section the class lacks, and a subject the class does not have', async () => {
     const gone = await employee('GONE', { status: EmployeeStatus.LEFT });
     const sara = await employee('SARA');
     expect((await add(gone, 'MATHEMATICS')).status).toBe(400);
     expect((await add(sara, 'MATHEMATICS', CAMPUS_B, SECTION_B)).status).toBe(
       400,
     );
-    expect((await add(sara, 'PAPER ONLY')).status).toBe(400);
+    // TAFSD-787: a part with its own catalogue subject (PAPER ONLY) may be named; a subject outside the tree may not.
+    expect((await add(sara, 'NOT IN TREE')).status).toBe(400);
     expect(await links(sara)).toEqual({});
   });
 

@@ -67,7 +67,8 @@ export class TeacherSubjectsService {
 
   /**
    * The class's sections (where it runs, in the caller's scope; filtered to
-   * `campusIds` when given) × its top-level subjects for the year, and each
+   * `campusIds` when given) × its top-level subjects for the year (TAFSD-787:
+   * and the parts with their own catalogue subject, `part_of` set), and each
    * cell's active teachers. A section where active teachers are linked but the
    * class does not run there (no active campus_sections row) is listed too,
    * marked `offered: false`, so stray links can be seen and taken out.
@@ -173,6 +174,8 @@ export class TeacherSubjectsService {
       subject_id: s.id,
       label: s.name,
       code: s.code,
+      /** TAFSD-787: the subject this is a part of; null for a subject. */
+      part_of: s.part_of,
     }));
     const matrixLinks: MatrixLink[] = links.map((l) => ({
       employeeId: l.employee_id,
@@ -206,6 +209,10 @@ export class TeacherSubjectsService {
         subject_id: true,
         employee_id: true,
         label: true,
+        paper_node_id: true,
+        paper_node: {
+          select: { paper_name: true, subjects: { select: { name: true } } },
+        },
         employee_profiles: { select: { full_name: true } },
         student_subject_enrollments: {
           where: {
@@ -224,6 +231,10 @@ export class TeacherSubjectsService {
         employeeId: g.employee_id,
         name: g.employee_profiles.full_name ?? `#${g.employee_id}`,
         label: g.label,
+        paperNodeId: g.paper_node_id,
+        part: g.paper_node
+          ? (g.paper_node.paper_name ?? g.paper_node.subjects?.name ?? null)
+          : null,
         studentSections: g.student_subject_enrollments.map(
           (e) => e.students.section_id,
         ),

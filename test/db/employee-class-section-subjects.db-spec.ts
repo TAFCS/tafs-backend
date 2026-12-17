@@ -347,7 +347,7 @@ describe('TAFSD-777: Subjects choices for the form', () => {
 });
 
 describe('TAFSD-777: the resolver against the database', () => {
-  it('specific beats "All subjects", groups are added on top, groups beat the section rule, papers resolve to their subject', async () => {
+  it('specific beats "All subjects", a group names the subject\'s teacher in every section, groups beat the section rule, papers resolve to their subject', async () => {
     const allSubjects = await createEmployee('T777 ALL', [
       { class_id: CLASS_AUG, section_id: SECTION },
       { class_id: CLASS_AUG, section_id: SECTION_B },
@@ -404,7 +404,8 @@ describe('TAFSD-777: the resolver against the database', () => {
         sectionId: SECTION_B,
         subjectId: PHYSICS,
       }),
-    ).toEqual([allSubjects, groupTeacher].sort((a, b) => a - b));
+      // TAFSD-787: the group names Physics's teacher, so "All subjects" is not added.
+    ).toEqual([groupTeacher]);
     expect(
       await resolver.teachersFor({ ...base, sectionId: 99, subjectId: MATHS }),
     ).toEqual([]);
@@ -485,7 +486,7 @@ describe('TAFSD-777: the resolver against the database', () => {
       ),
     ).toBe(true);
 
-    // A teacher who has left no longer counts: the section falls back to "All subjects".
+    // A teacher who has left no longer counts: the group's teacher is left.
     await prisma.employee_profiles.update({
       where: { id: physicsA },
       data: { employment_status: 'LEFT' },
@@ -496,7 +497,7 @@ describe('TAFSD-777: the resolver against the database', () => {
         sectionId: SECTION,
         subjectId: PHYSICS,
       }),
-    ).toEqual([allSubjects, groupTeacher].sort((a, b) => a - b));
+    ).toEqual([groupTeacher]);
   });
 });
 

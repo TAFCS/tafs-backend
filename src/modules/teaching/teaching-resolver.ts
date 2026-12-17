@@ -4,12 +4,14 @@ import { PrismaService } from '../../../prisma/prisma.service';
 import {
   AssignmentFact,
   GroupFact,
+  NodeFact,
+  NodeKey,
   SectionKey,
   StudentTeachers,
+  nodeTeachers,
   sectionKeyString,
   studentTeachers,
   teachersForKey,
-  topLevelAncestor,
 } from './teaching-resolver.logic';
 
 export type TeachersForParams = SectionKey & { year: string };
@@ -88,6 +90,8 @@ export class TeachingResolver {
             is_active: true,
             academic_year: params.year,
             subject_id: params.subjectId,
+            // TAFSD-787: a part group (a practical) does not teach the subject.
+            paper_node_id: null,
             employee_profiles: { employment_status: EmployeeStatus.ACTIVE },
           },
         },
@@ -100,6 +104,7 @@ export class TeachingResolver {
               campus_id: true,
               class_id: true,
               subject_id: true,
+              paper_node_id: true,
             },
           },
         },
@@ -141,6 +146,7 @@ export class TeachingResolver {
         campusId: e.teaching_groups.campus_id,
         classId: e.teaching_groups.class_id,
         subjectId: e.teaching_groups.subject_id,
+        paperNodeId: e.teaching_groups.paper_node_id,
       })),
       assignments,
     });
@@ -148,9 +154,11 @@ export class TeachingResolver {
 
   /**
    * Whether the user may enter marks for a paper of a run in one section: their
-   * employee is a resolved teacher of the paper's top-level subject there, or
-   * they hold "enter any marks" (checked by the caller, TAFSD-779). A paper
-   * (P1/P2) resolves through its top-level ancestor's subject.
+   * employee teaches that node there, or they hold "enter any marks" (checked
+   * by the caller, TAFSD-779). TAFSD-787: who teaches a node climbs from the
+   * paper to its subject and stops at the first level where someone is named
+   * (`nodeTeachers`), so a practical's teacher has Paper 3 and not Papers 1
+   * and 2, and Paper 3 falls to the subject's teacher when nobody is named on it.
    */
   async canEnterMarks(user: MarksUser, cell: MarksCell): Promise<boolean> {
     if (user.enterAny) return true;
@@ -187,8 +195,14 @@ export class TeachingResolver {
       select: { id: true, parent_id: true, tree_id: true, subject_id: true },
     });
     const nodeById = new Map(nodes.map((n) => [n.id, n]));
+    const tree = new Map<number, NodeFact>(
+      nodes.map((n) => [
+        n.id,
+        { id: n.id, parentId: n.parent_id, subjectId: n.subject_id },
+      ]),
+    );
 
-    // Each cell becomes a (year, section key), or null when it cannot resolve.
+    // Each cell becomes a (year, node key), or null when it cannot resolve.
     const resolved = cells.map((c) => {
       const run = runById.get(c.runId);
       const node = nodeById.get(c.nodeId);
@@ -199,41 +213,50 @@ export class TeachingResolver {
         run.subject_trees.class_id == null
       )
         return null;
-      const topId = topLevelAncestor(nodeById, node.id);
-      const subjectId = topId != null ? nodeById.get(topId)?.subject_id : null;
-      if (subjectId == null) return null;
-      return {
-        year: run.subject_trees.academic_year,
-        key: {
-          campusId: c.campusId,
-          classId: run.subject_trees.class_id,
-          sectionId: c.sectionId,
-          subjectId,
-        },
+      const key: NodeKey = {
+        campusId: c.campusId,
+        classId: run.subject_trees.class_id,
+        sectionId: c.sectionId,
+        nodeId: node.id,
       };
+      return { year: run.subject_trees.academic_year, key };
     });
 
-    const byYear = new Map<string, SectionKey[]>();
+    // Two queries per academic year among the cells (normally one year).
+    const byYear = new Map<string, NodeKey[]>();
     for (const r of resolved)
       if (r) byYear.set(r.year, [...(byYear.get(r.year) ?? []), r.key]);
-    const teachers = new Map<string, Map<string, number[]>>();
+    const facts = new Map<
+      string,
+      { assignments: AssignmentFact[]; groups: GroupFact[] }
+    >();
     await Promise.all(
-      [...byYear.entries()].map(async ([year, keys]) =>
-        teachers.set(year, await this.teachersForMany(year, keys)),
-      ),
+      [...byYear.entries()].map(async ([year, keys]) => {
+        const [assignments, groups] = await Promise.all([
+          this.loadAssignments(keys),
+          this.loadGroups(year, {
+            campusIds: uniq(keys.map((k) => k.campusId)),
+            classIds: uniq(keys.map((k) => k.classId)),
+          }),
+        ]);
+        facts.set(year, { assignments, groups });
+      }),
     );
 
-    return resolved.map((r) =>
-      r
-        ? (teachers.get(r.year)?.get(sectionKeyString(r.key)) ?? []).includes(
+    return resolved.map((r) => {
+      const f = r && facts.get(r.year);
+      return f
+        ? nodeTeachers(tree, f.assignments, f.groups, r.key).includes(
             employee.id,
           )
-        : false,
-    );
+        : false;
+    });
   }
 
   /** Active employees' links at the keys' campuses, classes and sections, with subjects. One query. */
-  private async loadAssignments(keys: SectionKey[]): Promise<AssignmentFact[]> {
+  private async loadAssignments(
+    keys: Omit<SectionKey, 'subjectId'>[],
+  ): Promise<AssignmentFact[]> {
     const rows = await this.prisma.employee_class_section_assignments.findMany({
       where: {
         campus_id: { in: uniq(keys.map((k) => k.campusId)) },
@@ -258,10 +281,14 @@ export class TeachingResolver {
     }));
   }
 
-  /** Active teaching groups of the year, taught by active employees. One query. */
+  /**
+   * Active teaching groups of the year, taught by active employees, whole-subject
+   * and part groups alike. Every subject of the classes when `subjectIds` is
+   * not given. One query.
+   */
   private async loadGroups(
     year: string,
-    f: { campusIds: number[]; classIds: number[]; subjectIds: number[] },
+    f: { campusIds: number[]; classIds: number[]; subjectIds?: number[] },
   ): Promise<GroupFact[]> {
     const rows = await this.prisma.teaching_groups.findMany({
       where: {
@@ -269,7 +296,7 @@ export class TeachingResolver {
         academic_year: year,
         campus_id: { in: f.campusIds },
         class_id: { in: f.classIds },
-        subject_id: { in: f.subjectIds },
+        ...(f.subjectIds ? { subject_id: { in: f.subjectIds } } : {}),
         employee_profiles: { employment_status: EmployeeStatus.ACTIVE },
       },
       select: {
@@ -278,6 +305,7 @@ export class TeachingResolver {
         campus_id: true,
         class_id: true,
         subject_id: true,
+        paper_node_id: true,
       },
     });
     return rows.map((g) => ({
@@ -286,6 +314,7 @@ export class TeachingResolver {
       campusId: g.campus_id,
       classId: g.class_id,
       subjectId: g.subject_id,
+      paperNodeId: g.paper_node_id,
     }));
   }
 }

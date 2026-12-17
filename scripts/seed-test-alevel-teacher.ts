@@ -86,27 +86,26 @@ async function main() {
     create: { campus_id: CAMPUS_ID, class_id: classRow.id },
   });
 
-  const teachingGroup = await prisma.teaching_groups.upsert({
-    where: {
-      campus_id_class_id_subject_id_employee_id_academic_year: {
-        campus_id: CAMPUS_ID,
-        class_id: classRow.id,
-        subject_id: subject.id,
-        employee_id: employee.id,
-        academic_year: ACADEMIC_YEAR,
-      },
-    },
-    update: { is_active: true, label: 'TEST — AS Mathematics' },
-    create: {
-      campus_id: CAMPUS_ID,
-      class_id: classRow.id,
-      subject_id: subject.id,
-      employee_id: employee.id,
-      academic_year: ACADEMIC_YEAR,
-      label: 'TEST — AS Mathematics',
-      is_active: true,
-    },
+  // TAFSD-787: the unique key now includes paper_node_id, which Prisma cannot look up as null, so find, then update or create.
+  const scope = {
+    campus_id: CAMPUS_ID,
+    class_id: classRow.id,
+    subject_id: subject.id,
+    employee_id: employee.id,
+    academic_year: ACADEMIC_YEAR,
+  };
+  const existingGroup = await prisma.teaching_groups.findFirst({
+    where: { ...scope, paper_node_id: null },
+    select: { id: true },
   });
+  const teachingGroup = existingGroup
+    ? await prisma.teaching_groups.update({
+        where: { id: existingGroup.id },
+        data: { is_active: true, label: 'TEST — AS Mathematics' },
+      })
+    : await prisma.teaching_groups.create({
+        data: { ...scope, label: 'TEST — AS Mathematics', is_active: true },
+      });
   console.log(`Teaching group #${teachingGroup.id} (${CLASS_CODE} ${SUBJECT_NAME})`);
 
   await prisma.class_timetable_periods.upsert({
