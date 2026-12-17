@@ -13,6 +13,20 @@ export interface ResolvedCalendarDay {
   source: 'CALENDAR' | 'SCHEDULE' | 'DEFAULT';
 }
 
+/**
+ * Roll-call classes (A-Level AS/A2) hold Saturday lessons, but the generic
+ * Mon–Fri weekend default has no idea of that and reports Saturday as a day
+ * off. Treat that *default* Saturday weekend as a working day for them.
+ * Sunday stays off, and an explicit calendar HOLIDAY/WEEKEND row for the
+ * date (source 'CALENDAR' — a real declared day off) still wins.
+ */
+export function isRollCallWorkingDay(resolved: ResolvedCalendarDay, date: Date): boolean {
+  if (resolved.isWorkingDay) return true;
+  return (
+    resolved.source === 'DEFAULT' && resolved.dayType === 'WEEKEND' && date.getUTCDay() === 6
+  );
+}
+
 const TEACHER_CATEGORY_CODES = new Set(['TEACHER', 'ASSISTANT_TEACHER']);
 
 type CalendarRow = {

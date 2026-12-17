@@ -6,7 +6,10 @@ import {
 } from '../attendance/student-punch-direction.util';
 import { SCHEDULE_WITH_DAYS_INCLUDE, scheduleNotEndedWhere } from '../attendance/attendance-policy-resolver.service';
 import { Prisma, RollRecordStatus, AttendanceSource } from '@prisma/client';
-import { CalendarDayResolverService } from '../hr/calendar/calendar-day-resolver.service';
+import {
+  CalendarDayResolverService,
+  isRollCallWorkingDay,
+} from '../hr/calendar/calendar-day-resolver.service';
 import { resolveStudentAttendanceStatus, getTodayKeyKarachi } from '../attendance/student-attendance-status.util';
 import { AttendancePolicyResolverService } from '../attendance/attendance-policy-resolver.service';
 import { ClassPeriodsService } from '../timetables/class-periods.service';
@@ -762,7 +765,9 @@ export class AppPortalService {
    *
    * TAFSD-787: plus every lesson the child was marked in that today's timetable
    * doesn't place there, because they dropped the subject, left, or the
-   * timetable moved. */
+   * timetable moved.
+   *
+   * TAFSD-790: a Saturday is a school day when the child has a lesson on it. */
   private async getStudentRollCallHistory(
     studentCc: number,
     student: { campus_id: number | null; class_id: number | null; section_id: number | null },
@@ -855,7 +860,8 @@ export class AppPortalService {
       };
       const { holiday_type, holiday_description } = this.calendarResolver.toHolidayDisplay(resolved);
 
-      const daySlots = resolved.isWorkingDay ? slotsByDay.get(d.getUTCDay()) ?? [] : [];
+      const open = isRollCallWorkingDay(resolved, d);
+      const daySlots = open ? slotsByDay.get(d.getUTCDay()) ?? [] : [];
       const placed = new Set<number>();
       const scheduled = daySlots.map((slot) => {
         const session = sessionByKey.get(`${key}|${slot.teaching_group_id}|${slot.block_number}`);
@@ -871,7 +877,7 @@ export class AppPortalService {
           ...outcomeOf(session),
         };
       });
-      const unplaced = (resolved.isWorkingDay ? markedByDate.get(key) ?? [] : [])
+      const unplaced = (open ? markedByDate.get(key) ?? [] : [])
         .filter((s) => !placed.has(s.id))
         .map((s) => {
           const bell = bells.get(`${s.campus_id}:${s.class_id}:${s.period}`);
@@ -887,13 +893,14 @@ export class AppPortalService {
           };
         });
       const periods = [...scheduled, ...unplaced].sort((a, b) => a.block_number - b.block_number);
+      const isSchoolDay = resolved.isWorkingDay || periods.length > 0;
 
       // Day-level rollup so the existing calendar month-grid (built around
       // one status per day) keeps working unchanged. Present in one lesson is
       // a day at school, even when another has no mark: the parent app draws
       // EXCUSED as a holiday.
       let status: string | null = null;
-      if (resolved.isWorkingDay && periods.length > 0) {
+      if (periods.length > 0) {
         if (periods.some((p) => p.status === 'ABSENT')) status = 'ABSENT';
         else if (periods.some((p) => p.status === 'LATE')) status = 'LATE';
         else if (periods.some((p) => p.status === 'PRESENT')) status = 'PRESENT';
@@ -905,8 +912,8 @@ export class AppPortalService {
         date: key,
         status,
         periods,
-        holiday_type: resolved.isWorkingDay ? null : holiday_type,
-        holiday_description: resolved.isWorkingDay ? null : holiday_description ?? resolved.description,
+        holiday_type: isSchoolDay ? null : holiday_type,
+        holiday_description: isSchoolDay ? null : holiday_description ?? resolved.description,
       });
     }
 
