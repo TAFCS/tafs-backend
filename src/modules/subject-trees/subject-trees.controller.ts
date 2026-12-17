@@ -19,6 +19,7 @@ import { SubjectsService } from '../timetables/subjects.service';
 import { CreateSubjectDto, UpdateSubjectDto } from '../timetables/dto/timetables.dto';
 import { SubjectTreesService } from './subject-trees.service';
 import {
+  AddFromSisterDto,
   CopyYearDto,
   CreateNodeDto,
   CreateTreeDto,
@@ -273,6 +274,20 @@ export class SubjectTreesController {
   @RequireAction('school-setup.subjects#trees.manage')
   async addNode(@Param('id', ParseIntPipe) id: number, @Body() dto: CreateNodeDto, @CurrentUser() u: IJwtStaffPayload) {
     return { success: true, data: await this.trees.addNode(id, dto, by(u)) };
+  }
+
+  /** TAFSD-783: what each other class of the segment has that this one doesn't. */
+  @Get(':id/missing-from-sisters')
+  @RequireAction('school-setup.subjects#trees.manage')
+  async missingFromSisters(@Param('id', ParseIntPipe) id: number) {
+    return { success: true, data: await this.trees.missingFromSisters(id) };
+  }
+
+  /** TAFSD-783: adds the chosen subjects and papers of another class of the segment to this class only. */
+  @Post(':id/add-from-sister')
+  @RequireAction('school-setup.subjects#trees.manage')
+  async addFromSister(@Param('id', ParseIntPipe) id: number, @Body() dto: AddFromSisterDto, @CurrentUser() u: IJwtStaffPayload) {
+    return { success: true, data: await this.trees.addFromSister(id, dto, by(u)) };
   }
 
   @Post(':id/groups')

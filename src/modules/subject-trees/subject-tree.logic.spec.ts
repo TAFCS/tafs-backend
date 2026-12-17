@@ -7,6 +7,9 @@ import {
   weightWarnings,
   wouldCycle,
   nextAcademicYear,
+  treeOrder,
+  liveIds,
+  withMissingAncestors,
 } from './subject-tree.logic';
 
 // English(1) > Paper1(2) > Grammar(3); Physics(4, elective, off at campus 2); Sindhi(5, elective, removed)
@@ -82,5 +85,31 @@ describe('subject tree logic (TAFSD-736)', () => {
 
   it('next academic year', () => {
     expect(nextAcademicYear('2026-2027')).toBe('2027-2028');
+  });
+});
+
+describe('add from a sister class (TAFSD-783)', () => {
+  // Maths(1) > Paper I(2), Paper II(3); Physics(4, removed) > Paper I(5); English(6, sort 5)
+  const sister = [
+    { id: 1, parent_id: null, sort_order: 10 },
+    { id: 3, parent_id: 1, sort_order: 2 },
+    { id: 2, parent_id: 1, sort_order: 1 },
+    { id: 4, parent_id: null, sort_order: 20, is_removed: true },
+    { id: 5, parent_id: 4, sort_order: 1 },
+    { id: 6, parent_id: null, sort_order: 5 },
+  ];
+
+  it('lists the tree in the order it shows, parents first', () => {
+    expect(treeOrder(sister)).toEqual([6, 1, 2, 3, 4, 5]);
+  });
+
+  it('a removed node takes what is under it out of the live set', () => {
+    expect([...liveIds(sister)].sort()).toEqual([1, 2, 3, 6]);
+  });
+
+  it('a chosen paper brings its missing subject, not one that is already there', () => {
+    expect(withMissingAncestors(sister, [3], new Set([1, 2, 3]))).toEqual([1, 3]);
+    expect(withMissingAncestors(sister, [3], new Set([2, 3]))).toEqual([3]);
+    expect(withMissingAncestors(sister, [3, 1, 99], new Set([1, 3]))).toEqual([1, 3]);
   });
 });
