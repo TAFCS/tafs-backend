@@ -6,7 +6,13 @@
  * `subject_ids` (older clients, the import scripts) keeps what each
  * (class, section) had. The progression snapshot carries them. Then the
  * "who teaches" resolver is run against the same rows, teaching groups included.
+ *
+ * Each link also has its own campus: the employee's home campus unless given,
+ * kept on a resave, resolved at that campus. The migration's backfill is
+ * replayed against a table put back into its pre-migration shape.
  */
+import { readdirSync, readFileSync } from 'fs';
+import { join } from 'path';
 import type { INestApplication } from '@nestjs/common';
 import type { JwtService } from '@nestjs/jwt';
 import { StaffRole } from '@prisma/client';
@@ -213,7 +219,12 @@ describe('TAFSD-777: saving an employee keeps the subjects', () => {
       where: { employee_id: id, valid_to: null },
     });
     expect(first.class_sections).toEqual([
-      { class_id: CLASS_AUG, section_id: SECTION, subject_ids: [MATHS] },
+      {
+        campus_id: CAMPUS_A,
+        class_id: CLASS_AUG,
+        section_id: SECTION,
+        subject_ids: [MATHS],
+      },
     ]);
 
     // Same subjects resent: no new period.
@@ -243,6 +254,7 @@ describe('TAFSD-777: saving an employee keeps the subjects', () => {
     expect(periods[1].valid_to).toBeNull();
     expect(periods[1].class_sections).toEqual([
       {
+        campus_id: CAMPUS_A,
         class_id: CLASS_AUG,
         section_id: SECTION,
         subject_ids: [MATHS, PHYSICS].sort((a, b) => a - b),
@@ -485,5 +497,256 @@ describe('TAFSD-777: the resolver against the database', () => {
         subjectId: PHYSICS,
       }),
     ).toEqual([allSubjects, groupTeacher].sort((a, b) => a - b));
+  });
+});
+
+/** "campus:class:section" -> sorted subject ids. */
+async function links(employeeId: number): Promise<Record<string, number[]>> {
+  const rows = await prisma.employee_class_section_assignments.findMany({
+    where: { employee_id: employeeId },
+    select: {
+      campus_id: true,
+      class_id: true,
+      section_id: true,
+      subjects: { select: { subject_id: true } },
+    },
+  });
+  return Object.fromEntries(
+    rows.map((r) => [
+      `${r.campus_id}:${r.class_id}:${r.section_id}`,
+      r.subjects.map((x) => x.subject_id).sort((a, b) => a - b),
+    ]),
+  );
+}
+
+describe('TAFSD-777: each link has its own campus', () => {
+  it('an omitted campus is the home campus; a given one is kept, also on a resave without it', async () => {
+    const id = await createEmployee('T777 CAMPUS', [
+      { class_id: CLASS_AUG, section_id: SECTION, subject_ids: [MATHS] },
+      {
+        campus_id: CAMPUS_B,
+        class_id: CLASS_AUG,
+        section_id: SECTION_B,
+        subject_ids: [PHYSICS],
+      },
+    ]);
+    expect(await links(id)).toEqual({
+      [`${CAMPUS_A}:${CLASS_AUG}:${SECTION}`]: [MATHS],
+      [`${CAMPUS_B}:${CLASS_AUG}:${SECTION_B}`]: [PHYSICS],
+    });
+
+    // An old client: no campus, no subjects. Everything stays where it was.
+    const res = await patchEmployee(id, {
+      class_section_assignments: [
+        { class_id: CLASS_AUG, section_id: SECTION },
+        { class_id: CLASS_AUG, section_id: SECTION_B },
+      ],
+    });
+    expect(res.status).toBe(200);
+    expect(await links(id)).toEqual({
+      [`${CAMPUS_A}:${CLASS_AUG}:${SECTION}`]: [MATHS],
+      [`${CAMPUS_B}:${CLASS_AUG}:${SECTION_B}`]: [PHYSICS],
+    });
+
+    const got = await admin().get(`/hr/employees/${id}`);
+    const other = got.body.data.employee_class_section_assignments.find(
+      (x: { campus_id: number }) => x.campus_id === CAMPUS_B,
+    );
+    expect(other.campuses.campus_name).toBe('Test Campus B');
+
+    const period = await prisma.employee_progression_periods.findFirstOrThrow({
+      where: { employee_id: id, valid_to: null },
+    });
+    expect(period.class_sections).toEqual(
+      expect.arrayContaining([
+        {
+          campus_id: CAMPUS_B,
+          class_id: CLASS_AUG,
+          section_id: SECTION_B,
+          subject_ids: [PHYSICS],
+        },
+      ]),
+    );
+  });
+
+  it('the same class/section at two campuses is two links; twice at one campus, or an unknown campus, is a 400', async () => {
+    const id = await createEmployee('T777 TWO CAMPUSES', []);
+    const ok = await patchEmployee(id, {
+      class_section_assignments: [
+        { class_id: CLASS_AUG, section_id: SECTION, subject_ids: [] },
+        {
+          campus_id: CAMPUS_B,
+          class_id: CLASS_AUG,
+          section_id: SECTION,
+          subject_ids: [],
+        },
+      ],
+    });
+    expect(ok.status).toBe(200);
+    expect(Object.keys(await links(id)).sort()).toEqual([
+      `${CAMPUS_A}:${CLASS_AUG}:${SECTION}`,
+      `${CAMPUS_B}:${CLASS_AUG}:${SECTION}`,
+    ]);
+
+    const dup = await patchEmployee(id, {
+      class_section_assignments: [
+        { class_id: CLASS_AUG, section_id: SECTION_B },
+        { campus_id: CAMPUS_A, class_id: CLASS_AUG, section_id: SECTION_B },
+      ],
+    });
+    expect(dup.status).toBe(400);
+    const unknown = await patchEmployee(id, {
+      class_section_assignments: [
+        { campus_id: 9999, class_id: CLASS_AUG, section_id: SECTION },
+      ],
+    });
+    expect(unknown.status).toBe(400);
+    expect(Object.keys(await links(id))).toHaveLength(2);
+  });
+
+  it('a link at a second campus resolves at that campus, not at home', async () => {
+    const teacher = await createEmployee('T777 SECOND CAMPUS', [
+      {
+        campus_id: CAMPUS_B,
+        class_id: CLASS_AUG,
+        section_id: SECTION,
+        subject_ids: [PHYSICS],
+      },
+    ]);
+    const base = { year: YEAR, classId: CLASS_AUG, sectionId: SECTION };
+    expect(
+      await resolver.teachersFor({
+        ...base,
+        campusId: CAMPUS_B,
+        subjectId: PHYSICS,
+      }),
+    ).toEqual([teacher]);
+    expect(
+      await resolver.teachersFor({
+        ...base,
+        campusId: CAMPUS_A,
+        subjectId: PHYSICS,
+      }),
+    ).toEqual([]);
+    // The student at campus B is taught by them; the one at campus A is not.
+    const perStudent = await resolver.teacherForStudents({
+      year: YEAR,
+      subjectId: PHYSICS,
+      studentCcs: [STUDENT.B1, STUDENT.A1],
+    });
+    expect(perStudent.get(STUDENT.B1)).toEqual({
+      teacherIds: [teacher],
+      via: 'SECTION',
+    });
+    expect(perStudent.get(STUDENT.A1)).toEqual({ teacherIds: [], via: 'NONE' });
+  });
+});
+
+describe('TAFSD-777: the assignment campus migration', () => {
+  const dir = join(__dirname, '../../prisma/migrations');
+  const migrationDir = readdirSync(dir).find((d) =>
+    d.endsWith('_tafsd777_assignment_campus'),
+  );
+  /** The migration's statements, in order (it has no functions or DO blocks). */
+  const statements = (): string[] =>
+    readFileSync(join(dir, migrationDir!, 'migration.sql'), 'utf8')
+      .split('\n')
+      .filter((l) => !l.trim().startsWith('--'))
+      .join('\n')
+      .split(';')
+      .map((x) => x.trim())
+      .filter(Boolean);
+
+  /** Put the table back the way it is on production before the migration. */
+  async function toPreMigrationShape() {
+    await prisma.$executeRawUnsafe(
+      'TRUNCATE TABLE "employee_class_section_assignments" RESTART IDENTITY CASCADE',
+    );
+    for (const sql of [
+      'ALTER TABLE "employee_class_section_assignments" DROP CONSTRAINT "employee_class_section_assignments_campus_id_fkey"',
+      'DROP INDEX "employee_class_section_assignments_emp_campus_class_sec_key"',
+      'DROP INDEX "employee_class_section_assignments_campus_id_class_id_secti_idx"',
+      'ALTER TABLE "employee_class_section_assignments" DROP COLUMN "campus_id"',
+      'CREATE UNIQUE INDEX "employee_class_section_assignments_employee_id_class_id_se_key" ON "employee_class_section_assignments"("employee_id", "class_id", "section_id")',
+    ]) {
+      await prisma.$executeRawUnsafe(sql);
+    }
+  }
+
+  async function employeeRow(code: string, campusId: number | null) {
+    return (
+      await prisma.employee_profiles.create({
+        data: { employee_code: code, full_name: code, campus_id: campusId },
+      })
+    ).id;
+  }
+
+  async function oldLink(employeeId: number, sectionId: number) {
+    await prisma.$executeRawUnsafe(
+      `INSERT INTO "employee_class_section_assignments" (employee_id, class_id, section_id) VALUES (${employeeId}, ${CLASS_AUG}, ${sectionId})`,
+    );
+  }
+
+  it('exists, and backfills every link from the home campus before making the column required', async () => {
+    expect(migrationDir).toBeDefined();
+    const a = await employeeRow('T777 MIG A', CAMPUS_A);
+    const b = await employeeRow('T777 MIG B', CAMPUS_B);
+    await toPreMigrationShape();
+    await oldLink(a, SECTION);
+    await oldLink(a, SECTION_B);
+    await oldLink(b, SECTION);
+
+    for (const sql of statements()) await prisma.$executeRawUnsafe(sql);
+
+    const rows = await prisma.$queryRawUnsafe<
+      { employee_id: number; campus_id: number }[]
+    >(
+      'SELECT employee_id, campus_id FROM "employee_class_section_assignments" ORDER BY id',
+    );
+    expect(rows).toEqual([
+      { employee_id: a, campus_id: CAMPUS_A },
+      { employee_id: a, campus_id: CAMPUS_A },
+      { employee_id: b, campus_id: CAMPUS_B },
+    ]);
+    const [col] = await prisma.$queryRawUnsafe<{ is_nullable: string }[]>(
+      `SELECT is_nullable FROM information_schema.columns WHERE table_name = 'employee_class_section_assignments' AND column_name = 'campus_id'`,
+    );
+    expect(col.is_nullable).toBe('NO');
+    const indexes = await prisma.$queryRawUnsafe<{ indexname: string }[]>(
+      `SELECT indexname FROM pg_indexes WHERE tablename = 'employee_class_section_assignments' ORDER BY indexname`,
+    );
+    expect(indexes.map((i) => i.indexname)).toEqual([
+      'employee_class_section_assignments_campus_id_class_id_secti_idx',
+      'employee_class_section_assignments_emp_campus_class_sec_key',
+      'employee_class_section_assignments_pkey',
+    ]);
+
+    // The new key: the same class/section at a second campus is allowed.
+    await prisma.employee_class_section_assignments.create({
+      data: {
+        employee_id: a,
+        campus_id: CAMPUS_B,
+        class_id: CLASS_AUG,
+        section_id: SECTION,
+      },
+    });
+  });
+
+  it('stops, rather than guesses, when a linked employee has no home campus', async () => {
+    const orphan = await employeeRow('T777 MIG NO CAMPUS', null);
+    await toPreMigrationShape();
+    await oldLink(orphan, SECTION);
+
+    const all = statements();
+    const notNull = all.findIndex((x) => /SET NOT NULL/.test(x));
+    for (const sql of all.slice(0, notNull))
+      await prisma.$executeRawUnsafe(sql);
+    await expect(prisma.$executeRawUnsafe(all[notNull])).rejects.toThrow();
+
+    // Restore the table to the schema's shape for the rest of the suite.
+    await prisma.$executeRawUnsafe(
+      'DELETE FROM "employee_class_section_assignments"',
+    );
+    for (const sql of all.slice(notNull)) await prisma.$executeRawUnsafe(sql);
   });
 });

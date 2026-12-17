@@ -8,12 +8,18 @@ export type PrismaTx = Prisma.TransactionClient;
 const OFF_PAYROLL_STATUSES = new Set(['LEFT', 'TERMINATED']);
 
 /**
- * One class/section assignment. TAFSD-777: `subject_ids` are the subjects
- * taught there, sorted; empty = "All subjects". Periods recorded before
- * TAFSD-777 have no `subject_ids`, which reads as "All subjects" (what every
- * assignment meant then).
+ * One class/section assignment. TAFSD-777: `campus_id` is the campus it is
+ * taught at; `subject_ids` are the subjects taught there, sorted; empty = "All
+ * subjects". Periods recorded before TAFSD-777 have neither: they read as the
+ * period's own campus and "All subjects" (what every assignment meant then),
+ * see `classSectionsFromPeriod`.
  */
-export type ClassSectionSnapshot = { class_id: number; section_id: number | null; subject_ids?: number[] };
+export type ClassSectionSnapshot = {
+  campus_id?: number | null;
+  class_id: number;
+  section_id: number | null;
+  subject_ids?: number[];
+};
 
 /** The employment state that is tracked over time. */
 export type EmployeeProgressionSnapshot = {
@@ -56,12 +62,29 @@ function sortedIds(ids: unknown): number[] {
  * rows without them read as "All subjects".
  */
 export function classSectionsSnapshot(
-  rows: { class_id: number; section_id: number | null; subjects?: { subject_id: number }[] | null }[] | null | undefined,
+  rows:
+    | { campus_id: number; class_id: number; section_id: number | null; subjects?: { subject_id: number }[] | null }[]
+    | null
+    | undefined,
 ): ClassSectionSnapshot[] {
   return (rows ?? []).map((a) => ({
+    campus_id: a.campus_id,
     class_id: a.class_id,
     section_id: a.section_id ?? null,
     subject_ids: sortedIds((a.subjects ?? []).map((s) => s.subject_id)),
+  }));
+}
+
+/**
+ * The class/section snapshot stored on a period. Entries written before
+ * TAFSD-777 carry no campus: they were taught at the employee's campus of that
+ * period, which is what the migration backfilled.
+ */
+export function classSectionsFromPeriod(json: unknown, periodCampusId: number | null): ClassSectionSnapshot[] {
+  if (!Array.isArray(json)) return [];
+  return (json as ClassSectionSnapshot[]).map((r) => ({
+    ...r,
+    campus_id: r?.campus_id ?? periodCampusId,
   }));
 }
 
@@ -70,6 +93,10 @@ function normalizeClassSections(rows: unknown): string {
   if (!Array.isArray(rows)) return '[]';
   const cleaned = rows
     .map((r) => ({
+      campus_id:
+        (r as ClassSectionSnapshot)?.campus_id == null
+          ? null
+          : Number((r as ClassSectionSnapshot).campus_id),
       class_id: Number((r as ClassSectionSnapshot)?.class_id),
       section_id:
         (r as ClassSectionSnapshot)?.section_id == null
@@ -80,7 +107,9 @@ function normalizeClassSections(rows: unknown): string {
     .filter((r) => Number.isFinite(r.class_id))
     .sort(
       (a, b) =>
-        a.class_id - b.class_id || (a.section_id ?? -1) - (b.section_id ?? -1),
+        (a.campus_id ?? -1) - (b.campus_id ?? -1) ||
+        a.class_id - b.class_id ||
+        (a.section_id ?? -1) - (b.section_id ?? -1),
     );
   return JSON.stringify(cleaned);
 }
@@ -140,9 +169,7 @@ function openPeriodToSnapshot(open: {
     employmentStatus: open.employment_status,
     monthlyPay: open.monthly_pay,
     payrollEnabled: open.payroll_enabled,
-    classSections: Array.isArray(open.class_sections)
-      ? (open.class_sections as unknown as ClassSectionSnapshot[])
-      : [],
+    classSections: classSectionsFromPeriod(open.class_sections, open.campus_id),
     timings: (open.timings as unknown as EmployeeTimingsSnapshot | null) ?? undefined,
   };
 }

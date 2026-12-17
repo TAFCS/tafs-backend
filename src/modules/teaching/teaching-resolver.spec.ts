@@ -21,7 +21,7 @@ const a = (
   employeeId: number,
   sectionId: number,
   subjectIds: number[] = [],
-  campusId: number | null = CAMPUS,
+  campusId: number = CAMPUS,
 ): AssignmentFact => ({
   employeeId,
   campusId,
@@ -71,7 +71,7 @@ describe('TAFSD-777 resolver order: the section rule', () => {
     expect(teachersForKey(assignments, [], key(SEC_B, MATHS))).toEqual([]);
   });
 
-  it('only counts employees of the campus asked about', () => {
+  it('counts a link at its own campus only (a teacher may have links at two campuses)', () => {
     const assignments = [
       a(1, SEC_A, [], OTHER_CAMPUS),
       a(2, SEC_A, [MATHS], OTHER_CAMPUS),
@@ -81,6 +81,18 @@ describe('TAFSD-777 resolver order: the section rule', () => {
     expect(
       sectionRuleTeachers(assignments, key(SEC_A, MATHS, OTHER_CAMPUS)),
     ).toEqual([2]);
+  });
+
+  it('one employee linked at two campuses teaches at both', () => {
+    const assignments = [
+      a(7, SEC_A, [MATHS]),
+      a(7, SEC_B, [PHYSICS], OTHER_CAMPUS),
+    ];
+    expect(sectionRuleTeachers(assignments, key(SEC_A, MATHS))).toEqual([7]);
+    expect(
+      sectionRuleTeachers(assignments, key(SEC_B, PHYSICS, OTHER_CAMPUS)),
+    ).toEqual([7]);
+    expect(sectionRuleTeachers(assignments, key(SEC_B, PHYSICS))).toEqual([]);
   });
 
   it('several specific teachers of the same subject all count', () => {
@@ -169,21 +181,21 @@ describe('TAFSD-777 TeachingResolver runs a fixed number of queries', () => {
             employee_id: 2,
             class_id: CLASS,
             section_id: SEC_A,
-            employee_profiles: { campus_id: CAMPUS },
+            campus_id: CAMPUS,
             subjects: [{ subject_id: PHYSICS }],
           },
           {
             employee_id: 1,
             class_id: CLASS,
             section_id: SEC_A,
-            employee_profiles: { campus_id: CAMPUS },
+            campus_id: CAMPUS,
             subjects: [],
           },
           {
             employee_id: 3,
             class_id: CLASS,
             section_id: SEC_B,
-            employee_profiles: { campus_id: CAMPUS },
+            campus_id: CAMPUS,
             subjects: [],
           },
         ]),

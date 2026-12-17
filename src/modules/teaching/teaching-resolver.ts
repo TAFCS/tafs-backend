@@ -232,28 +232,26 @@ export class TeachingResolver {
     );
   }
 
-  /** Active employees' assignments for the keys' classes and sections, with subjects. One query. */
+  /** Active employees' links at the keys' campuses, classes and sections, with subjects. One query. */
   private async loadAssignments(keys: SectionKey[]): Promise<AssignmentFact[]> {
     const rows = await this.prisma.employee_class_section_assignments.findMany({
       where: {
+        campus_id: { in: uniq(keys.map((k) => k.campusId)) },
         class_id: { in: uniq(keys.map((k) => k.classId)) },
         section_id: { in: uniq(keys.map((k) => k.sectionId)) },
-        employee_profiles: {
-          employment_status: EmployeeStatus.ACTIVE,
-          campus_id: { in: uniq(keys.map((k) => k.campusId)) },
-        },
+        employee_profiles: { employment_status: EmployeeStatus.ACTIVE },
       },
       select: {
         employee_id: true,
+        campus_id: true,
         class_id: true,
         section_id: true,
-        employee_profiles: { select: { campus_id: true } },
         subjects: { select: { subject_id: true } },
       },
     });
     return rows.map((r) => ({
       employeeId: r.employee_id,
-      campusId: r.employee_profiles.campus_id,
+      campusId: r.campus_id,
       classId: r.class_id,
       sectionId: r.section_id,
       subjectIds: r.subjects.map((s) => s.subject_id),

@@ -25,6 +25,8 @@ import {
   ASSIGNMENT_SUBJECTS_INCLUDE,
   ClassSectionAssignmentInput,
   DuplicateClassSectionError,
+  MissingCampusError,
+  ResolvedClassSectionAssignment,
   replaceClassSectionAssignments,
   resolveClassSectionAssignments,
 } from './class-section-assignments.util';
@@ -64,6 +66,14 @@ const REPORTING_MANAGER_MOVED =
   'Reporting managers are set on the Reporting Hierarchy page, by a super admin.';
 
 export class ClassSectionAssignmentDto {
+  /**
+   * TAFSD-777: the campus this class/section is taught at. Omitted (or null) =
+   * the campus the link already has, or the employee's home campus for a new one.
+   */
+  @IsOptional()
+  @IsInt()
+  campus_id?: number | null;
+
   @IsInt()
   class_id: number;
 
@@ -913,30 +923,63 @@ export class EmployeesService {
   }
 
   /**
-   * TAFSD-777: a (class, section) pair once per employee, and every subject id
-   * a real catalogue subject. Checked up front so a bad payload is a 400, not a
-   * unique / foreign-key failure inside the save.
+   * TAFSD-777: resolve the class/section links a save will write (campus and
+   * subjects, against what the employee has now) and check them up front, so a
+   * bad payload is a 400, not a unique / foreign-key failure inside the save:
+   * a (campus, class, section) once per employee, every campus and subject
+   * real, and a new link at a campus the caller can reach.
    */
-  private async assertClassSectionAssignments(assignments?: ClassSectionAssignmentInput[] | null) {
-    if (!assignments?.length) return;
+  private async resolveAssignmentsForSave(
+    employeeId: number | null,
+    assignments: ClassSectionAssignmentInput[] | null | undefined,
+    homeCampusId: number | null,
+    caller?: IJwtStaffPayload,
+  ): Promise<ResolvedClassSectionAssignment[]> {
+    if (!assignments?.length) return [];
+    const existing = employeeId
+      ? await this.prisma.employee_class_section_assignments.findMany({
+        where: { employee_id: employeeId },
+        select: { campus_id: true, class_id: true, section_id: true, subjects: { select: { subject_id: true } } },
+      })
+      : [];
+    let resolved: ResolvedClassSectionAssignment[];
     try {
-      resolveClassSectionAssignments([], assignments);
+      resolved = resolveClassSectionAssignments(existing, assignments, homeCampusId);
     } catch (err) {
       if (err instanceof DuplicateClassSectionError) {
         throw new BadRequestException(
-          `A class/section is listed twice (class ${err.classId}, section ${err.sectionId}). Put each section in one row.`,
+          `A class/section is listed twice at the same campus (campus ${err.campusId}, class ${err.classId}, section ${err.sectionId}). Put each section in one row.`,
         );
+      }
+      if (err instanceof MissingCampusError) {
+        throw new BadRequestException('Set the employee\'s campus, or give each class/section a campus.');
       }
       throw err;
     }
-    const subjectIds = [...new Set(assignments.flatMap((a) => a.subject_ids ?? []))];
-    if (!subjectIds.length) return;
-    const found = await this.prisma.subjects.findMany({ where: { id: { in: subjectIds } }, select: { id: true } });
-    if (found.length !== subjectIds.length) {
-      const known = new Set(found.map((f) => f.id));
-      const missing = subjectIds.filter((sid) => !known.has(sid));
-      throw new BadRequestException(`Unknown subject id(s): ${missing.join(', ')}.`);
+
+    const campusIds = [...new Set(resolved.map((a) => a.campus_id))];
+    const campuses = await this.prisma.campuses.findMany({ where: { id: { in: campusIds } }, select: { id: true } });
+    if (campuses.length !== campusIds.length) {
+      const known = new Set(campuses.map((c) => c.id));
+      throw new BadRequestException(`Unknown campus id(s): ${campusIds.filter((c) => !known.has(c)).join(', ')}.`);
     }
+    if (caller) {
+      const saved = new Set(existing.map((e) => `${e.campus_id}:${e.class_id}:${e.section_id}`));
+      for (const a of resolved) {
+        if (!saved.has(`${a.campus_id}:${a.class_id}:${a.section_id}`)) this.scope.assertCampus(caller, a.campus_id);
+      }
+    }
+
+    const subjectIds = [...new Set(resolved.flatMap((a) => a.subject_ids))];
+    if (subjectIds.length) {
+      const found = await this.prisma.subjects.findMany({ where: { id: { in: subjectIds } }, select: { id: true } });
+      if (found.length !== subjectIds.length) {
+        const known = new Set(found.map((f) => f.id));
+        const missing = subjectIds.filter((sid) => !known.has(sid));
+        throw new BadRequestException(`Unknown subject id(s): ${missing.join(', ')}.`);
+      }
+    }
+    return resolved;
   }
 
   /** Snapshot the tracked employment state of an employee_profiles row (with relations loaded). */
@@ -1355,9 +1398,14 @@ export class EmployeesService {
       await this.assertCnicAvailable(rest.cnic);
     }
     await this.assertCategoryMatchesDepartment(rest.department_id ?? null, rest.staff_category_id ?? null);
-    await this.assertClassSectionAssignments(class_section_assignments);
-    // A new employee has nothing to keep, so an omitted subject_ids is "All subjects".
-    const newAssignments = resolveClassSectionAssignments([], class_section_assignments ?? []);
+    // A new employee has nothing to keep: an omitted campus is the home campus,
+    // an omitted subject_ids is "All subjects".
+    const newAssignments = await this.resolveAssignmentsForSave(
+      null,
+      class_section_assignments,
+      rest.campus_id ?? null,
+      caller,
+    );
 
     let status: EmployeeStatus = EmployeeStatus.ACTIVE;
     if (employment_status != null) {
@@ -1436,6 +1484,7 @@ export class EmployeesService {
             employee_class_section_assignments: newAssignments.length
               ? {
                 create: newAssignments.map((a) => ({
+                  campus_id: a.campus_id,
                   class_id: a.class_id,
                   section_id: a.section_id,
                   subjects: a.subject_ids.length
@@ -1741,15 +1790,19 @@ export class EmployeesService {
     const nextCategoryId =
       rest.staff_category_id !== undefined ? rest.staff_category_id : existing.staff_category_id;
     await this.assertCategoryMatchesDepartment(nextDepartmentId, nextCategoryId);
-    await this.assertClassSectionAssignments(class_section_assignments);
+    if (class_section_assignments !== undefined) {
+      // Validated here; the transaction re-resolves against the same rows.
+      await this.resolveAssignmentsForSave(id, class_section_assignments, nextCampusId ?? null, caller);
+    }
 
     let result: any;
     try {
       result = await this.prisma.$transaction(async (tx) => {
         if (class_section_assignments !== undefined) {
-          // TAFSD-777: subjects are recreated with their assignment; an
-          // assignment sent without subject_ids keeps the ones it had.
-          await replaceClassSectionAssignments(tx, id, class_section_assignments);
+          // TAFSD-777: campus and subjects are recreated with their
+          // assignment; a link sent without them keeps the ones it had, and a
+          // new link without a campus takes the (next) home campus.
+          await replaceClassSectionAssignments(tx, id, class_section_assignments, nextCampusId ?? null);
         }
 
         const userId = account

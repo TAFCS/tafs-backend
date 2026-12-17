@@ -6,7 +6,8 @@
  *   1. employees whose (class, section) assignment lists that subject;
  *   2. if there are none, employees whose (class, section) assignment has no
  *      subjects ("All subjects").
- *   An employee counts for the campus they belong to (employee_profiles.campus_id).
+ *   A link counts at its own campus (employee_class_section_assignments.campus_id),
+ *   which is normally, but not always, the employee's home campus.
  *
  * Teaching groups (campus, class, subject, year) are added on top for a
  * section; for a student enrolled in an active group for the subject, the
@@ -22,8 +23,8 @@ export type SectionKey = {
 
 export type AssignmentFact = {
   employeeId: number;
-  /** The employee's campus. */
-  campusId: number | null;
+  /** The link's campus. */
+  campusId: number;
   classId: number;
   sectionId: number;
   /** Empty = "All subjects". */

@@ -1,5 +1,6 @@
 import {
   DuplicateClassSectionError,
+  MissingCampusError,
   replaceClassSectionAssignments,
   resolveClassSectionAssignments,
 } from './class-section-assignments.util';
@@ -8,85 +9,210 @@ import {
   EmployeeProgressionService,
 } from './employee-progression.service';
 
+const HOME = 1;
+const OTHER = 2;
+
 const existing = [
   {
+    campus_id: HOME,
     class_id: 10,
     section_id: 1,
     subjects: [{ subject_id: 7 }, { subject_id: 3 }],
   },
-  { class_id: 10, section_id: 2, subjects: [] },
+  { campus_id: HOME, class_id: 10, section_id: 2, subjects: [] },
+  {
+    campus_id: OTHER,
+    class_id: 12,
+    section_id: 1,
+    subjects: [{ subject_id: 5 }],
+  },
 ];
 
-describe('TAFSD-777 resolveClassSectionAssignments', () => {
-  it('keeps the current subjects of a (class, section) sent without subject_ids', () => {
-    const out = resolveClassSectionAssignments(existing, [
-      { class_id: 10, section_id: 1 },
-      { class_id: 10, section_id: 2, subject_ids: null },
-    ]);
+describe('TAFSD-777 resolveClassSectionAssignments: subjects', () => {
+  it('keeps the current subjects of a link sent without subject_ids', () => {
+    const out = resolveClassSectionAssignments(
+      existing,
+      [
+        { class_id: 10, section_id: 1 },
+        { class_id: 10, section_id: 2, subject_ids: null },
+      ],
+      HOME,
+    );
     expect(out).toEqual([
-      { class_id: 10, section_id: 1, subject_ids: [3, 7] },
-      { class_id: 10, section_id: 2, subject_ids: [] },
+      { campus_id: HOME, class_id: 10, section_id: 1, subject_ids: [3, 7] },
+      { campus_id: HOME, class_id: 10, section_id: 2, subject_ids: [] },
     ]);
   });
 
   it('[] means "All subjects"; a list replaces, sorted and de-duplicated', () => {
-    const out = resolveClassSectionAssignments(existing, [
-      { class_id: 10, section_id: 1, subject_ids: [] },
-      { class_id: 10, section_id: 2, subject_ids: [9, 4, 9] },
-    ]);
+    const out = resolveClassSectionAssignments(
+      existing,
+      [
+        { class_id: 10, section_id: 1, subject_ids: [] },
+        { class_id: 10, section_id: 2, subject_ids: [9, 4, 9] },
+      ],
+      HOME,
+    );
     expect(out.map((a) => a.subject_ids)).toEqual([[], [4, 9]]);
   });
 
   it('a new (class, section) without subject_ids is "All subjects"', () => {
     expect(
-      resolveClassSectionAssignments(existing, [
-        { class_id: 11, section_id: 1 },
-      ]),
-    ).toEqual([{ class_id: 11, section_id: 1, subject_ids: [] }]);
+      resolveClassSectionAssignments(
+        existing,
+        [{ class_id: 11, section_id: 1 }],
+        HOME,
+      ),
+    ).toEqual([
+      { campus_id: HOME, class_id: 11, section_id: 1, subject_ids: [] },
+    ]);
+  });
+});
+
+describe('TAFSD-777 resolveClassSectionAssignments: campus', () => {
+  it('a new link without a campus takes the home campus', () => {
+    expect(
+      resolveClassSectionAssignments(
+        [],
+        [{ class_id: 11, section_id: 3 }],
+        HOME,
+      )[0].campus_id,
+    ).toBe(HOME);
   });
 
-  it('refuses a (class, section) listed twice', () => {
+  it('a saved link sent without a campus keeps its saved campus (and subjects)', () => {
+    expect(
+      resolveClassSectionAssignments(
+        existing,
+        [{ class_id: 12, section_id: 1 }],
+        HOME,
+      ),
+    ).toEqual([
+      { campus_id: OTHER, class_id: 12, section_id: 1, subject_ids: [5] },
+    ]);
+  });
+
+  it('a campus sent explicitly wins; a moved link keeps its subjects', () => {
+    expect(
+      resolveClassSectionAssignments(
+        existing,
+        [{ campus_id: OTHER, class_id: 10, section_id: 1 }],
+        HOME,
+      ),
+    ).toEqual([
+      { campus_id: OTHER, class_id: 10, section_id: 1, subject_ids: [3, 7] },
+    ]);
+  });
+
+  it('the same (class, section) at two campuses is two links; omitted campuses pick up the saved ones in turn', () => {
+    const saved = [
+      {
+        campus_id: OTHER,
+        class_id: 10,
+        section_id: 1,
+        subjects: [{ subject_id: 2 }],
+      },
+      {
+        campus_id: HOME,
+        class_id: 10,
+        section_id: 1,
+        subjects: [{ subject_id: 1 }],
+      },
+    ];
+    const out = resolveClassSectionAssignments(
+      saved,
+      [
+        { class_id: 10, section_id: 1 },
+        { class_id: 10, section_id: 1 },
+      ],
+      HOME,
+    );
+    expect(out).toEqual([
+      { campus_id: HOME, class_id: 10, section_id: 1, subject_ids: [1] },
+      { campus_id: OTHER, class_id: 10, section_id: 1, subject_ids: [2] },
+    ]);
+  });
+
+  it('refuses a (campus, class, section) listed twice, but not one at two campuses', () => {
     expect(() =>
       resolveClassSectionAssignments(
         [],
         [
           { class_id: 10, section_id: 1 },
-          { class_id: 10, section_id: 1, subject_ids: [3] },
+          { campus_id: HOME, class_id: 10, section_id: 1, subject_ids: [3] },
         ],
+        HOME,
       ),
     ).toThrow(DuplicateClassSectionError);
+    expect(
+      resolveClassSectionAssignments(
+        [],
+        [
+          { class_id: 10, section_id: 1 },
+          { campus_id: OTHER, class_id: 10, section_id: 1 },
+        ],
+        HOME,
+      ).map((a) => a.campus_id),
+    ).toEqual([HOME, OTHER]);
+  });
+
+  it('no campus anywhere is an error, not a guess', () => {
+    expect(() =>
+      resolveClassSectionAssignments(
+        [],
+        [{ class_id: 10, section_id: 1 }],
+        null,
+      ),
+    ).toThrow(MissingCampusError);
   });
 });
 
 describe('TAFSD-777 replaceClassSectionAssignments', () => {
-  it('deletes and recreates the assignments with their subjects, in a fixed number of queries', async () => {
-    const tx = {
-      employee_class_section_assignments: {
-        findMany: jest.fn(() => Promise.resolve(existing)),
-        deleteMany: jest.fn(() => Promise.resolve({ count: 2 })),
-        createManyAndReturn: jest.fn(
-          ({ data }: { data: { class_id: number; section_id: number }[] }) =>
-            Promise.resolve(
-              data.map((d, i) => ({
-                id: 100 + i,
-                class_id: d.class_id,
-                section_id: d.section_id,
-              })),
-            ),
-        ),
-      },
-      employee_class_section_subjects: {
-        createMany: jest.fn(() => Promise.resolve({ count: 3 })),
-      },
-    };
+  const txFor = () => ({
+    employee_profiles: {
+      findUnique: jest.fn(() => Promise.resolve({ campus_id: HOME })),
+    },
+    employee_class_section_assignments: {
+      findMany: jest.fn(() => Promise.resolve(existing)),
+      deleteMany: jest.fn(() => Promise.resolve({ count: 3 })),
+      createManyAndReturn: jest.fn(
+        ({
+          data,
+        }: {
+          data: { campus_id: number; class_id: number; section_id: number }[];
+        }) =>
+          Promise.resolve(
+            data.map((d, i) => ({
+              id: 100 + i,
+              campus_id: d.campus_id,
+              class_id: d.class_id,
+              section_id: d.section_id,
+            })),
+          ),
+      ),
+    },
+    employee_class_section_subjects: {
+      createMany: jest.fn(() => Promise.resolve({ count: 3 })),
+    },
+  });
+
+  it('deletes and recreates the links with their campus and subjects, in a fixed number of queries', async () => {
+    const tx = txFor();
     await replaceClassSectionAssignments(tx as never, 5, [
       { class_id: 10, section_id: 1 },
       { class_id: 10, section_id: 2, subject_ids: [4] },
       { class_id: 11, section_id: 1 },
     ]);
+    // No home campus given: read from the employee (the scripts' path).
+    expect(tx.employee_profiles.findUnique).toHaveBeenCalledTimes(1);
     expect(
       tx.employee_class_section_assignments.deleteMany,
     ).toHaveBeenCalledWith({ where: { employee_id: 5 } });
+    const created = (
+      tx.employee_class_section_assignments.createManyAndReturn.mock
+        .calls[0] as unknown as [{ data: { campus_id: number }[] }]
+    )[0].data;
+    expect(created.map((c) => c.campus_id)).toEqual([HOME, HOME, HOME]);
     expect(tx.employee_class_section_subjects.createMany).toHaveBeenCalledTimes(
       1,
     );
@@ -99,16 +225,25 @@ describe('TAFSD-777 replaceClassSectionAssignments', () => {
     });
   });
 
+  it('a home campus passed in is used without reading the employee', async () => {
+    const tx = txFor();
+    await replaceClassSectionAssignments(
+      tx as never,
+      5,
+      [{ class_id: 11, section_id: 1 }],
+      OTHER,
+    );
+    expect(tx.employee_profiles.findUnique).not.toHaveBeenCalled();
+    const created = (
+      tx.employee_class_section_assignments.createManyAndReturn.mock
+        .calls[0] as unknown as [{ data: { campus_id: number }[] }]
+    )[0].data;
+    expect(created[0].campus_id).toBe(OTHER);
+  });
+
   it('an empty list just removes everything', async () => {
-    const tx = {
-      employee_class_section_assignments: {
-        findMany: jest.fn(() => Promise.resolve(existing)),
-        deleteMany: jest.fn(() => Promise.resolve({ count: 2 })),
-        createManyAndReturn: jest.fn(),
-      },
-      employee_class_section_subjects: { createMany: jest.fn() },
-    };
-    await replaceClassSectionAssignments(tx as never, 5, []);
+    const tx = txFor();
+    await replaceClassSectionAssignments(tx as never, 5, [], HOME);
     expect(
       tx.employee_class_section_assignments.createManyAndReturn,
     ).not.toHaveBeenCalled();
@@ -118,10 +253,10 @@ describe('TAFSD-777 replaceClassSectionAssignments', () => {
   });
 });
 
-describe('TAFSD-777 progression snapshots carry subject_ids', () => {
+describe('TAFSD-777 progression snapshots carry campus_id and subject_ids', () => {
   const base = {
     employeeId: 1,
-    campusId: 1,
+    campusId: HOME,
     segmentId: null,
     departmentId: null,
     staffCategoryId: null,
@@ -136,7 +271,7 @@ describe('TAFSD-777 progression snapshots carry subject_ids', () => {
   };
   const openRow = (class_sections: unknown) => ({
     id: 9,
-    campus_id: 1,
+    campus_id: HOME,
     segment_id: null,
     department_id: null,
     staff_category_id: null,
@@ -156,52 +291,78 @@ describe('TAFSD-777 progression snapshots carry subject_ids', () => {
       create: jest.fn(() => Promise.resolve({})),
     },
   });
+  const createdSections = (tx: ReturnType<typeof txWith>) =>
+    (
+      tx.employee_progression_periods.create.mock.calls[0] as unknown as [
+        { data: { class_sections: unknown } },
+      ]
+    )[0].data.class_sections;
 
-  it('classSectionsSnapshot sorts the subjects; none = "All subjects"', () => {
+  it('classSectionsSnapshot carries the campus and sorts the subjects; none = "All subjects"', () => {
     expect(
       classSectionsSnapshot([
         {
+          campus_id: HOME,
           class_id: 10,
           section_id: 1,
           subjects: [{ subject_id: 7 }, { subject_id: 3 }],
         },
-        { class_id: 10, section_id: 2, subjects: [] },
+        { campus_id: OTHER, class_id: 10, section_id: 2, subjects: [] },
       ]),
     ).toEqual([
-      { class_id: 10, section_id: 1, subject_ids: [3, 7] },
-      { class_id: 10, section_id: 2, subject_ids: [] },
+      { campus_id: HOME, class_id: 10, section_id: 1, subject_ids: [3, 7] },
+      { campus_id: OTHER, class_id: 10, section_id: 2, subject_ids: [] },
     ]);
   });
 
-  it('a period recorded before TAFSD-777 (no subject_ids) equals "All subjects": no new period', async () => {
+  it('a period recorded before TAFSD-777 (no campus, no subjects) equals home campus + "All subjects": no new period', async () => {
     const tx = txWith(openRow([{ class_id: 10, section_id: 1 }]));
     await new EmployeeProgressionService().recordProgressionChange(
       tx as never,
       {
         ...base,
-        classSections: [{ class_id: 10, section_id: 1, subject_ids: [] }],
+        classSections: [
+          { campus_id: HOME, class_id: 10, section_id: 1, subject_ids: [] },
+        ],
       },
     );
     expect(tx.employee_progression_periods.create).not.toHaveBeenCalled();
   });
 
-  it('a change of subjects opens a new period whose snapshot has the subject_ids', async () => {
+  it('a change of subjects opens a new period whose snapshot has them', async () => {
     const tx = txWith(openRow([{ class_id: 10, section_id: 1 }]));
     await new EmployeeProgressionService().recordProgressionChange(
       tx as never,
       {
         ...base,
-        classSections: [{ class_id: 10, section_id: 1, subject_ids: [3] }],
+        classSections: [
+          { campus_id: HOME, class_id: 10, section_id: 1, subject_ids: [3] },
+        ],
       },
     );
     expect(tx.employee_progression_periods.create).toHaveBeenCalledTimes(1);
-    const data = (
-      tx.employee_progression_periods.create.mock.calls[0] as unknown as [
-        { data: { class_sections: unknown } },
-      ]
-    )[0].data;
-    expect(data.class_sections).toEqual([
-      { class_id: 10, section_id: 1, subject_ids: [3] },
+    expect(createdSections(tx)).toEqual([
+      { campus_id: HOME, class_id: 10, section_id: 1, subject_ids: [3] },
+    ]);
+  });
+
+  it('moving a link to another campus opens a new period', async () => {
+    const tx = txWith(
+      openRow([
+        { campus_id: HOME, class_id: 10, section_id: 1, subject_ids: [] },
+      ]),
+    );
+    await new EmployeeProgressionService().recordProgressionChange(
+      tx as never,
+      {
+        ...base,
+        classSections: [
+          { campus_id: OTHER, class_id: 10, section_id: 1, subject_ids: [] },
+        ],
+      },
+    );
+    expect(createdSections(tx)).toEqual([
+      { campus_id: OTHER, class_id: 10, section_id: 1, subject_ids: [] },
     ]);
   });
 });
