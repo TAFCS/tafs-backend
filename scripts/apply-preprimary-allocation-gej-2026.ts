@@ -11,6 +11,7 @@
 import { PrismaClient } from '@prisma/client';
 import type { ClassSectionAssignment } from './staff-class-section-overrides';
 import { syncEmployeeProgressionFromDb } from './lib/sync-employee-progression';
+import { replaceClassSectionAssignments } from '../src/modules/hr/employees/class-section-assignments.util';
 
 const DRY_RUN = process.env.DRY_RUN !== 'false';
 const prisma = new PrismaClient();
@@ -176,12 +177,8 @@ async function main() {
         segment_id: SEG_PRE_PRIMARY,
       },
     });
-    await prisma.employee_class_section_assignments.deleteMany({ where: { employee_id: emp.id } });
-    if (pairs.length) {
-      await prisma.employee_class_section_assignments.createMany({
-        data: pairs.map((p) => ({ employee_id: emp.id, ...p })),
-      });
-    }
+    // TAFSD-777: recreated with the subjects each (class, section) already had.
+    await prisma.$transaction((tx) => replaceClassSectionAssignments(tx, emp.id, pairs));
     await syncEmployeeProgressionFromDb(prisma, emp.id, {
       defaultType: 'CLASS_REASSIGNED',
       changedBy: 'apply-preprimary-allocation-gej-2026',

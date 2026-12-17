@@ -4,7 +4,9 @@
  */
 import { PrismaClient } from '@prisma/client';
 import {
+  classSectionsSnapshot,
   EmployeeProgressionService,
+  type ClassSectionSnapshot,
   type EmployeeProgressionSnapshot,
 } from '../../src/modules/hr/employees/employee-progression.service';
 
@@ -19,7 +21,7 @@ export async function syncEmployeeProgressionFromDb(
     where: { id: employeeId },
     include: {
       employee_class_section_assignments: {
-        select: { class_id: true, section_id: true },
+        select: { class_id: true, section_id: true, subjects: { select: { subject_id: true } } },
       },
     },
   });
@@ -36,10 +38,7 @@ export async function syncEmployeeProgressionFromDb(
     employmentStatus: emp.employment_status,
     monthlyPay: emp.monthly_pay,
     payrollEnabled: emp.payroll_enabled,
-    classSections: emp.employee_class_section_assignments.map((a) => ({
-      class_id: a.class_id,
-      section_id: a.section_id ?? null,
-    })),
+    classSections: classSectionsSnapshot(emp.employee_class_section_assignments),
   };
 
   const open = await prisma.employee_progression_periods.findFirst({
@@ -59,7 +58,7 @@ export async function syncEmployeeProgressionFromDb(
         monthlyPay: open.monthly_pay,
         payrollEnabled: open.payroll_enabled,
         classSections: Array.isArray(open.class_sections)
-          ? (open.class_sections as { class_id: number; section_id: number | null }[])
+          ? (open.class_sections as ClassSectionSnapshot[])
           : [],
       }
     : null;

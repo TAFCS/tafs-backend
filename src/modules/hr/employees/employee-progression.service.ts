@@ -7,7 +7,13 @@ export type PrismaTx = Prisma.TransactionClient;
 /** Statuses that take an employee off the roll (TAFSD-602; same set as tenure-window.util). */
 const OFF_PAYROLL_STATUSES = new Set(['LEFT', 'TERMINATED']);
 
-export type ClassSectionSnapshot = { class_id: number; section_id: number | null };
+/**
+ * One class/section assignment. TAFSD-777: `subject_ids` are the subjects
+ * taught there, sorted; empty = "All subjects". Periods recorded before
+ * TAFSD-777 have no `subject_ids`, which reads as "All subjects" (what every
+ * assignment meant then).
+ */
+export type ClassSectionSnapshot = { class_id: number; section_id: number | null; subject_ids?: number[] };
 
 /** The employment state that is tracked over time. */
 export type EmployeeProgressionSnapshot = {
@@ -39,6 +45,26 @@ export type EmployeeProgressionChangeParams = EmployeeProgressionSnapshot & {
   at?: Date;
 };
 
+function sortedIds(ids: unknown): number[] {
+  if (!Array.isArray(ids)) return [];
+  return [...new Set(ids.map(Number).filter((n) => Number.isFinite(n)))].sort((a, b) => a - b);
+}
+
+/**
+ * The snapshot of loaded assignment rows. Load them with their subjects
+ * (`ASSIGNMENT_SUBJECTS_INCLUDE` or `{ subjects: { select: { subject_id: true } } }`):
+ * rows without them read as "All subjects".
+ */
+export function classSectionsSnapshot(
+  rows: { class_id: number; section_id: number | null; subjects?: { subject_id: number }[] | null }[] | null | undefined,
+): ClassSectionSnapshot[] {
+  return (rows ?? []).map((a) => ({
+    class_id: a.class_id,
+    section_id: a.section_id ?? null,
+    subject_ids: sortedIds((a.subjects ?? []).map((s) => s.subject_id)),
+  }));
+}
+
 /** Stable string form of a class/section assignment set, order-independent. */
 function normalizeClassSections(rows: unknown): string {
   if (!Array.isArray(rows)) return '[]';
@@ -49,6 +75,7 @@ function normalizeClassSections(rows: unknown): string {
         (r as ClassSectionSnapshot)?.section_id == null
           ? null
           : Number((r as ClassSectionSnapshot).section_id),
+      subject_ids: sortedIds((r as ClassSectionSnapshot)?.subject_ids),
     }))
     .filter((r) => Number.isFinite(r.class_id))
     .sort(
@@ -133,10 +160,7 @@ export function progressionSnapshotFromRow(row: any): EmployeeProgressionSnapsho
     employmentStatus: row.employment_status,
     monthlyPay: row.monthly_pay ?? null,
     payrollEnabled: row.payroll_enabled ?? true,
-    classSections: (row.employee_class_section_assignments ?? []).map((a: any) => ({
-      class_id: a.class_id,
-      section_id: a.section_id ?? null,
-    })),
+    classSections: classSectionsSnapshot(row.employee_class_section_assignments),
   };
 }
 

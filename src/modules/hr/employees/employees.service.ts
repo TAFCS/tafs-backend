@@ -8,7 +8,7 @@ import * as bcrypt from 'bcrypt';
 import { PrismaService } from '../../../../prisma/prisma.service';
 import {
   IsOptional, IsString, IsNumber, IsInt, IsArray, IsBoolean, IsEnum, IsEmail, IsDateString,
-  ValidateNested, Min, Max, MinLength, MaxLength, Matches, ValidateIf, ArrayMinSize,
+  ValidateNested, Min, Max, MinLength, MaxLength, Matches, ValidateIf, ArrayMinSize, ArrayMaxSize,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import type { IJwtStaffPayload } from '../../auth/interfaces/jwt-payload.interface';
@@ -21,6 +21,13 @@ import {
 } from './employee-code.util';
 import { buildMasterEmployeesExcelBuffer } from './master-employee-excel.util';
 import { permanenceFields } from './employment-permanence.util';
+import {
+  ASSIGNMENT_SUBJECTS_INCLUDE,
+  ClassSectionAssignmentInput,
+  DuplicateClassSectionError,
+  replaceClassSectionAssignments,
+  resolveClassSectionAssignments,
+} from './class-section-assignments.util';
 import { encryptSecret, decryptSecret } from '../../../common/utils/reversible-secret.util';
 import { isLegacyTafsEmailUsername } from '../../../common/utils/account-credentials.util';
 import { CaslAbilityFactory } from '../../auth/casl/casl-ability.factory';
@@ -45,6 +52,7 @@ import { EMPLOYEE_SELF_SERVICE_PACK } from '../../access/tiles.manifest';
 const SEED_ACTOR_ID = '00000000-0000-0000-0000-000000000001';
 import { TileGrantDto } from '../../access/dto/access.dto';
 import { pktDateKey } from '../../../common/utils/pkt-time.util';
+import { currentAcademicYear } from '../../../common/utils/academic-labels';
 
 /** Largest value a Postgres INT4 column can hold. */
 const INT4_MAX = 2_147_483_647;
@@ -61,6 +69,17 @@ export class ClassSectionAssignmentDto {
 
   @IsInt()
   section_id: number;
+
+  /**
+   * TAFSD-777: the subjects taught in this class/section. [] = "All subjects".
+   * Omitted (or null) = keep what this (class, section) already has, so older
+   * clients never reset a teacher to "All subjects".
+   */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @IsInt({ each: true })
+  subject_ids?: number[] | null;
 }
 
 /** Portal login to create together with the employee profile, in one transaction. */
@@ -592,6 +611,7 @@ const includeRelations = {
     include: {
       classes: { include: { segments: true } },
       sections: true,
+      ...ASSIGNMENT_SUBJECTS_INCLUDE,
     },
   },
   device_user_mappings: true,
@@ -889,6 +909,33 @@ export class EmployeesService {
     if (dest.department_id !== undefined) this.scope.assertDepartment(caller, dest.department_id);
     if (dest.staff_category_id !== undefined) {
       this.scope.assertStaffCategory(caller, dest.staff_category_id);
+    }
+  }
+
+  /**
+   * TAFSD-777: a (class, section) pair once per employee, and every subject id
+   * a real catalogue subject. Checked up front so a bad payload is a 400, not a
+   * unique / foreign-key failure inside the save.
+   */
+  private async assertClassSectionAssignments(assignments?: ClassSectionAssignmentInput[] | null) {
+    if (!assignments?.length) return;
+    try {
+      resolveClassSectionAssignments([], assignments);
+    } catch (err) {
+      if (err instanceof DuplicateClassSectionError) {
+        throw new BadRequestException(
+          `A class/section is listed twice (class ${err.classId}, section ${err.sectionId}). Put each section in one row.`,
+        );
+      }
+      throw err;
+    }
+    const subjectIds = [...new Set(assignments.flatMap((a) => a.subject_ids ?? []))];
+    if (!subjectIds.length) return;
+    const found = await this.prisma.subjects.findMany({ where: { id: { in: subjectIds } }, select: { id: true } });
+    if (found.length !== subjectIds.length) {
+      const known = new Set(found.map((f) => f.id));
+      const missing = subjectIds.filter((sid) => !known.has(sid));
+      throw new BadRequestException(`Unknown subject id(s): ${missing.join(', ')}.`);
     }
   }
 
@@ -1308,6 +1355,9 @@ export class EmployeesService {
       await this.assertCnicAvailable(rest.cnic);
     }
     await this.assertCategoryMatchesDepartment(rest.department_id ?? null, rest.staff_category_id ?? null);
+    await this.assertClassSectionAssignments(class_section_assignments);
+    // A new employee has nothing to keep, so an omitted subject_ids is "All subjects".
+    const newAssignments = resolveClassSectionAssignments([], class_section_assignments ?? []);
 
     let status: EmployeeStatus = EmployeeStatus.ACTIVE;
     if (employment_status != null) {
@@ -1383,11 +1433,14 @@ export class EmployeesService {
             emergency_contact_name: rest.emergency_contact_name || null,
             emergency_contact_phone: rest.emergency_contact_phone || null,
             emergency_contact_relationship: rest.emergency_contact_relationship || null,
-            employee_class_section_assignments: class_section_assignments?.length
+            employee_class_section_assignments: newAssignments.length
               ? {
-                create: class_section_assignments.map((a) => ({
+                create: newAssignments.map((a) => ({
                   class_id: a.class_id,
-                  section_id: a.section_id
+                  section_id: a.section_id,
+                  subjects: a.subject_ids.length
+                    ? { create: a.subject_ids.map((subject_id) => ({ subject_id })) }
+                    : undefined,
                 }))
               }
               : undefined,
@@ -1688,21 +1741,15 @@ export class EmployeesService {
     const nextCategoryId =
       rest.staff_category_id !== undefined ? rest.staff_category_id : existing.staff_category_id;
     await this.assertCategoryMatchesDepartment(nextDepartmentId, nextCategoryId);
+    await this.assertClassSectionAssignments(class_section_assignments);
 
     let result: any;
     try {
       result = await this.prisma.$transaction(async (tx) => {
         if (class_section_assignments !== undefined) {
-          await tx.employee_class_section_assignments.deleteMany({ where: { employee_id: id } });
-          if (class_section_assignments.length) {
-            await tx.employee_class_section_assignments.createMany({
-              data: class_section_assignments.map((a) => ({
-                employee_id: id,
-                class_id: a.class_id,
-                section_id: a.section_id
-              }))
-            });
-          }
+          // TAFSD-777: subjects are recreated with their assignment; an
+          // assignment sent without subject_ids keeps the ones it had.
+          await replaceClassSectionAssignments(tx, id, class_section_assignments);
         }
 
         const userId = account
@@ -2031,6 +2078,46 @@ export class EmployeesService {
     });
 
     return [...results, ...others];
+  }
+
+  /**
+   * TAFSD-777: the Subjects choices for each class in the employee form's
+   * class/section assignments: the top-level taught subjects of the class's
+   * subject tree for the year, or the whole catalogue when the class has no
+   * tree that year.
+   */
+  async assignmentSubjectOptions(classIds: number[], year?: string) {
+    const academicYear = year && /^\d{4}-\d{4}$/.test(year) ? year : currentAcademicYear();
+    const ids = [...new Set(classIds.filter((n) => Number.isInteger(n) && n > 0))];
+    const subjectSelect = { id: true, name: true, code: true, is_active: true } as const;
+    const [catalogue, trees] = await Promise.all([
+      this.prisma.subjects.findMany({ where: { is_active: true }, select: subjectSelect, orderBy: { name: 'asc' } }),
+      this.prisma.subject_trees.findMany({
+        where: { academic_year: academicYear, kind: 'CLASS', class_id: { in: ids } },
+        select: {
+          class_id: true,
+          nodes: {
+            where: { parent_id: null, is_removed: false, is_taught: true, subject_id: { not: null } },
+            select: { subjects: { select: subjectSelect } },
+            orderBy: [{ sort_order: 'asc' }, { id: 'asc' }],
+          },
+        },
+      }),
+    ]);
+    const treeByClass = new Map(trees.map((t) => [t.class_id!, t]));
+    return {
+      academic_year: academicYear,
+      catalogue,
+      classes: ids.map((classId) => {
+        const tree = treeByClass.get(classId);
+        if (!tree) return { class_id: classId, source: 'CATALOGUE' as const, subjects: catalogue };
+        const seen = new Set<number>();
+        const subjects = tree.nodes
+          .map((n) => n.subjects!)
+          .filter((sub) => sub && !seen.has(sub.id) && seen.add(sub.id));
+        return { class_id: classId, source: 'TREE' as const, subjects };
+      }),
+    };
   }
 
   async getNextEmployeeCode(dep?: string): Promise<{ dep: string | null; number: string; code: string }> {

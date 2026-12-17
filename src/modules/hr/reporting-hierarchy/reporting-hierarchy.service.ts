@@ -150,7 +150,7 @@ export class ReportingHierarchyService {
         const updated = await tx.employee_profiles.update({
           where: { id: employeeId },
           data: { reporting_manager_id: managerIds[0] ?? null },
-          include: { employee_class_section_assignments: true },
+          include: { employee_class_section_assignments: { include: { subjects: { select: { subject_id: true } } } } },
         });
         await this.progression.recordProgressionChange(tx, {
           employeeId,
