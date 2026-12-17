@@ -59,6 +59,8 @@ describe('view the parent app as a family', () => {
   function service(opts: { family?: any; visible?: any[] } = {}) {
     const auditLogs = { log: jest.fn() };
     const prisma = {
+      // TAFSD-758: departureFor; every child here is enrolled.
+      $queryRaw: jest.fn().mockResolvedValue([]),
       families: {
         findUnique: jest
           .fn()

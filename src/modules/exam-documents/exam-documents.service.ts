@@ -7,7 +7,9 @@ import {
     NotFoundException,
     UnprocessableEntityException,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Prisma, student_status } from '@prisma/client';
+import { assertNotAlumniLocked, departureFor } from '../../common/student-departure';
+import { DEPARTURE_STATUSES } from '../../constants/student-return-mode.constant';
 import { renderToBuffer } from '@react-pdf/renderer';
 import React from 'react';
 import { PrismaService } from '../../../prisma/prisma.service';
@@ -1948,6 +1950,15 @@ export class ExamDocumentsService {
                 })
             ).map((s) => [s.cc, s.family_id]),
         );
+        // TAFSD-758: departed children are skipped and reported, never released.
+        const departed = new Set(
+            (
+                await this.prisma.students.findMany({
+                    where: { cc: { in: [...students.keys()] }, status: { in: DEPARTURE_STATUSES as student_status[] } },
+                    select: { cc: true },
+                })
+            ).map((s) => s.cc),
+        );
 
         const rows = ccs.map((cc) => {
             const s = students.get(cc);
@@ -1957,6 +1968,7 @@ export class ExamDocumentsService {
                 hasDocument: Boolean(d),
                 releasedAt: d?.released_at ?? null,
                 familyId: families.get(cc) ?? null,
+                departed: departed.has(cc),
             });
             return { cc, name: s?.full_name ?? `C.C. ${cc}`, outcome, doc: d, familyId: families.get(cc) ?? null };
         });
@@ -1977,6 +1989,7 @@ export class ExamDocumentsService {
             released: count('RELEASED'),
             already_released: count('ALREADY_RELEASED'),
             not_issued: count('NOT_ISSUED'),
+            departed: count('DEPARTED'),
             no_family: count('NO_FAMILY'),
             not_found: count('NOT_FOUND'),
             students: rows.map((r) => ({ cc: r.cc, name: r.name, outcome: r.outcome, reason: RELEASE_OUTCOME_LABEL[r.outcome] })),
@@ -2670,9 +2683,28 @@ export class ExamDocumentsService {
     // ─── The parent app's side (TAFSD-544) ─────────────────────────────────
 
     /** The family's exam document cards, newest first, 20 at a time. */
-    async familyNotifications(familyId: number, cursor?: number) {
+    async familyNotifications(
+        familyId: number,
+        cursor?: number,
+        studentCc?: number,
+        locked?: Map<number, number>,
+    ) {
+        // TAFSD-776: a graduate who owes fees has their documents locked. Asked
+        // for by name, the list is empty; in the family list their cards are left
+        // out. Never a 403, so builds from before this change just see no cards.
+        // The controller adds the lock flags beside `data`.
+        locked ??= await this.lockedGraduates(familyId);
+        if (studentCc != null && locked.has(studentCc)) return [];
         const rows = await this.prisma.exam_document_notifications.findMany({
-            where: { family_id: familyId, ...(cursor ? { id: { lt: cursor } } : {}) },
+            where: {
+                family_id: familyId,
+                ...(cursor ? { id: { lt: cursor } } : {}),
+                ...(studentCc != null
+                    ? { student_cc: studentCc }
+                    : locked.size
+                      ? { student_cc: { notIn: [...locked.keys()] } }
+                      : {}),
+            },
             orderBy: { id: 'desc' },
             take: 20,
             include: {
@@ -2820,6 +2852,16 @@ export class ExamDocumentsService {
         return this.prisma.exam_document_notifications.update({ where: { id }, data: { read_at: n.read_at ?? new Date() } });
     }
 
+    /** TAFSD-776: the family's graduates whose records are locked, with what they owe. */
+    async lockedGraduates(familyId: number): Promise<Map<number, number>> {
+        const grads = await this.prisma.students.findMany({
+            where: { family_id: familyId, status: 'GRADUATED', deleted_at: null },
+            select: { cc: true },
+        });
+        const deps = await departureFor(this.prisma, grads.map((g) => g.cc));
+        return new Map([...deps.entries()].filter(([, d]) => d?.alumni_locked).map(([cc, d]) => [cc, d!.alumni_dues]));
+    }
+
     /** The document's current PDF for the family that holds the card. Records the first open. */
     async familyNotificationPdf(id: number, familyId: number, recordOpen = true): Promise<{ buffer: Buffer; filename: string }> {
         const n = await this.prisma.exam_document_notifications.findFirst({
@@ -2827,6 +2869,8 @@ export class ExamDocumentsService {
             include: { exam_documents: true },
         });
         if (!n) throw new NotFoundException('Document not found');
+        // TAFSD-776: a graduate who owes fees can't open old documents until the dues are cleared.
+        await assertNotAlumniLocked(this.prisma, n.student_cc);
         const doc = n.exam_documents;
         const schedule = await this.prisma.exam_schedules.findUnique({ where: { id: doc.schedule_id }, include: SCHEDULE_INCLUDE });
         const student = await this.prisma.students.findUnique({ where: { cc: doc.student_id }, select: STUDENT_SELECT });

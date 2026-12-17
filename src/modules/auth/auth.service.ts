@@ -1,3 +1,4 @@
+import { departureFor } from '../../common/student-departure';
 import { Injectable, UnauthorizedException, Inject, forwardRef, ConflictException, BadRequestException, NotFoundException, ForbiddenException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
@@ -606,6 +607,12 @@ export class AuthService {
       },
     });
 
+    // TAFSD-758: left, expelled and graduated children, with the alumni lock.
+    const departures = await departureFor(
+      this.prisma,
+      students.map((s) => s.cc),
+    );
+
     const familyGuardians = await this.prisma.student_guardians.findMany({
       where: {
         students: { family_id: familyId },
@@ -719,6 +726,7 @@ export class AuthService {
           graduatedFromClass: student.graduated_from_class?.description ?? null,
           graduatedAt: student.graduated_at,
           pendingFields: studentPendingFields,
+          departure: departures.get(student.cc) ?? null,
         };
       }),
     };

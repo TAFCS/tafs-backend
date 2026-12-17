@@ -88,13 +88,49 @@ describe('parent feed audience (TAFSD-594)', () => {
 
   it('a status or year limit applies to the same child as the class and section', async () => {
     // The O-I A child has left; an enrolled sibling elsewhere doesn't carry them in.
+    // TAFSD-758: a child who left matches only a post naming LEFT, so "all of O-I" (3) is gone too.
     const ids = await feedFor([child(30, O1, A, { status: 'LEFT' }), child(31, JR3, B)]);
-    expect(ids).toEqual([3, 4, 7]);
+    expect(ids).toEqual([4, 7]);
   });
 
   it('a named student gets their notice; a family with no children still sees school-wide ones', async () => {
     expect(await feedFor([child(900, JR3, B)])).toEqual([4, 5]);
     expect(await feedFor([])).toEqual([4]);
+  });
+
+  describe('departed children (TAFSD-758)', () => {
+    it('a family whose children all left or were expelled gets only posts naming LEFT', async () => {
+      expect(
+        await feedFor([
+          child(50, O1, A, { status: 'LEFT' }),
+          child(51, JR3, B, { status: 'EXPELLED' }),
+        ]),
+      ).toEqual([7]);
+      expect(
+        await feedFor([child(52, JR3, B, { status: 'EXPELLED' })]),
+      ).toEqual([]);
+    });
+
+    it('an alumni family gets school-wide posts only, not class ones', async () => {
+      expect(
+        await feedFor([child(60, O1, A, { status: 'GRADUATED' })]),
+      ).toEqual([4]);
+    });
+
+    it('a mixed family gets what its enrolled child matches', async () => {
+      expect(
+        await feedFor([
+          child(70, O1, A, { status: 'GRADUATED' }),
+          child(71, JR3, A),
+        ]),
+      ).toEqual([4, 6]);
+    });
+
+    it('a named departed student still gets the notice addressed to them', async () => {
+      expect(await feedFor([child(900, JR3, B, { status: 'LEFT' })])).toEqual([
+        5,
+      ]);
+    });
   });
 
   it('a child with no class or section only matches notices that leave those open', async () => {
