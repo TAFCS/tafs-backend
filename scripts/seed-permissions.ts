@@ -80,6 +80,8 @@ const permissionsList = [
     { key: 'system.mcp_docs.view', module: 'System Administration', description: 'Read the MCP (AI Assistant) docs' },
     // TAFSD-614: granted with the API Docs tile, per person.
     { key: 'system.api_docs.view', module: 'System Administration', description: 'Read the API docs' },
+    // TAFSD-616: granted with the Guide tile, per person.
+    { key: 'system.guide.view', module: 'System Administration', description: 'Read and download the user guide' },
 
     // HR & Attendance
     { key: 'hr.employees.view', module: 'HR & Attendance', description: 'View employee directory' },
