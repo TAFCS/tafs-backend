@@ -132,3 +132,63 @@ export function buildCells(
   }
   return cells;
 }
+
+/** A teaching group's teacher as one section's cell shows it (TAFSD-784). */
+export type MatrixGroup = {
+  group_id: number;
+  employee_id: number;
+  name: string;
+  label: string | null;
+  /** Enrolled students of this group who are in this section. */
+  students: number;
+};
+
+export type GroupInput = {
+  id: number;
+  campusId: number;
+  subjectId: number;
+  employeeId: number;
+  name: string;
+  label: string | null;
+  /** Section of each enrolled student of the class (null = no section). */
+  studentSections: (number | null)[];
+};
+
+/**
+ * TAFSD-784: teaching groups are per class, not per section, so a group shows
+ * in each section where its students sit, with how many of them. Read-only:
+ * groups are edited on the Teaching Groups page. Only the given rows and
+ * subjects are keyed; a group with no students in a row is left out there.
+ */
+export function buildGroupCells(
+  groups: GroupInput[],
+  rows: { campusId: number; sectionId: number }[],
+  subjectIds: number[],
+): Record<string, MatrixGroup[]> {
+  const wanted = new Set(subjectIds);
+  const out: Record<string, MatrixGroup[]> = {};
+  for (const g of groups) {
+    if (!wanted.has(g.subjectId)) continue;
+    for (const r of rows) {
+      if (r.campusId !== g.campusId) continue;
+      const n = g.studentSections.filter((s) => s === r.sectionId).length;
+      if (!n) continue;
+      const key = cellKey(r.campusId, r.sectionId, g.subjectId);
+      (out[key] ??= []).push({
+        group_id: g.id,
+        employee_id: g.employeeId,
+        name: g.name,
+        label: g.label,
+        students: n,
+      });
+    }
+  }
+  for (const list of Object.values(out))
+    list.sort(
+      (a, b) =>
+        a.name.localeCompare(b.name) ||
+        (a.label ?? '').localeCompare(b.label ?? '') ||
+        a.group_id - b.group_id,
+    );
+  return out;
+}

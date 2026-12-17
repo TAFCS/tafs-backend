@@ -15,6 +15,7 @@ import { employeeCodePatternsFromDigits } from '../hr/employees/employee-code.ut
 import { EmployeeProgressionService } from '../hr/employees/employee-progression.service';
 import {
   buildCells,
+  buildGroupCells,
   planAdd,
   planCopy,
   planRemove,
@@ -180,9 +181,54 @@ export class TeacherSubjectsService {
       sectionId: l.section_id,
       subjectIds: l.subjects.map((s) => s.subject_id),
     }));
+    const rowKeys = sections.map((s) => ({
+      campusId: s.campus_id,
+      sectionId: s.section_id,
+    }));
     const cells = buildCells(
       matrixLinks,
-      sections.map((s) => ({ campusId: s.campus_id, sectionId: s.section_id })),
+      rowKeys,
+      subjects.map((s) => s.subject_id),
+    );
+
+    // TAFSD-784: teaching-group teachers, shown read-only in the sections
+    // where their students sit. Only students still enrolled in this class.
+    const teachingGroups = await this.prisma.teaching_groups.findMany({
+      where: {
+        class_id: q.classId,
+        academic_year: options.academic_year,
+        is_active: true,
+        ...(campusIds ? { campus_id: { in: campusIds } } : {}),
+      },
+      select: {
+        id: true,
+        campus_id: true,
+        subject_id: true,
+        employee_id: true,
+        label: true,
+        employee_profiles: { select: { full_name: true } },
+        student_subject_enrollments: {
+          where: {
+            academic_year: options.academic_year,
+            students: { class_id: q.classId, status: 'ENROLLED' },
+          },
+          select: { students: { select: { section_id: true } } },
+        },
+      },
+    });
+    const groups = buildGroupCells(
+      teachingGroups.map((g) => ({
+        id: g.id,
+        campusId: g.campus_id,
+        subjectId: g.subject_id,
+        employeeId: g.employee_id,
+        name: g.employee_profiles.full_name ?? `#${g.employee_id}`,
+        label: g.label,
+        studentSections: g.student_subject_enrollments.map(
+          (e) => e.students.section_id,
+        ),
+      })),
+      rowKeys,
       subjects.map((s) => s.subject_id),
     );
 
@@ -196,6 +242,7 @@ export class TeacherSubjectsService {
       sections,
       subjects,
       cells,
+      groups,
     };
   }
 
