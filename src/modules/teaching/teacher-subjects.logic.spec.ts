@@ -1,0 +1,146 @@
+import {
+  buildCells,
+  cellKey,
+  planAdd,
+  planCopy,
+  planRemove,
+} from './teacher-subjects.logic';
+
+const MATHS = 1;
+const PHYSICS = 2;
+const ENGLISH = 3;
+
+describe('TAFSD-782 planAdd', () => {
+  it('no link at the section: create one with this subject', () => {
+    expect(planAdd(null, MATHS)).toEqual({ kind: 'CREATE_LINK' });
+  });
+
+  it('a link with subjects: add the subject', () => {
+    expect(planAdd({ id: 7, subjectIds: [PHYSICS] }, MATHS)).toEqual({
+      kind: 'ADD_SUBJECT',
+      assignmentId: 7,
+    });
+  });
+
+  it('a link that already has it: nothing', () => {
+    expect(planAdd({ id: 7, subjectIds: [MATHS, PHYSICS] }, MATHS)).toEqual({
+      kind: 'NOTHING',
+      reason: 'ALREADY_THERE',
+    });
+  });
+
+  it('an "All subjects" link (no rows): nothing, it is left untouched', () => {
+    expect(planAdd({ id: 7, subjectIds: [] }, MATHS)).toEqual({
+      kind: 'NOTHING',
+      reason: 'ALL_SUBJECTS',
+    });
+  });
+});
+
+describe('TAFSD-782 planRemove', () => {
+  it('one of several subjects: delete only that subject row', () => {
+    expect(planRemove({ id: 7, subjectIds: [MATHS, PHYSICS] }, MATHS)).toEqual({
+      kind: 'DELETE_SUBJECT',
+      assignmentId: 7,
+    });
+  });
+
+  it('the last subject: delete the link, never leave it as "All subjects"', () => {
+    expect(planRemove({ id: 7, subjectIds: [MATHS] }, MATHS)).toEqual({
+      kind: 'DELETE_LINK',
+      assignmentId: 7,
+    });
+  });
+
+  it('an "All subjects" link is refused (changed in the employee form)', () => {
+    expect(planRemove({ id: 7, subjectIds: [] }, MATHS)).toEqual({
+      kind: 'REFUSE_ALL_SUBJECTS',
+      assignmentId: 7,
+    });
+  });
+
+  it('no link, or the subject is not on it: nothing', () => {
+    expect(planRemove(null, MATHS)).toEqual({
+      kind: 'NOTHING',
+      reason: 'NO_LINK',
+    });
+    expect(planRemove({ id: 7, subjectIds: [PHYSICS] }, MATHS)).toEqual({
+      kind: 'NOTHING',
+      reason: 'NOT_THERE',
+    });
+  });
+});
+
+describe('TAFSD-782 planCopy', () => {
+  it('adds the source teachers a target lacks and removes the ones it has extra', () => {
+    expect(planCopy([5, 3], [3, 9])).toEqual({ add: [5], remove: [9] });
+  });
+
+  it('same set: nothing to do; empty source clears the target', () => {
+    expect(planCopy([3], [3])).toEqual({ add: [], remove: [] });
+    expect(planCopy([], [4, 2])).toEqual({ add: [], remove: [2, 4] });
+  });
+});
+
+describe('TAFSD-782 buildCells', () => {
+  const rows = [
+    { campusId: 1, sectionId: 10 },
+    { campusId: 1, sectionId: 11 },
+    { campusId: 2, sectionId: 10 },
+  ];
+  const cells = buildCells(
+    [
+      {
+        employeeId: 1,
+        name: 'Zara',
+        campusId: 1,
+        sectionId: 10,
+        subjectIds: [MATHS],
+      },
+      {
+        employeeId: 2,
+        name: 'Ali',
+        campusId: 1,
+        sectionId: 10,
+        subjectIds: [MATHS, PHYSICS],
+      },
+      {
+        employeeId: 3,
+        name: 'Class Teacher',
+        campusId: 1,
+        sectionId: 10,
+        subjectIds: [],
+      },
+      // Same section id at the other campus: a different row.
+      {
+        employeeId: 4,
+        name: 'Bilal',
+        campusId: 2,
+        sectionId: 10,
+        subjectIds: [ENGLISH],
+      },
+    ],
+    rows,
+    [MATHS, PHYSICS, ENGLISH],
+  );
+
+  it('specific teachers first (by name), then the "All subjects" ones in every cell of their section', () => {
+    expect(cells[cellKey(1, 10, MATHS)]).toEqual([
+      { employee_id: 2, name: 'Ali', kind: 'specific' },
+      { employee_id: 1, name: 'Zara', kind: 'specific' },
+      { employee_id: 3, name: 'Class Teacher', kind: 'all' },
+    ]);
+    expect(cells[cellKey(1, 10, ENGLISH)]).toEqual([
+      { employee_id: 3, name: 'Class Teacher', kind: 'all' },
+    ]);
+  });
+
+  it('every cell is present, empty when nobody teaches it; links stay at their own campus', () => {
+    expect(Object.keys(cells)).toHaveLength(rows.length * 3);
+    expect(cells[cellKey(1, 11, MATHS)]).toEqual([]);
+    expect(cells[cellKey(2, 10, ENGLISH)]).toEqual([
+      { employee_id: 4, name: 'Bilal', kind: 'specific' },
+    ]);
+    expect(cells[cellKey(2, 10, MATHS)]).toEqual([]);
+  });
+});

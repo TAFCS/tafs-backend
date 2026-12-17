@@ -34,6 +34,7 @@ import { VouchersModule } from './modules/vouchers/vouchers.module';
 import { BulkVoucherJobsModule } from './modules/bulk-voucher-jobs/bulk-voucher-jobs.module';
 import { VoucherRunsModule } from './modules/voucher-runs/voucher-runs.module';
 import { SubjectTreesModule } from './modules/subject-trees/subject-trees.module';
+import { TeachingModule } from './modules/teaching/teaching.module';
 import { ExamRunsModule } from './modules/exam-runs/exam-runs.module';
 import { DuesEventsModule } from './common/dues-events/dues-events.service';
 import { EnrollmentModule } from './modules/enrollments/enrollment.module';
@@ -108,6 +109,7 @@ import { GuideModule } from './modules/guide/guide.module';
     BulkVoucherJobsModule,
     VoucherRunsModule,
     SubjectTreesModule,
+    TeachingModule,
     ExamRunsModule,
     EnrollmentModule,
     MediaModule,

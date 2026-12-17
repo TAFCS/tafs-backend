@@ -601,6 +601,8 @@ const SUBJECTS_ACTIONS: TileAction[] = [
   { id: 'catalogue.manage', label: 'Edit the subject catalogue', description: 'Add, rename, retype and switch off subjects', implies: ['view'] },
   { id: 'trees.manage', label: 'Edit subject trees', description: 'Build segment templates and class trees: parts, papers, weights, SOR labels, codes, campuses', implies: ['view'] },
   { id: 'electives.manage', label: 'Set student electives', description: 'Start and end the electives a student takes', implies: ['view'] },
+  // TAFSD-782: the Teacher subjects screen.
+  { id: 'teachers.manage', label: 'Set subject teachers', description: 'Choose which teacher teaches each subject in each section (Teacher subjects)', implies: ['view'] },
 ];
 
 // TAFSD-762: Exams — exam runs on subject trees. Granted per person (off by default).

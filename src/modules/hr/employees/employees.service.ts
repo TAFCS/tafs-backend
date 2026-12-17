@@ -27,6 +27,7 @@ import {
   DuplicateClassSectionError,
   MissingCampusError,
   ResolvedClassSectionAssignment,
+  loadAssignmentSubjectOptions,
   replaceClassSectionAssignments,
   resolveClassSectionAssignments,
 } from './class-section-assignments.util';
@@ -54,7 +55,6 @@ import { EMPLOYEE_SELF_SERVICE_PACK } from '../../access/tiles.manifest';
 const SEED_ACTOR_ID = '00000000-0000-0000-0000-000000000001';
 import { TileGrantDto } from '../../access/dto/access.dto';
 import { pktDateKey } from '../../../common/utils/pkt-time.util';
-import { currentAcademicYear } from '../../../common/utils/academic-labels';
 
 /** Largest value a Postgres INT4 column can hold. */
 const INT4_MAX = 2_147_483_647;
@@ -2140,37 +2140,7 @@ export class EmployeesService {
    * tree that year.
    */
   async assignmentSubjectOptions(classIds: number[], year?: string) {
-    const academicYear = year && /^\d{4}-\d{4}$/.test(year) ? year : currentAcademicYear();
-    const ids = [...new Set(classIds.filter((n) => Number.isInteger(n) && n > 0))];
-    const subjectSelect = { id: true, name: true, code: true, is_active: true } as const;
-    const [catalogue, trees] = await Promise.all([
-      this.prisma.subjects.findMany({ where: { is_active: true }, select: subjectSelect, orderBy: { name: 'asc' } }),
-      this.prisma.subject_trees.findMany({
-        where: { academic_year: academicYear, kind: 'CLASS', class_id: { in: ids } },
-        select: {
-          class_id: true,
-          nodes: {
-            where: { parent_id: null, is_removed: false, is_taught: true, subject_id: { not: null } },
-            select: { subjects: { select: subjectSelect } },
-            orderBy: [{ sort_order: 'asc' }, { id: 'asc' }],
-          },
-        },
-      }),
-    ]);
-    const treeByClass = new Map(trees.map((t) => [t.class_id!, t]));
-    return {
-      academic_year: academicYear,
-      catalogue,
-      classes: ids.map((classId) => {
-        const tree = treeByClass.get(classId);
-        if (!tree) return { class_id: classId, source: 'CATALOGUE' as const, subjects: catalogue };
-        const seen = new Set<number>();
-        const subjects = tree.nodes
-          .map((n) => n.subjects!)
-          .filter((sub) => sub && !seen.has(sub.id) && seen.add(sub.id));
-        return { class_id: classId, source: 'TREE' as const, subjects };
-      }),
-    };
+    return loadAssignmentSubjectOptions(this.prisma, classIds, year);
   }
 
   async getNextEmployeeCode(dep?: string): Promise<{ dep: string | null; number: string; code: string }> {
