@@ -120,6 +120,8 @@ export function subtreeIds(rows: readonly FlatNode[], rootId: number): Set<numbe
 
 export interface OfferNode extends FlatNode {
   is_compulsory: boolean;
+  /** TAFSD-778: an option group's options are picked even when marked compulsory. */
+  option_group_id?: number | null;
   is_taught?: boolean;
   excluded_campus_ids: readonly number[];
 }
@@ -152,10 +154,14 @@ export interface ChoiceSpan {
   ends_on: Date | null;
 }
 
-/** Whether a dated choice covers `on` (both ends inclusive). */
+/**
+ * Whether a dated choice covers `on`: started on or before it, and not ended
+ * (TAFSD-778: `ends_on` is the day it stops counting, so a choice ended today no
+ * longer counts today).
+ */
 export function choiceActiveOn(c: ChoiceSpan, on: Date): boolean {
   const day = dayKey(on);
-  return dayKey(c.starts_on) <= day && (c.ends_on == null || dayKey(c.ends_on) >= day);
+  return dayKey(c.starts_on) <= day && (c.ends_on == null || dayKey(c.ends_on) > day);
 }
 
 export function dayKey(d: Date): string {
@@ -183,7 +189,8 @@ export function studentNodeIds(
   const takes = (id: number, depth = 0): boolean => {
     const n = byId.get(id);
     if (!n || !offered.has(id) || depth > 64) return false;
-    if (!n.is_compulsory && !chosen.has(id)) return false;
+    const automatic = n.is_compulsory && n.option_group_id == null;
+    if (!automatic && !chosen.has(id)) return false;
     return n.parent_id == null || takes(n.parent_id, depth + 1) || chosen.has(id);
   };
   for (const r of rows) if (takes(r.id)) out.add(r.id);
