@@ -134,54 +134,55 @@ model campus_segments {
 }
 
 model campuses {
-  id                             Int                              @id @default(autoincrement())
-  campus_code                    String                           @unique @db.VarChar(10)
-  campus_name                    String                           @db.VarChar(100)
-  address                        String?
+  id                                 Int                                  @id @default(autoincrement())
+  campus_code                        String                               @unique @db.VarChar(10)
+  campus_name                        String                               @db.VarChar(100)
+  address                            String?
   /// TAFSD-549: the campus's UAN phone number, printed on its statements of entry and admit cards.
-  uan_number                     String?                          @db.VarChar(40)
+  uan_number                         String?                              @db.VarChar(40)
   /// TAFSD-603: the footer the campus's official documents print, one entry a line (at most 3),
   /// set in Setup > Campuses. Empty: each document keeps its own footer (statements of entry and
   /// admit cards: address, UAN and the web line; leaving certificates: the blank's printed footer).
-  document_footer                String[]                         @default([])
-  campus_prefix                  String?                          @db.VarChar(10)
+  document_footer                    String[]                             @default([])
+  campus_prefix                      String?                              @db.VarChar(10)
   /// TAFSD-672: the student G.R. series prefix, e.g. "K-1-". Null: the legacy hardcoded series
   /// (`gr-number.util.ts`: Johar digits only, KF-A, A-N, A- for A-Level). Set by the TAFSD-665 renumber.
-  gr_prefix                      String?                          @db.VarChar(20)
-  is_active                      Boolean                          @default(true)
-  academic_calendar_days         academic_calendar_days[]
-  attendance_roll_sessions       attendance_roll_sessions[]
-  attendance_staff_daily         attendance_staff_daily[]
-  attendance_student_daily       attendance_student_daily[]
-  calendar_notification_reports  calendar_notification_reports[]
-  campus_classes                 campus_classes[]
-  campus_sections                campus_sections[]
-  campus_segments                campus_segments[]
-  class_check_in_schedules       class_check_in_schedules[]
-  class_timing_notifications     class_timing_notifications[]
-  class_fee_schedule             class_fee_schedule[]
-  class_timetable_periods        class_timetable_periods[]
-  employee_profiles              employee_profiles[]
-  employee_progression_periods   employee_progression_periods[]
-  hr_policy_sets                 hr_policy_sets[]
-  payroll_runs                   payroll_runs[]
-  staff_lesson_reschedules       staff_lesson_reschedules[]
-  student_academic_history       student_academic_history[]
-  student_progression_periods    student_progression_periods[]
-  students                       students[]
-  teaching_groups                teaching_groups[]
-  timetables                     timetables[]
-  unconfirmed_admissions         unconfirmed_admissions[]
-  users                          users[]
-  vouchers                       vouchers[]
-  exam_schedule_campuses         exam_schedule_campuses[]
-  exam_documents                 exam_documents[]
-  attendance_non_enrolled_scans  attendance_non_enrolled_scans[]
-  ec_class_fee_schedule          ec_class_fee_schedule[]
-  ec_vouchers                    ec_vouchers[]
-  sub_campuses                   sub_campuses[]
-  subject_node_campus_exclusions subject_node_campus_exclusions[]
-  exam_run_slots                 exam_run_slots[]
+  gr_prefix                          String?                              @db.VarChar(20)
+  is_active                          Boolean                              @default(true)
+  academic_calendar_days             academic_calendar_days[]
+  attendance_roll_sessions           attendance_roll_sessions[]
+  attendance_staff_daily             attendance_staff_daily[]
+  attendance_student_daily           attendance_student_daily[]
+  calendar_notification_reports      calendar_notification_reports[]
+  campus_classes                     campus_classes[]
+  campus_sections                    campus_sections[]
+  campus_segments                    campus_segments[]
+  class_check_in_schedules           class_check_in_schedules[]
+  class_timing_notifications         class_timing_notifications[]
+  class_fee_schedule                 class_fee_schedule[]
+  class_timetable_periods            class_timetable_periods[]
+  employee_profiles                  employee_profiles[]
+  employee_class_section_assignments employee_class_section_assignments[]
+  employee_progression_periods       employee_progression_periods[]
+  hr_policy_sets                     hr_policy_sets[]
+  payroll_runs                       payroll_runs[]
+  staff_lesson_reschedules           staff_lesson_reschedules[]
+  student_academic_history           student_academic_history[]
+  student_progression_periods        student_progression_periods[]
+  students                           students[]
+  teaching_groups                    teaching_groups[]
+  timetables                         timetables[]
+  unconfirmed_admissions             unconfirmed_admissions[]
+  users                              users[]
+  vouchers                           vouchers[]
+  exam_schedule_campuses             exam_schedule_campuses[]
+  exam_documents                     exam_documents[]
+  attendance_non_enrolled_scans      attendance_non_enrolled_scans[]
+  ec_class_fee_schedule              ec_class_fee_schedule[]
+  ec_vouchers                        ec_vouchers[]
+  sub_campuses                       sub_campuses[]
+  subject_node_campus_exclusions     subject_node_campus_exclusions[]
+  exam_run_slots                     exam_run_slots[]
 }
 
 model class_fee_schedule {
@@ -482,18 +483,19 @@ model sections {
 }
 
 model subjects {
-  id                       Int                        @id @default(autoincrement())
-  code                     String?                    @db.VarChar(20)
-  name                     String                     @db.VarChar(100)
+  id                              Int                               @id @default(autoincrement())
+  code                            String?                           @db.VarChar(20)
+  name                            String                            @db.VarChar(100)
   /// TAFSD-736: no longer used to tell subjects apart (one catalogue); kept for old readers, always null after the merge.
-  academic_system          String?                    @db.VarChar(20)
-  is_active                Boolean                    @default(true)
+  academic_system                 String?                           @db.VarChar(20)
+  is_active                       Boolean                           @default(true)
   /// TAFSD-736: Academic, Co-curricular or Activity.
-  subject_type             SubjectType                @default(ACADEMIC)
-  attendance_roll_sessions attendance_roll_sessions[]
-  teaching_groups          teaching_groups[]
-  timetable_slots          timetable_slots[]
-  subject_tree_nodes       subject_tree_nodes[]
+  subject_type                    SubjectType                       @default(ACADEMIC)
+  attendance_roll_sessions        attendance_roll_sessions[]
+  teaching_groups                 teaching_groups[]
+  timetable_slots                 timetable_slots[]
+  subject_tree_nodes              subject_tree_nodes[]
+  employee_class_section_subjects employee_class_section_subjects[]
 
   @@unique([name])
 }
@@ -2039,15 +2041,37 @@ model salary_increments {
 }
 
 model employee_class_section_assignments {
-  id                Int               @id @default(autoincrement())
+  id                Int                               @id @default(autoincrement())
   employee_id       Int
+  /// TAFSD-777: the campus this class/section is taught at. Normally the
+  /// employee's home campus (the backfill and the default), another campus for
+  /// the odd teacher who also teaches there.
+  campus_id         Int
   class_id          Int
   section_id        Int
-  classes           classes           @relation(fields: [class_id], references: [id], onDelete: Cascade)
-  employee_profiles employee_profiles @relation(fields: [employee_id], references: [id], onDelete: Cascade)
-  sections          sections          @relation(fields: [section_id], references: [id], onDelete: Cascade)
+  campuses          campuses                          @relation(fields: [campus_id], references: [id], onDelete: Restrict)
+  classes           classes                           @relation(fields: [class_id], references: [id], onDelete: Cascade)
+  employee_profiles employee_profiles                 @relation(fields: [employee_id], references: [id], onDelete: Cascade)
+  sections          sections                          @relation(fields: [section_id], references: [id], onDelete: Cascade)
+  /// TAFSD-777: the subjects taught in this class/section. None = "All subjects".
+  subjects          employee_class_section_subjects[]
 
-  @@unique([employee_id, class_id, section_id], map: "employee_class_section_assignments_employee_id_class_id_se_key")
+  @@unique([employee_id, campus_id, class_id, section_id], map: "employee_class_section_assignments_emp_campus_class_sec_key")
+  @@index([campus_id, class_id, section_id])
+}
+
+/// TAFSD-777: a subject a teacher teaches in one class/section assignment. An
+/// assignment with no rows here teaches "All subjects" (what every link meant
+/// before this table existed).
+model employee_class_section_subjects {
+  id            Int                                @id @default(autoincrement())
+  assignment_id Int
+  subject_id    Int
+  assignment    employee_class_section_assignments @relation(fields: [assignment_id], references: [id], onDelete: Cascade)
+  subjects      subjects                           @relation(fields: [subject_id], references: [id], onDelete: Restrict)
+
+  @@unique([assignment_id, subject_id])
+  @@index([subject_id])
 }
 
 model employee_progression_periods {

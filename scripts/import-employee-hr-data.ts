@@ -29,6 +29,7 @@ import {
   isNoClassAssignmentExpected,
 } from './staff-class-section-overrides';
 import { syncEmployeeProgressionFromDb } from './lib/sync-employee-progression';
+import { replaceClassSectionAssignments } from '../src/modules/hr/employees/class-section-assignments.util';
 
 const DRY_RUN = process.env.DRY_RUN !== 'false';
 const OUT_DIR = path.join(__dirname, '..', 'staff-data', 'cleaned');
@@ -349,16 +350,11 @@ async function main() {
     else created++;
 
     const assignments = assignmentsByCode.get(employeeCode.trim().toUpperCase());
-    await prisma.employee_class_section_assignments.deleteMany({ where: { employee_id: employee.id } });
-    if (assignments?.length) {
-      for (const a of assignments) {
-        for (const sectionId of a.sectionIds) {
-          await prisma.employee_class_section_assignments.create({
-            data: { employee_id: employee.id, class_id: a.classId, section_id: sectionId },
-          });
-        }
-      }
-    }
+    // TAFSD-777: recreated with the subjects each (class, section) already had.
+    const pairs = (assignments ?? []).flatMap((a) =>
+      a.sectionIds.map((sectionId) => ({ class_id: a.classId, section_id: sectionId })),
+    );
+    await prisma.$transaction((tx) => replaceClassSectionAssignments(tx, employee.id, pairs));
 
     await syncEmployeeProgressionFromDb(prisma, employee.id, {
       changeType: existing ? undefined : 'ONBOARDED',

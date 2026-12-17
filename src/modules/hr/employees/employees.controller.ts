@@ -79,6 +79,21 @@ export class EmployeesController {
     return createApiResponse(data, HttpStatus.OK, 'Next employee code generated');
   }
 
+  // TAFSD-777: Subjects choices per class for the class/section assignments in
+  // the employee form. `class_ids` is a comma-separated list.
+  @Get('assignment-subject-options')
+  @CheckPolicies((ability) => ability.can(Action.Read, 'Employee'))
+  @RequireAction('hr.employee_directory#view')
+  async assignmentSubjectOptions(@Query('class_ids') classIds?: string, @Query('year') year?: string) {
+    const ids = String(classIds ?? '')
+      .split(',')
+      .map((v) => Number(v.trim()))
+      .filter((n) => Number.isInteger(n) && n > 0)
+      .slice(0, 200);
+    const data = await this.employeesService.assignmentSubjectOptions(ids, year);
+    return createApiResponse(data, HttpStatus.OK, 'Subject options retrieved');
+  }
+
   // The employee search box is shared by every page that picks an employee.
   // Open to a holder of ANY of those tiles (an allowlist, not "any staff
   // member"); results stay limited to the caller's scope. The Read Employee

@@ -151,13 +151,15 @@ export class SubjectsService {
     if (!existing) throw new NotFoundException('Subject not found');
 
     // TAFSD-736: a subject anything points at is only switched off, never deleted.
-    const [slotCount, groupCount, rollCount, nodeCount] = await Promise.all([
+    const [slotCount, groupCount, rollCount, nodeCount, teacherCount] = await Promise.all([
       this.prisma.timetable_slots.count({ where: { subject_id: id } }),
       this.prisma.teaching_groups.count({ where: { subject_id: id } }),
       this.prisma.attendance_roll_sessions.count({ where: { snapshot_subject_id: id } }),
       this.prisma.subject_tree_nodes.count({ where: { subject_id: id } }),
+      // TAFSD-777: a teacher's class/section subjects.
+      this.prisma.employee_class_section_subjects.count({ where: { subject_id: id } }),
     ]);
-    const uses = slotCount + groupCount + rollCount + nodeCount;
+    const uses = slotCount + groupCount + rollCount + nodeCount + teacherCount;
 
     if (uses > 0) {
       const record = await this.prisma.subjects.update({
@@ -172,7 +174,7 @@ export class SubjectsService {
         old_value: String(existing.is_active),
         new_value: 'false',
         changed_by: changedBy ?? 'system',
-        note: `Subject #${id} ("${existing.name}") soft-deactivated (still used by ${slotCount} timetable slot(s), ${groupCount} teaching group(s), ${rollCount} roll session(s), ${nodeCount} subject tree node(s)).`,
+        note: `Subject #${id} ("${existing.name}") soft-deactivated (still used by ${slotCount} timetable slot(s), ${groupCount} teaching group(s), ${rollCount} roll session(s), ${nodeCount} subject tree node(s), ${teacherCount} teacher assignment(s)).`,
       });
       return record;
     }
