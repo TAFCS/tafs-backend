@@ -225,4 +225,50 @@ describe('exam runs', () => {
         // A tree with runs cannot be deleted.
         await admin.delete(`/subject-trees/${tree.aug}`).expect(409);
     });
+
+    it('Counts as weights a subject\'s parts, saves, clears and copies (TAFSD-780)', async () => {
+        type CRow = Row & { counts_as: number | null; counts_as_editable: boolean };
+        const crow = (v: RunView, id: number) => row(v, id) as CRow;
+        const created = (await admin.post('/exam-runs').send({ tree_id: tree.aug, name: 'Counts As Check' }).expect(201)).body.data as RunView;
+        const id = created.run.id;
+        let v: RunView = (
+            await admin
+                .put(`/exam-runs/${id}/rows`)
+                .send({ rows: [{ node_id: node.ENGLISH, ticked: true }, { node_id: node.MATHS, ticked: true, max_marks: 100 }] })
+                .expect(200)
+        ).body.data;
+        v = (
+            await admin
+                .put(`/exam-runs/${id}/rows`)
+                .send({ rows: [{ node_id: node.Grammar, max_marks: 40, counts_as: 50 }, { node_id: node.Literature, max_marks: 80, counts_as: 50 }] })
+                .expect(200)
+        ).body.data;
+        expect(row(v, node.ENGLISH).total).toBe(100);
+        expect(crow(v, node.Grammar)).toMatchObject({ max_marks: 40, counts_as: 50, counts_as_editable: true, total: 40 });
+        expect(v.grand_total).toBe(200);
+
+        // Reload: it was stored.
+        v = (await admin.get(`/exam-runs/${id}`).expect(200)).body.data;
+        expect(crow(v, node.Literature).counts_as).toBe(50);
+
+        // A whole subject has nothing to count towards; a graded row has no marks.
+        await admin.put(`/exam-runs/${id}/rows`).send({ rows: [{ node_id: node.MATHS, counts_as: 50 }] }).expect(400);
+        await admin.put(`/exam-runs/${id}/rows`).send({ rows: [{ node_id: node.Spelling, counts_as: 5 }] }).expect(400);
+        await admin.put(`/exam-runs/${id}/rows`).send({ rows: [{ node_id: node.ENGLISH, counts_as: 100 }] }).expect(400);
+
+        // Copy: Grammar matches in the other class and keeps its Counts as.
+        const res = (await admin.post(`/exam-runs/${id}/copy`).send({ tree_ids: [tree.apr] }).expect(201)).body.data;
+        const copy: RunView = (await admin.get(`/exam-runs/${res.results[0].run_id}`).expect(200)).body.data;
+        expect(crow(copy, aprNode.Grammar)).toMatchObject({ max_marks: 40, counts_as: 50 });
+        expect(row(copy, aprNode.ENGLISH).total).toBe(50);
+
+        // Clearing puts the raw sum back.
+        v = (await admin.put(`/exam-runs/${id}/rows`).send({ rows: [{ node_id: node.Grammar, counts_as: null }, { node_id: node.Literature, counts_as: null }] }).expect(200)).body.data;
+        expect(row(v, node.ENGLISH).total).toBe(120);
+
+        // Unticking a part drops its Counts as with it.
+        await admin.put(`/exam-runs/${id}/rows`).send({ rows: [{ node_id: node.Grammar, counts_as: 30 }] }).expect(200);
+        await admin.put(`/exam-runs/${id}/rows`).send({ rows: [{ node_id: node.Grammar, ticked: false }] }).expect(200);
+        expect(await prisma.exam_run_items.count({ where: { run_id: id, node_id: node.Grammar } })).toBe(0);
+    });
 });

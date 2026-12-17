@@ -101,6 +101,7 @@ export class ExamRunsService {
       counts_toward_parent: n.counts_toward_parent,
       counts_toward_total: n.counts_toward_total,
       excluded_campus_ids: n.campus_exclusions.map((e) => e.campus_id),
+      weight: num(n.weight),
       paper_code: n.paper_code,
       subject_id: n.subject_id,
       board_code: n.codes[0]?.code ?? null,
@@ -113,7 +114,7 @@ export class ExamRunsService {
       db.exam_run_slots.findMany({ where: { run_id: runId }, orderBy: { id: 'asc' } }),
     ]);
     return {
-      items: items.map((i) => ({ node_id: i.node_id, max_marks: num(i.max_marks) })),
+      items: items.map((i) => ({ node_id: i.node_id, max_marks: num(i.max_marks), counts_as: num(i.counts_as) })),
       slots: slots.map((s) => ({ node_id: s.node_id, campus_id: s.campus_id, paper_date: ymd(s.paper_date), start_time: s.start_time, end_time: s.end_time })),
     };
   }
@@ -344,11 +345,13 @@ export class ExamRunsService {
 
       const ticked = new Set(values.items.map((i) => i.node_id));
       const marks = new Map(values.items.map((i) => [i.node_id, i.max_marks]));
+      const countsAs = new Map(values.items.map((i) => [i.node_id, i.counts_as ?? null]));
       const slotKey = (nodeId: number, campusId: number | null) => `${nodeId}:${campusId ?? 'all'}`;
       const slots = new Map(values.slots.map((s) => [slotKey(s.node_id, s.campus_id), s]));
       const dropNode = (nodeId: number) => {
         ticked.delete(nodeId);
         marks.delete(nodeId);
+        countsAs.delete(nodeId);
         for (const k of [...slots.keys()]) if (k.startsWith(`${nodeId}:`)) slots.delete(k);
       };
 
@@ -384,6 +387,21 @@ export class ExamRunsService {
         marks.set(n.id, r.max_marks);
       }
 
+      // 2b. Counts as (TAFSD-780): only on a marked part with a ticked parent.
+      for (const r of dto.rows) {
+        if (r.counts_as === undefined) continue;
+        if (r.counts_as === null) {
+          countsAs.set(r.node_id, null);
+          continue;
+        }
+        const n = byId.get(r.node_id)!;
+        if (!ticked.has(n.id)) throw new BadRequestException(`Tick ${n.name} before setting what it counts as.`);
+        if (n.grading_kind !== 'MARKS') throw new BadRequestException(`${n.name} is graded, not marked.`);
+        if (!editable.has(n.id)) throw new BadRequestException(`${n.name} adds up its parts. Set Counts as on the parts.`);
+        if (n.parent_id == null || !ticked.has(n.parent_id)) throw new BadRequestException(`${n.name} is a whole subject, so it has nothing to count towards.`);
+        countsAs.set(n.id, r.counts_as);
+      }
+
       // 3. Dates.
       for (const r of dto.rows) {
         if (!r.slot) continue;
@@ -413,6 +431,11 @@ export class ExamRunsService {
         if (removed.has(n)) continue;
         if (!finalEditable.has(n)) marks.set(n, null);
       }
+      for (const n of [...countsAs.keys()]) {
+        if (removed.has(n)) continue;
+        const node = byId.get(n);
+        if (!finalEditable.has(n) || node?.parent_id == null || !ticked.has(node.parent_id)) countsAs.set(n, null);
+      }
       for (const [k, s] of [...slots.entries()]) {
         if (!removed.has(s.node_id) && !ticked.has(s.node_id)) slots.delete(k);
       }
@@ -421,7 +444,12 @@ export class ExamRunsService {
       await tx.exam_run_items.deleteMany({ where: { run_id: id } });
       if (ticked.size) {
         await tx.exam_run_items.createMany({
-          data: [...ticked].map((nodeId) => ({ run_id: id, node_id: nodeId, max_marks: marks.get(nodeId) ?? null })),
+          data: [...ticked].map((nodeId) => ({
+            run_id: id,
+            node_id: nodeId,
+            max_marks: marks.get(nodeId) ?? null,
+            counts_as: countsAs.get(nodeId) ?? null,
+          })),
         });
       }
       if (slots.size) {
@@ -523,9 +551,13 @@ export class ExamRunsService {
         for (const a of ancestorIds(dstNodes, t)) tickedDst.add(a);
       }
       const marksDst = new Map<number, number | null>();
+      const countsAsDst = new Map<number, number | null>();
       for (const i of srcTicked) {
         const t = matched.get(i.node_id);
-        if (t != null) marksDst.set(t, i.max_marks);
+        if (t != null) {
+          marksDst.set(t, i.max_marks);
+          countsAsDst.set(t, i.counts_as ?? null);
+        }
       }
       const editable = new Set(
         buildRun(dstNodes, [...tickedDst].map((n) => ({ node_id: n, max_marks: null })), [], null).rows.filter((r) => r.marks_editable).map((r) => r.node_id),
@@ -539,7 +571,16 @@ export class ExamRunsService {
         const r = await tx.exam_runs.create({ data: { tree_id: targetId, name: run.name, notes: run.notes, copied_from_run_id: run.id, created_by: by, updated_by: by } });
         if (tickedDst.size) {
           await tx.exam_run_items.createMany({
-            data: [...tickedDst].map((n) => ({ run_id: r.id, node_id: n, max_marks: editable.has(n) ? (marksDst.get(n) ?? null) : null })),
+            data: [...tickedDst].map((n) => {
+              const parent = dstById.get(n)?.parent_id;
+              const canCount = editable.has(n) && parent != null && tickedDst.has(parent);
+              return {
+                run_id: r.id,
+                node_id: n,
+                max_marks: editable.has(n) ? (marksDst.get(n) ?? null) : null,
+                counts_as: canCount ? (countsAsDst.get(n) ?? null) : null,
+              };
+            }),
           });
         }
         if (slotRows.length) {

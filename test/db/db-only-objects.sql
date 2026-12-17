@@ -159,3 +159,6 @@ CREATE UNIQUE INDEX "exam_run_slots_all_campus_key" ON "exam_run_slots"("run_id"
 CREATE UNIQUE INDEX "exam_run_slots_campus_key" ON "exam_run_slots"("run_id", "node_id", "campus_id") WHERE "campus_id" IS NOT NULL;
 ALTER TABLE "exam_run_items" ADD CONSTRAINT "exam_run_items_max_marks_chk" CHECK ("max_marks" IS NULL OR "max_marks" > 0);
 ALTER TABLE "exam_runs" ADD CONSTRAINT "exam_runs_name_chk" CHECK (NULLIF(BTRIM("name"), '') IS NOT NULL);
+
+-- ── 20261217120000_tafsd780_exam_run_counts_as ─────────────────────────────
+ALTER TABLE "exam_run_items" ADD CONSTRAINT "exam_run_items_counts_as_chk" CHECK ("counts_as" IS NULL OR "counts_as" > 0);
