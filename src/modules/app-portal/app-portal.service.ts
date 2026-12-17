@@ -494,30 +494,37 @@ export class AppPortalService {
    * TAFSD-758 / 776: the child's departure, refusing a locked graduate's
    * records with 403 ALUMNI_LOCKED. Fees, chat and the profile never call this.
    */
-  async departureUnlessLocked(
-    studentCc: number,
-  ): Promise<StudentDeparture | null> {
-    const dep = await departureOf(this.prisma, studentCc);
-    if (dep?.alumni_locked) throw new AlumniLockedException(dep.alumni_dues);
-    return dep;
+  /** TAFSD-758: the child's departure (null while enrolled). */
+  departureOfStudent(studentCc: number): Promise<StudentDeparture | null> {
+    return departureOf(this.prisma, studentCc);
   }
 
   /**
    * The month's attendance. TAFSD-758: a departed child with a leaving date gets
    * only the days on or before it, and `left_on` so the calendar can mark it.
+   *
+   * TAFSD-776: a graduate with pending fees gets the same shape with no days,
+   * plus `alumni_locked` and `alumni_dues`. No 403: builds from before this
+   * change read an empty month instead of an error. Both fields are additive.
    */
   async getStudentAttendanceHistory(
     studentCc: number,
     monthStr: string,
-    leftOn: string | null = null,
+    departure: StudentDeparture | null = null,
   ) {
     const history = await this.attendanceMonth(studentCc, monthStr);
+    const leftOn = departure?.left_on ?? null;
+    const locked = departure?.alumni_locked ?? false;
     return {
       ...history,
       left_on: leftOn,
-      days: history.days.filter((d: { date: string }) =>
-        isOnOrBeforeLeaving(d.date, leftOn),
-      ),
+      alumni_locked: locked,
+      alumni_dues: locked ? departure!.alumni_dues : 0,
+      days: locked
+        ? []
+        : history.days.filter((d: { date: string }) =>
+            isOnOrBeforeLeaving(d.date, leftOn),
+          ),
     };
   }
 

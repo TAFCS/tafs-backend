@@ -403,17 +403,27 @@ export class ExamDocumentNotificationsController {
         @Query('student_cc') studentCc?: string,
     ) {
         const c = cursor ? parseInt(cursor, 10) : undefined;
-        // TAFSD-776: optional, one child's cards; 403 ALUMNI_LOCKED for a graduate who owes fees.
-        const cc = studentCc ? parseInt(studentCc, 10) : undefined;
-        return createApiResponse(
-            await this.service.familyNotifications(
-                user.familyId,
-                Number.isFinite(c) ? c : undefined,
-                Number.isFinite(cc) ? cc : undefined,
+        // TAFSD-776: optional, one child's cards. A graduate who owes fees gets an
+        // empty list with `alumni_locked` + `alumni_dues` beside `data` (no 403, so
+        // older builds keep working). `locked_students` lists every locked child.
+        const parsed = studentCc ? parseInt(studentCc, 10) : NaN;
+        const cc = Number.isFinite(parsed) ? parsed : undefined;
+        const locked = await this.service.lockedGraduates(user.familyId);
+        return {
+            ...createApiResponse(
+                await this.service.familyNotifications(
+                    user.familyId,
+                    Number.isFinite(c) ? c : undefined,
+                    cc,
+                    locked,
+                ),
+                HttpStatus.OK,
+                'Exam documents fetched',
             ),
-            HttpStatus.OK,
-            'Exam documents fetched',
-        );
+            alumni_locked: cc != null && locked.has(cc),
+            alumni_dues: cc != null ? (locked.get(cc) ?? 0) : 0,
+            locked_students: [...locked].map(([student_cc, alumni_dues]) => ({ student_cc, alumni_dues })),
+        };
     }
 
     /** TAFSD-664: before ':id' routes, so 'held' is never read as an id. */

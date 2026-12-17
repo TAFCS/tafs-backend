@@ -30,11 +30,11 @@ export class AppPortalController {
     @Query('month') month: string, // YYYY-MM
   ) {
     await this.appPortalService.assertStudentInFamily(cc, user.familyId);
-    const departure = await this.appPortalService.departureUnlessLocked(cc);
+    const departure = await this.appPortalService.departureOfStudent(cc);
     return this.appPortalService.getStudentAttendanceHistory(
       cc,
       month,
-      departure?.left_on ?? null,
+      departure,
     );
   }
 

@@ -12,7 +12,7 @@
  * the attendance notification feed; no scan push for a departed child; manual
  * exam-document release skips departed children; the notice feed and push
  * audience for the three families; the alumni lock (own dues only, each voucher
- * status, the 403s) and the alumni endpoint's shape once unlocked.
+ * status, the lock flags and 403s) and the alumni endpoint's shape once unlocked.
  */
 import type { INestApplication } from '@nestjs/common';
 import type { JwtService } from '@nestjs/jwt';
@@ -374,14 +374,14 @@ describe('attendance stops at the leaving date', () => {
     await prisma.attendance_notifications.deleteMany({});
     const zk = app.get(ZkAttendanceProcessorService);
     expect(
-      await zk.sendScanNotification(
+      await zk['sendScanNotification'](
         STUDENT.A1,
         { scan_time: at('2026-12-15T07:30:00Z') },
         ScanDirection.IN,
       ),
     ).toBe(false);
     expect(
-      await zk.sendScanNotification(
+      await zk['sendScanNotification'](
         GRAD,
         { scan_time: at('2026-12-15T07:30:00Z') },
         ScanDirection.IN,
@@ -389,7 +389,7 @@ describe('attendance stops at the leaving date', () => {
     ).toBe(false);
     expect(await prisma.attendance_notifications.count()).toBe(0);
     expect(
-      await zk.sendScanNotification(
+      await zk['sendScanNotification'](
         STUDENT.B1,
         { scan_time: at('2026-12-15T07:30:00Z') },
         ScanDirection.IN,
@@ -489,7 +489,7 @@ describe('notices', () => {
       const post = await prisma.notice_board_posts.findUniqueOrThrow({
         where: { id: ids[key] },
       });
-      return (await svc._resolveAudienceFamilyIds(post))
+      return (await svc['_resolveAudienceFamilyIds'](post))
         .filter((f) => [ALL_LEFT, ALUMNI, MIXED].includes(f))
         .sort();
     };
@@ -536,23 +536,61 @@ describe('the alumni lock (TAFSD-776)', () => {
   const locked = async () =>
     (await departures(ALUMNI))[STUDENT.A_APR].alumni_locked as boolean;
 
-  it('locks the portal, attendance history and exam documents with 403 ALUMNI_LOCKED', async () => {
+  it('403s only the alumni portal and the PDF; the lists answer 200, empty, with the lock flag', async () => {
     const p = parent(ALUMNI);
     for (const path of [
       `/app/student/${STUDENT.A_APR}/alumni`,
-      `/app/student/${STUDENT.A_APR}/attendance-history?month=2026-06`,
-      `/exam-document-notifications?student_cc=${STUDENT.A_APR}`,
       `/exam-document-notifications/${notificationId}/pdf`,
     ]) {
       const res = await p.get(path);
       expect([path, res.status]).toEqual([path, 403]);
+      // The error shape every build already handles, plus the amount.
       expect(res.body).toMatchObject({
+        status: 403,
         code: 'ALUMNI_LOCKED',
+        message: expect.stringContaining('pending fees') as string,
         data: { alumni_dues: OWED },
       });
     }
+
+    // No 403 here: an older build reads an empty month and no cards.
+    const att = await p.get(
+      `/app/student/${STUDENT.A_APR}/attendance-history?month=2026-06`,
+    );
+    expect(att.status).toBe(200);
+    expect(att.body).toMatchObject({
+      days: [],
+      alumni_locked: true,
+      alumni_dues: OWED,
+    });
+    expect(att.body).toHaveProperty('mode');
+    expect(att.body).toHaveProperty('timings');
+
+    const one = await p.get(
+      `/exam-document-notifications?student_cc=${STUDENT.A_APR}`,
+    );
+    expect(one.status).toBe(200);
+    expect(one.body).toMatchObject({
+      status: 200,
+      data: [],
+      alumni_locked: true,
+      alumni_dues: OWED,
+      locked_students: [{ student_cc: STUDENT.A_APR, alumni_dues: OWED }],
+    });
+
     // In the family list the locked graduate's cards are left out.
-    expect((await p.get('/exam-document-notifications')).body.data).toEqual([]);
+    const all = await p.get('/exam-document-notifications');
+    expect(all.status).toBe(200);
+    expect(all.body).toMatchObject({ data: [], alumni_locked: false });
+  });
+
+  it('an unlocked child carries alumni_locked: false beside the usual fields', async () => {
+    const att = await parent(MIXED).get(
+      `/app/student/${STUDENT.B1}/attendance-history?month=2026-11`,
+    );
+    expect(att.status).toBe(200);
+    expect(att.body).toMatchObject({ alumni_locked: false, alumni_dues: 0 });
+    expect(Array.isArray(att.body.days)).toBe(true);
   });
 
   it('never locks fees, the ledger or the profile', async () => {
