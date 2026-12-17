@@ -1,5 +1,6 @@
 import {
   buildCells,
+  buildGroupCells,
   cellKey,
   planAdd,
   planCopy,
@@ -142,5 +143,53 @@ describe('TAFSD-782 buildCells', () => {
       { employee_id: 4, name: 'Bilal', kind: 'specific' },
     ]);
     expect(cells[cellKey(2, 10, MATHS)]).toEqual([]);
+  });
+});
+
+describe('buildGroupCells (TAFSD-784)', () => {
+  const rows = [
+    { campusId: 1, sectionId: 10 },
+    { campusId: 1, sectionId: 11 },
+    { campusId: 2, sectionId: 10 },
+  ];
+  const g = (over: Partial<Parameters<typeof buildGroupCells>[0][number]>) => ({
+    id: 1,
+    campusId: 1,
+    subjectId: 5,
+    employeeId: 100,
+    name: 'Qamar',
+    label: null,
+    studentSections: [] as (number | null)[],
+    ...over,
+  });
+
+  it('shows a group in each section of its campus where its students sit, with counts', () => {
+    const out = buildGroupCells([g({ studentSections: [10, 10, 11, null] })], rows, [5]);
+    expect(out[cellKey(1, 10, 5)]).toEqual([
+      { group_id: 1, employee_id: 100, name: 'Qamar', label: null, students: 2 },
+    ]);
+    expect(out[cellKey(1, 11, 5)]?.[0].students).toBe(1);
+    expect(out[cellKey(2, 10, 5)]).toBeUndefined();
+  });
+
+  it('leaves out groups with no students in a section, and subjects not shown', () => {
+    const out = buildGroupCells(
+      [g({ studentSections: [] }), g({ id: 2, subjectId: 9, studentSections: [10] })],
+      rows,
+      [5],
+    );
+    expect(out).toEqual({});
+  });
+
+  it('lists theory and practical groups of one subject by teacher name', () => {
+    const out = buildGroupCells(
+      [
+        g({ id: 1, name: 'Qamar', studentSections: [10] }),
+        g({ id: 2, employeeId: 101, name: 'Ghulam', label: 'Physics Practical', studentSections: [10] }),
+      ],
+      rows,
+      [5],
+    );
+    expect(out[cellKey(1, 10, 5)].map((x) => x.name)).toEqual(['Ghulam', 'Qamar']);
   });
 });
