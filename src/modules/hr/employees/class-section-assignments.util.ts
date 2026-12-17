@@ -1,4 +1,5 @@
-import { Prisma } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
+import { currentAcademicYear } from '../../../common/utils/academic-labels';
 
 /**
  * TAFSD-777: class/section assignments carry the campus they are taught at and
@@ -236,4 +237,80 @@ export async function replaceClassSectionAssignments(
     await tx.employee_class_section_subjects.createMany({ data: subjectRows });
   }
   return resolved;
+}
+
+type SubjectOptionsReader = {
+  subjects: Pick<PrismaClient['subjects'], 'findMany'>;
+  subject_trees: Pick<PrismaClient['subject_trees'], 'findMany'>;
+};
+
+/**
+ * TAFSD-777: the subjects a teacher can be linked to in each class: the
+ * top-level taught subjects of the class's subject tree for the year, or the
+ * whole (active) catalogue when the class has no tree that year. The employee
+ * form's Subjects choices and the Teacher subjects screen's columns (TAFSD-782)
+ * both come from here. Two queries.
+ */
+export async function loadAssignmentSubjectOptions(
+  prisma: SubjectOptionsReader,
+  classIds: number[],
+  year?: string,
+) {
+  const academicYear =
+    year && /^\d{4}-\d{4}$/.test(year) ? year : currentAcademicYear();
+  const ids = [
+    ...new Set(classIds.filter((n) => Number.isInteger(n) && n > 0)),
+  ];
+  const subjectSelect = {
+    id: true,
+    name: true,
+    code: true,
+    is_active: true,
+  } as const;
+  const [catalogue, trees] = await Promise.all([
+    prisma.subjects.findMany({
+      where: { is_active: true },
+      select: subjectSelect,
+      orderBy: { name: 'asc' },
+    }),
+    prisma.subject_trees.findMany({
+      where: {
+        academic_year: academicYear,
+        kind: 'CLASS',
+        class_id: { in: ids },
+      },
+      select: {
+        class_id: true,
+        nodes: {
+          where: {
+            parent_id: null,
+            is_removed: false,
+            is_taught: true,
+            subject_id: { not: null },
+          },
+          select: { subjects: { select: subjectSelect } },
+          orderBy: [{ sort_order: 'asc' }, { id: 'asc' }],
+        },
+      },
+    }),
+  ]);
+  const treeByClass = new Map(trees.map((t) => [t.class_id!, t]));
+  return {
+    academic_year: academicYear,
+    catalogue,
+    classes: ids.map((classId) => {
+      const tree = treeByClass.get(classId);
+      if (!tree)
+        return {
+          class_id: classId,
+          source: 'CATALOGUE' as const,
+          subjects: catalogue,
+        };
+      const seen = new Set<number>();
+      const subjects = tree.nodes
+        .map((n) => n.subjects!)
+        .filter((sub) => sub && !seen.has(sub.id) && seen.add(sub.id));
+      return { class_id: classId, source: 'TREE' as const, subjects };
+    }),
+  };
 }

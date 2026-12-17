@@ -249,6 +249,45 @@ export class EmployeeProgressionService {
   }
 
   /**
+   * Record the employee's current state as it stands in the database (inside
+   * `tx`, after a write) on the progression timeline. For writes outside the
+   * employee form that change one tracked thing, such as the Teacher subjects
+   * screen's class/section links (TAFSD-782). The open period's timings carry
+   * forward. A no-op when nothing tracked changed.
+   */
+  async recordCurrentState(
+    tx: PrismaTx,
+    employeeId: number,
+    opts: {
+      changeType: string;
+      changedBy: string | null;
+      notes?: string | null;
+    },
+  ): Promise<void> {
+    const row = await tx.employee_profiles.findUnique({
+      where: { id: employeeId },
+      include: {
+        employee_class_section_assignments: {
+          select: {
+            campus_id: true,
+            class_id: true,
+            section_id: true,
+            subjects: { select: { subject_id: true } },
+          },
+        },
+      },
+    });
+    if (!row) return;
+    await this.recordProgressionChange(tx, {
+      employeeId,
+      ...progressionSnapshotFromRow(row),
+      changeType: opts.changeType,
+      changedBy: opts.changedBy,
+      notes: opts.notes ?? null,
+    });
+  }
+
+  /**
    * TAFSD-602: the LEFT / TERMINATED row opens when the status change is
    * recorded, which is rarely the day after the date of leaving. Move the
    * boundary between the last ACTIVE row and the first row of the current
