@@ -26,6 +26,7 @@ import {
   weightWarnings,
   wouldCycle,
 } from './subject-tree.logic';
+import { isElective } from './student-subjects.logic';
 import {
   CopyYearDto,
   CreateNodeDto,
@@ -1263,7 +1264,7 @@ export class SubjectTreesService {
       orderBy: [{ starts_on: 'asc' }, { id: 'asc' }],
     });
     const rows = this.offerRows(nodes);
-    const electiveIds = new Set(nodes.filter((n) => !n.is_compulsory && !n.is_removed).map((n) => n.id));
+    const electiveIds = new Set(nodes.filter((n) => isElective(n) && !n.is_removed).map((n) => n.id));
     return {
       tree: { id: tree.id, academic_year: tree.academic_year, class: tree.classes, min_subjects: tree.min_subjects, max_subjects: tree.max_subjects },
       on: dayKey(date),
@@ -1310,7 +1311,7 @@ export class SubjectTreesService {
     const tree = await this.treeOr404(node.tree_id);
     if (tree.kind !== 'CLASS') throw new BadRequestException('Electives are chosen on a class tree.');
     if (node.is_removed) throw new BadRequestException('This class no longer offers that subject.');
-    if (node.is_compulsory) throw new BadRequestException('That subject is compulsory: every student in the class takes it already.');
+    if (!isElective(node)) throw new BadRequestException('That subject is compulsory: every student in the class takes it already.');
     const student = await this.prisma.students.findUnique({ where: { cc: dto.student_id }, select: { cc: true, full_name: true } });
     if (!student) throw new NotFoundException('Student not found');
     const open = await this.prisma.student_subject_choices.findFirst({ where: { student_id: dto.student_id, node_id: dto.node_id, ends_on: null } });

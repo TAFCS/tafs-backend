@@ -41,8 +41,9 @@ describe('subject tree logic (TAFSD-736)', () => {
 
   it('a student takes compulsory nodes plus electives chosen for that day', () => {
     const choices = [{ node_id: 4, starts_on: d('2026-08-01'), ends_on: d('2026-10-31') }];
-    expect([...studentNodeIds(rows, 1, choices, d('2026-10-31'))].sort()).toEqual([1, 2, 3, 4]);
-    expect([...studentNodeIds(rows, 1, choices, d('2026-11-01'))].sort()).toEqual([1, 2, 3]);
+    expect([...studentNodeIds(rows, 1, choices, d('2026-10-30'))].sort()).toEqual([1, 2, 3, 4]);
+    // TAFSD-778: ends_on is the day it stops counting.
+    expect([...studentNodeIds(rows, 1, choices, d('2026-10-31'))].sort()).toEqual([1, 2, 3]);
     // Not offered at campus 2, so a choice there does not count.
     expect([...studentNodeIds(rows, 2, choices, d('2026-09-01'))].sort()).toEqual([1, 2, 3]);
   });

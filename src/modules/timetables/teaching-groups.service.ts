@@ -12,8 +12,13 @@ import { assertClassInScope } from '../../common/staff-scope';
 import { ScopeService } from '../../common/scope/scope.service';
 import { auditActorLabel } from '../../common/utils/audit-actor.util';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
+import { pktToday } from '../../common/utils/pkt-time.util';
+import { endChoicesForGroup, openChoicesForGroup } from '../subject-trees/student-subjects.sync';
 import { BulkEnrollDto, CreateTeachingGroupDto, UpdateTeachingGroupDto } from './dto/teaching-groups.dto';
 import { ClassPeriodsService } from './class-periods.service';
+
+/** TAFSD-778: enrolment + subject-choice writes, against the remote database. */
+const SYNC_TX = { maxWait: 10_000, timeout: 30_000 };
 
 @Injectable()
 export class TeachingGroupsService {
@@ -103,22 +108,30 @@ export class TeachingGroupsService {
       if (!employee) throw new BadRequestException('Employee not found');
     }
 
-    const updated = await this.prisma.teaching_groups.update({
-      where: { id },
-      data: {
-        employee_id: dto.employee_id,
-        label: dto.label !== undefined ? dto.label?.trim() || null : undefined,
-        is_active: dto.is_active,
-      },
-      include: this.groupInclude(),
-    });
+    // TAFSD-778: switching a group off ends its students' subject choices
+    // (unless another active group of that subject holds them); switching it
+    // back on reopens them. Same transaction as the flip.
+    const flips = dto.is_active !== undefined && dto.is_active !== existing.is_active;
+    const { updated, synced } = await this.prisma.$transaction(async (tx) => {
+      const updated = await tx.teaching_groups.update({
+        where: { id },
+        data: {
+          employee_id: dto.employee_id,
+          label: dto.label !== undefined ? dto.label?.trim() || null : undefined,
+          is_active: dto.is_active,
+        },
+        include: this.groupInclude(),
+      });
+      const synced = flips ? await this.syncGroupChoices(tx, existing, dto.is_active!, auditActorLabel(user)) : null;
+      return { updated, synced };
+    }, SYNC_TX);
 
     void this.auditLogs.log({
       entity_type: 'TEACHING_GROUP',
       entity_id: String(id),
       action: 'UPDATED',
       changed_by: auditActorLabel(user),
-      note: `Teaching group #${id} updated.`,
+      note: `Teaching group #${id} updated.${synced ? ` ${synced}` : ''}`,
     });
 
     return updated;
@@ -140,16 +153,19 @@ export class TeachingGroupsService {
       existing._count.student_subject_enrollments > 0 || existing._count.timetables > 0;
 
     if (hasDependents) {
-      await this.prisma.teaching_groups.update({
-        where: { id },
-        data: { is_active: false },
-      });
+      const synced = await this.prisma.$transaction(async (tx) => {
+        await tx.teaching_groups.update({
+          where: { id },
+          data: { is_active: false },
+        });
+        return existing.is_active ? this.syncGroupChoices(tx, existing, false, auditActorLabel(user)) : null;
+      }, SYNC_TX);
       void this.auditLogs.log({
         entity_type: 'TEACHING_GROUP',
         entity_id: String(id),
         action: 'DEACTIVATED',
         changed_by: auditActorLabel(user),
-        note: `Teaching group #${id} deactivated (has enrollments/timetable data, not hard-deleted).`,
+        note: `Teaching group #${id} deactivated (has enrollments/timetable data, not hard-deleted).${synced ? ` ${synced}` : ''}`,
       });
       return { deactivated: true };
     }
@@ -213,45 +229,104 @@ export class TeachingGroupsService {
       );
     }
 
-    await this.prisma.student_subject_enrollments.createMany({
-      data: dto.student_ids.map((studentId) => ({
-        student_id: studentId,
-        teaching_group_id: id,
-        academic_year: dto.academic_year,
-      })),
-      skipDuplicates: true,
-    });
+    // TAFSD-778: enrolling is also choosing the subject. Each student gets an
+    // open choice for the group's subject in their class tree, in the same
+    // transaction as the enrolment.
+    const by = auditActorLabel(user);
+    const synced = await this.prisma.$transaction(async (tx) => {
+      await tx.student_subject_enrollments.createMany({
+        data: dto.student_ids.map((studentId) => ({
+          student_id: studentId,
+          teaching_group_id: id,
+          academic_year: dto.academic_year,
+        })),
+        skipDuplicates: true,
+      });
+      if (!group.is_active) return null;
+      return openChoicesForGroup(tx, group, dto.student_ids, dto.academic_year, pktToday(), by);
+    }, SYNC_TX);
 
     void this.auditLogs.log({
       entity_type: 'TEACHING_GROUP',
       entity_id: String(id),
       action: 'ENROLLED',
-      changed_by: auditActorLabel(user),
-      note: `Enrolled ${dto.student_ids.length} student(s) into teaching group #${id} for ${dto.academic_year}.`,
+      changed_by: by,
+      note:
+        `Enrolled ${dto.student_ids.length} student(s) into teaching group #${id} for ${dto.academic_year}.` +
+        (synced == null
+          ? ''
+          : synced.node_id == null
+            ? ' No subject choice recorded: the class subject tree has no such subject.'
+            : ` Subject choices: ${synced.opened} opened, ${synced.reopened} reopened, ${synced.already} already open.`),
     });
 
     return this.getRoster(id, user);
   }
 
   async removeEnrollment(id: number, studentId: number, user: IJwtStaffPayload) {
-    await this.assertGroupAccess(id, user);
+    const group = await this.assertGroupAccess(id, user);
+    const by = auditActorLabel(user);
 
-    const deleted = await this.prisma.student_subject_enrollments.deleteMany({
-      where: { teaching_group_id: id, student_id: studentId },
-    });
-    if (deleted.count === 0) {
-      throw new NotFoundException('Enrollment not found');
-    }
+    // TAFSD-778: leaving the group ends the subject choice, unless another
+    // active group of the same subject still holds the student.
+    const ended = await this.prisma.$transaction(async (tx) => {
+      const rows = await tx.student_subject_enrollments.findMany({
+        where: { teaching_group_id: id, student_id: studentId },
+        select: { academic_year: true },
+      });
+      if (rows.length === 0) {
+        throw new NotFoundException('Enrollment not found');
+      }
+      await tx.student_subject_enrollments.deleteMany({
+        where: { teaching_group_id: id, student_id: studentId },
+      });
+      if (!group.is_active) return 0;
+      let n = 0;
+      for (const year of new Set(rows.map((r) => r.academic_year))) {
+        n += (await endChoicesForGroup(tx, group, [studentId], year, pktToday(), by)).ended;
+      }
+      return n;
+    }, SYNC_TX);
 
     void this.auditLogs.log({
       entity_type: 'TEACHING_GROUP',
       entity_id: String(id),
       action: 'UNENROLLED',
-      changed_by: auditActorLabel(user),
-      note: `Removed student #${studentId} from teaching group #${id}.`,
+      changed_by: by,
+      note: `Removed student #${studentId} from teaching group #${id}.${ended ? ' Their subject choice ended today.' : ''}`,
     });
 
-    return { removed: true };
+    return { removed: true, choice_ended: ended > 0 };
+  }
+
+  /**
+   * TAFSD-778: a group switched on or off opens or ends the subject choices of
+   * everyone enrolled in it. Returns a line for the audit note.
+   */
+  private async syncGroupChoices(
+    tx: Prisma.TransactionClient,
+    group: { id: number; class_id: number; subject_id: number; academic_year: string },
+    active: boolean,
+    by: string,
+  ): Promise<string | null> {
+    const rows = await tx.student_subject_enrollments.findMany({
+      where: { teaching_group_id: group.id },
+      select: { student_id: true, academic_year: true },
+    });
+    if (!rows.length) return null;
+    const byYear = new Map<string, number[]>();
+    for (const r of rows) byYear.set(r.academic_year, [...(byYear.get(r.academic_year) ?? []), r.student_id]);
+    let opened = 0;
+    let ended = 0;
+    for (const [year, ids] of byYear) {
+      if (active) {
+        const r = await openChoicesForGroup(tx, group, ids, year, pktToday(), by);
+        opened += r.opened + r.reopened;
+      } else {
+        ended += (await endChoicesForGroup(tx, group, ids, year, pktToday(), by)).ended;
+      }
+    }
+    return active ? `Subject choices reopened: ${opened}.` : `Subject choices ended: ${ended}.`;
   }
 
   async listStudentSubjectEnrollments(studentId: number, user: IJwtStaffPayload) {

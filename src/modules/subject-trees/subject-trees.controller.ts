@@ -27,10 +27,14 @@ import {
   NodeSettingsDto,
   OptionGroupDto,
   SetChoiceDto,
+  StudentSubjectCellDto,
+  StudentSubjectUntickDto,
   UpdateTreeDto,
 } from './subject-trees.dto';
+import { StudentSubjectsService } from './student-subjects.service';
 
 const by = (u: IJwtStaffPayload) => u?.username || String(u?.sub ?? 'system');
+const ids = (v?: string) => (v ?? '').split(',').map((x) => Number(x.trim())).filter((n) => Number.isInteger(n) && n > 0);
 
 /**
  * TAFSD-736: Subjects setup (tile `school-setup.subjects`). The catalogue, the
@@ -43,7 +47,38 @@ export class SubjectTreesController {
   constructor(
     private readonly trees: SubjectTreesService,
     private readonly subjects: SubjectsService,
+    private readonly studentSubjectsGridService: StudentSubjectsService,
   ) {}
+
+  // ---- TAFSD-778: Student subjects grid
+  /** One class's students × its electives for a year. `q` searches on the server; campus/section filters take several ids. */
+  @Get('student-subjects/grid')
+  @RequireAction('school-setup.subjects#view')
+  async studentSubjectsGrid(
+    @CurrentUser() u: IJwtStaffPayload,
+    @Query('class_id', ParseIntPipe) classId: number,
+    @Query('year') year?: string,
+    @Query('campus_ids') campusIds?: string,
+    @Query('section_ids') sectionIds?: string,
+    @Query('q') q?: string,
+  ) {
+    return {
+      success: true,
+      data: await this.studentSubjectsGridService.grid({ classId, year, campusIds: ids(campusIds), sectionIds: ids(sectionIds), q }, u),
+    };
+  }
+
+  @Post('student-subjects/tick')
+  @RequireAction('school-setup.subjects#electives.manage')
+  async tickStudentSubject(@Body() dto: StudentSubjectCellDto, @CurrentUser() u: IJwtStaffPayload) {
+    return { success: true, data: await this.studentSubjectsGridService.tick(dto.student_id, dto.node_id, by(u), u) };
+  }
+
+  @Post('student-subjects/untick')
+  @RequireAction('school-setup.subjects#electives.manage')
+  async untickStudentSubject(@Body() dto: StudentSubjectUntickDto, @CurrentUser() u: IJwtStaffPayload) {
+    return { success: true, data: await this.studentSubjectsGridService.untick(dto.student_id, dto.node_id, dto.remove_from_groups === true, by(u), u) };
+  }
 
   // ---- catalogue
   @Get('catalogue')

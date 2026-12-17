@@ -230,3 +230,19 @@ export class EndChoiceDto {
   @Matches(DATE, { message: 'ends_on must be YYYY-MM-DD' })
   ends_on: string;
 }
+
+/** TAFSD-778: one cell of the Student subjects grid. */
+export class StudentSubjectCellDto {
+  @IsInt()
+  student_id: number;
+
+  @IsInt()
+  node_id: number;
+}
+
+export class StudentSubjectUntickDto extends StudentSubjectCellDto {
+  /** Also take the student out of the teaching groups of that subject (asked first on the grid). */
+  @IsOptional()
+  @IsBoolean()
+  remove_from_groups?: boolean;
+}
