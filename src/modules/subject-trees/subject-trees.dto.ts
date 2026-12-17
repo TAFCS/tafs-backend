@@ -1,6 +1,7 @@
 import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
+  ArrayMinSize,
   IsArray,
   IsBoolean,
   IsEnum,
@@ -245,4 +246,50 @@ export class StudentSubjectUntickDto extends StudentSubjectCellDto {
   @IsOptional()
   @IsBoolean()
   remove_from_groups?: boolean;
+}
+
+/** TAFSD-782: most students one bulk tick / untick or G.R. paste takes. */
+export const STUDENT_SUBJECTS_BULK_MAX = 500;
+
+/** TAFSD-782: tick or untick one elective for many students of one class. */
+export class StudentSubjectsBulkDto {
+  @IsOptional()
+  @Matches(YEAR)
+  year?: string;
+
+  @IsInt()
+  class_id: number;
+
+  @IsInt()
+  node_id: number;
+
+  @IsIn(['tick', 'untick'])
+  action: 'tick' | 'untick';
+
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(STUDENT_SUBJECTS_BULK_MAX)
+  @IsInt({ each: true })
+  student_ccs: number[];
+
+  /** Untick: also take students out of that subject's teaching groups. Otherwise they are skipped. */
+  @IsOptional()
+  @IsBoolean()
+  remove_from_groups?: boolean;
+}
+
+/** TAFSD-782: G.R. numbers pasted from a sheet, matched against one class's students. */
+export class StudentSubjectsResolveGrDto {
+  @IsOptional()
+  @Matches(YEAR)
+  year?: string;
+
+  @IsInt()
+  class_id: number;
+
+  @IsArray()
+  @ArrayMaxSize(2000)
+  @IsString({ each: true })
+  @MaxLength(60, { each: true })
+  gr_numbers: string[];
 }

@@ -181,7 +181,8 @@ export class TeachingGroupsService {
     return { deleted: true };
   }
 
-  private async assertGroupAccess(id: number, user: IJwtStaffPayload) {
+  /** Also used by the Student subjects bulk untick (TAFSD-782) before it takes students out of groups. */
+  async assertGroupAccess(id: number, user: IJwtStaffPayload) {
     const group = await this.prisma.teaching_groups.findUnique({ where: { id } });
     if (!group) throw new NotFoundException('Teaching group not found');
     this.assertCampusAccess(user, group.campus_id);

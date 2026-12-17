@@ -28,6 +28,8 @@ import {
   OptionGroupDto,
   SetChoiceDto,
   StudentSubjectCellDto,
+  StudentSubjectsBulkDto,
+  StudentSubjectsResolveGrDto,
   StudentSubjectUntickDto,
   UpdateTreeDto,
 } from './subject-trees.dto';
@@ -78,6 +80,47 @@ export class SubjectTreesController {
   @RequireAction('school-setup.subjects#electives.manage')
   async untickStudentSubject(@Body() dto: StudentSubjectUntickDto, @CurrentUser() u: IJwtStaffPayload) {
     return { success: true, data: await this.studentSubjectsGridService.untick(dto.student_id, dto.node_id, dto.remove_from_groups === true, by(u), u) };
+  }
+
+  /** TAFSD-782: tick or untick one elective for many students of one class, in one go. */
+  @Post('student-subjects/bulk')
+  @RequireAction('school-setup.subjects#electives.manage')
+  async bulkStudentSubjects(
+    @Body() dto: StudentSubjectsBulkDto,
+    @CurrentUser() u: IJwtStaffPayload,
+  ) {
+    return {
+      success: true,
+      data: await this.studentSubjectsGridService.bulk(
+        {
+          year: dto.year,
+          classId: dto.class_id,
+          nodeId: dto.node_id,
+          action: dto.action,
+          studentCcs: dto.student_ccs,
+          removeFromGroups: dto.remove_from_groups === true,
+        },
+        by(u),
+        u,
+      ),
+    };
+  }
+
+  /** TAFSD-782: pasted G.R. numbers → the class's students (read only). */
+  @Post('student-subjects/resolve-gr')
+  @RequireAction('school-setup.subjects#electives.manage')
+  async resolveStudentGr(
+    @Body() dto: StudentSubjectsResolveGrDto,
+    @CurrentUser() u: IJwtStaffPayload,
+  ) {
+    return {
+      success: true,
+      data: await this.studentSubjectsGridService.resolveGr(
+        dto.class_id,
+        dto.gr_numbers,
+        u,
+      ),
+    };
   }
 
   // ---- catalogue

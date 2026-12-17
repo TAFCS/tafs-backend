@@ -18,14 +18,24 @@ import { ACADEMIC_YEAR, offeredNodeIds } from './subject-tree.logic';
 import {
   choiceOpenOn,
   isElective,
+  matchGrNumbers,
   optionGroupCounts,
+  planBulk,
   takesNode,
   topLevelIds,
+  type BulkAction,
+  type BulkSkipReason,
   type TakesNode,
 } from './student-subjects.logic';
-import { endChoices, openChoices } from './student-subjects.sync';
+import {
+  endChoices,
+  endChoicesForGroup,
+  openChoices,
+} from './student-subjects.sync';
 
 const ENROL_ACTION = 'attendance.teaching_groups#enroll';
+/** Same as TeachingGroupsService's sync transactions. */
+const BULK_TX = { maxWait: 10_000, timeout: 30_000 };
 
 /** 'YYYY-MM-DD' at 00:00 UTC, the shape a @db.Date holds. Default: today in Pakistan. */
 function asDay(on?: string): Date {
@@ -34,6 +44,15 @@ function asDay(on?: string): Date {
     : pktToday();
 }
 const dayKey = (d: Date) => d.toISOString().slice(0, 10);
+
+export interface BulkInput {
+  year?: string;
+  classId: number;
+  nodeId: number;
+  action: BulkAction;
+  studentCcs: number[];
+  removeFromGroups: boolean;
+}
 
 export interface GridQuery {
   year?: string;
@@ -663,6 +682,265 @@ export class StudentSubjectsService {
       node_id: nodeId,
       ticked: false,
       removed_from_groups: groups.map((g) => g.group_id),
+    };
+  }
+
+  // ------------------------------------------------------------ bulk (TAFSD-782)
+
+  /** The year asked for, or the current one: the grid's rule. */
+  private yearOf(year?: string): string {
+    return year && ACADEMIC_YEAR.test(year) ? year : currentAcademicYear();
+  }
+
+  /**
+   * Ticks or unticks one elective for many students of one class, in one
+   * transaction, with the single cell's rules: a tick opens a choice from today
+   * and skips students the subject is not offered to; an untick ends it today
+   * and, when `removeFromGroups`, first takes students out of that subject's
+   * teaching groups exactly as leaving a group does (others in a group are
+   * skipped). Every student must be enrolled in the class and in scope.
+   */
+  async bulk(input: BulkInput, by: string, user: IJwtStaffPayload) {
+    const year = this.yearOf(input.year);
+    const classId = input.classId;
+    this.scope.assertClass(user, classId);
+    const ccs = [...new Set(input.studentCcs)];
+
+    const node = await this.prisma.subject_tree_nodes.findUnique({
+      where: { id: input.nodeId },
+      select: {
+        id: true,
+        parent_id: true,
+        is_removed: true,
+        is_compulsory: true,
+        option_group_id: true,
+        subject_id: true,
+        sor_label: true,
+        paper_name: true,
+        subjects: { select: { name: true } },
+        campus_exclusions: { select: { campus_id: true } },
+        subject_trees: {
+          select: { kind: true, class_id: true, academic_year: true },
+        },
+      },
+    });
+    if (!node) throw new NotFoundException('Subject not found');
+    const tree = node.subject_trees;
+    if (
+      tree.kind !== 'CLASS' ||
+      tree.class_id !== classId ||
+      tree.academic_year !== year
+    )
+      throw new BadRequestException(
+        `That subject is not in this class's subjects for ${year}.`,
+      );
+    if (node.parent_id != null)
+      throw new BadRequestException(
+        'Tick the subject, not one of its papers: papers follow their subject.',
+      );
+    if (node.is_removed)
+      throw new BadRequestException(
+        'This class no longer offers that subject.',
+      );
+    if (!isElective(node))
+      throw new BadRequestException(
+        'That subject is compulsory: every student in the class takes it already.',
+      );
+    const name =
+      node.sor_label?.trim() ||
+      node.subjects?.name ||
+      node.paper_name ||
+      `#${node.id}`;
+
+    const students = await this.prisma.students.findMany({
+      where: {
+        AND: [
+          { cc: { in: ccs }, class_id: classId, status: 'ENROLLED' as const },
+          this.scope.whereForStudents(user),
+        ],
+      },
+      select: { cc: true, full_name: true, campus_id: true },
+    });
+    if (students.length !== ccs.length) {
+      const found = new Set(students.map((s) => s.cc));
+      const missing = ccs.filter((cc) => !found.has(cc));
+      throw new BadRequestException(
+        `${missing.length} of these students ${missing.length === 1 ? 'is' : 'are'} not enrolled in this class (CC ${missing.slice(0, 10).join(', ')}${missing.length > 10 ? ', …' : ''}). Reload and try again.`,
+      );
+    }
+
+    const today = pktToday();
+    const [choices, holding] = await Promise.all([
+      this.prisma.student_subject_choices.findMany({
+        where: {
+          student_id: { in: ccs },
+          node_id: node.id,
+          OR: [{ ends_on: null }, { ends_on: { gt: today } }],
+        },
+        select: { student_id: true, ends_on: true },
+      }),
+      node.subject_id == null
+        ? Promise.resolve(
+            [] as { student_id: number; teaching_group_id: number }[],
+          )
+        : this.prisma.student_subject_enrollments.findMany({
+            where: {
+              student_id: { in: ccs },
+              academic_year: year,
+              teaching_groups: {
+                class_id: classId,
+                subject_id: node.subject_id,
+                is_active: true,
+              },
+            },
+            select: { student_id: true, teaching_group_id: true },
+          }),
+    ]);
+    const excluded = new Set(node.campus_exclusions.map((e) => e.campus_id));
+    const plan = planBulk(
+      input.action,
+      students.map((s) => ({
+        cc: s.cc,
+        offered: s.campus_id == null || !excluded.has(s.campus_id),
+        open: choices.some((c) => c.student_id === s.cc && c.ends_on == null),
+        endable: choices.some((c) => c.student_id === s.cc),
+        in_group: holding.some((h) => h.student_id === s.cc),
+      })),
+      input.removeFromGroups,
+    );
+    const skipped: { cc: number; reason: BulkSkipReason }[] = plan.skipped;
+
+    // Teaching groups to leave: the same permission and group checks as one cell.
+    const leaving = new Set(plan.leave_groups);
+    const groupIds = [
+      ...new Set(
+        holding
+          .filter((h) => leaving.has(h.student_id))
+          .map((h) => h.teaching_group_id),
+      ),
+    ];
+    if (groupIds.length) {
+      if (
+        user.role !== StaffRole.SUPER_ADMIN &&
+        !actionsCover(new Set(user.actions ?? []), ENROL_ACTION)
+      ) {
+        throw new ForbiddenException(
+          'Removing students from a teaching group needs Teaching Groups: enrol students.',
+        );
+      }
+    }
+    const groups: Awaited<
+      ReturnType<TeachingGroupsService['assertGroupAccess']>
+    >[] = [];
+    for (const id of groupIds)
+      groups.push(await this.teachingGroups.assertGroupAccess(id, user));
+
+    const pairs = plan.act.map((cc) => ({ student_id: cc, node_id: node.id }));
+    const removed: { group_id: number; student_id: number }[] = [];
+    const changed = await this.prisma.$transaction(async (tx) => {
+      if (input.action === 'tick') {
+        const r = await openChoices(tx, pairs, today, by);
+        return r.opened + r.reopened;
+      }
+      // As TeachingGroupsService.removeEnrollment, for each group and its students.
+      for (const g of groups) {
+        const ids = holding
+          .filter(
+            (h) => h.teaching_group_id === g.id && leaving.has(h.student_id),
+          )
+          .map((h) => h.student_id);
+        const rows = await tx.student_subject_enrollments.findMany({
+          where: { teaching_group_id: g.id, student_id: { in: ids } },
+          select: { student_id: true, academic_year: true },
+        });
+        await tx.student_subject_enrollments.deleteMany({
+          where: { teaching_group_id: g.id, student_id: { in: ids } },
+        });
+        for (const id of new Set(rows.map((r) => r.student_id)))
+          removed.push({ group_id: g.id, student_id: id });
+        if (!g.is_active) continue;
+        for (const y of new Set(rows.map((r) => r.academic_year))) {
+          const inYear = rows
+            .filter((r) => r.academic_year === y)
+            .map((r) => r.student_id);
+          await endChoicesForGroup(tx, g, inYear, y, today, by);
+        }
+      }
+      // Leaving the last group already ended it; this ends a choice made on the grid.
+      await endChoices(tx, pairs, today, by);
+      return pairs.length;
+    }, BULK_TX);
+
+    const nameOf = new Map(students.map((s) => [s.cc, s.full_name]));
+    void this.auditLogs.logMany([
+      ...removed.map((r) => ({
+        entity_type: 'TEACHING_GROUP',
+        entity_id: String(r.group_id),
+        action: 'UNENROLLED',
+        changed_by: by,
+        note: `Removed student #${r.student_id} from teaching group #${r.group_id} (Student subjects grid, bulk untick of ${name}).`,
+      })),
+      ...plan.act.map((cc) => ({
+        entity_type: 'STUDENT_SUBJECT',
+        entity_id: String(node.id),
+        action: input.action === 'tick' ? 'CHOICE_STARTED' : 'CHOICE_ENDED',
+        changed_by: by || 'system',
+        note:
+          input.action === 'tick'
+            ? `${nameOf.get(cc)} takes ${name} from ${dayKey(today)} (Student subjects grid, bulk).`
+            : `${nameOf.get(cc)} stopped taking ${name} on ${dayKey(today)} (Student subjects grid, bulk).`,
+        section: 'Subjects',
+        student_id: cc,
+      })),
+    ]);
+
+    return {
+      action: input.action,
+      node_id: node.id,
+      changed,
+      changed_ccs: plan.act,
+      removed_from_groups: removed.length,
+      skipped,
+    };
+  }
+
+  /**
+   * G.R. numbers pasted from a sheet, matched against the class's enrolled
+   * students in scope (every campus and section, whatever the grid shows).
+   */
+  async resolveGr(
+    classId: number,
+    grNumbers: readonly string[],
+    user: IJwtStaffPayload,
+  ) {
+    this.scope.assertClass(user, classId);
+    const students = await this.prisma.students.findMany({
+      where: {
+        AND: [
+          { class_id: classId, status: 'ENROLLED' as const },
+          this.scope.whereForStudents(user),
+        ],
+      },
+      select: {
+        cc: true,
+        full_name: true,
+        gr_number: true,
+        campus_id: true,
+        section_id: true,
+        sections: { select: { description: true } },
+      },
+    });
+    const { matched, not_found } = matchGrNumbers(students, grNumbers);
+    return {
+      students: matched.map((s) => ({
+        cc: s.cc,
+        full_name: s.full_name,
+        gr_number: s.gr_number,
+        campus_id: s.campus_id,
+        section_id: s.section_id,
+        section: s.sections?.description ?? null,
+      })),
+      not_found,
     };
   }
 

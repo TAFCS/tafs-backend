@@ -1,7 +1,10 @@
 import {
   choiceOpenOn,
+  grKey,
   isElective,
+  matchGrNumbers,
   optionGroupCounts,
+  planBulk,
   takesNode,
   topLevelIds,
   type TakesNode,
@@ -103,5 +106,100 @@ describe('the takes rule (TAFSD-778)', () => {
         { id: 9, name: 'Science', pick_count: 1 },
       ])[0].ok,
     ).toBe(true);
+  });
+});
+
+describe('planBulk (TAFSD-782)', () => {
+  const cell = (
+    cc: number,
+    over: Partial<Parameters<typeof planBulk>[1][number]> = {},
+  ) => ({
+    cc,
+    offered: true,
+    open: false,
+    endable: false,
+    in_group: false,
+    ...over,
+  });
+
+  it('a tick skips students not offered the subject and ones who already take it', () => {
+    expect(
+      planBulk(
+        'tick',
+        [
+          cell(1),
+          cell(2, { offered: false }),
+          cell(3, { open: true, endable: true }),
+        ],
+        false,
+      ),
+    ).toEqual({
+      act: [1],
+      leave_groups: [],
+      skipped: [
+        { cc: 2, reason: 'not_offered' },
+        { cc: 3, reason: 'already_ticked' },
+      ],
+    });
+  });
+
+  it('an untick skips students not taking it, and group members unless asked to remove them', () => {
+    const cells = [
+      cell(1, { open: true, endable: true }),
+      cell(2),
+      cell(3, { open: true, endable: true, in_group: true }),
+      // In a group with no open choice: still acted on when removing, so the group lets go.
+      cell(4, { in_group: true }),
+    ];
+    expect(planBulk('untick', cells, false)).toEqual({
+      act: [1],
+      leave_groups: [],
+      skipped: [
+        { cc: 2, reason: 'not_ticked' },
+        { cc: 3, reason: 'in_teaching_group' },
+        { cc: 4, reason: 'in_teaching_group' },
+      ],
+    });
+    expect(planBulk('untick', cells, true)).toEqual({
+      act: [1, 3, 4],
+      leave_groups: [3, 4],
+      skipped: [{ cc: 2, reason: 'not_ticked' }],
+    });
+  });
+});
+
+describe('matchGrNumbers (TAFSD-782)', () => {
+  const students = [
+    { cc: 1, gr_number: 'K-1-123' },
+    { cc: 2, gr_number: 'KF-A45' },
+    { cc: 3, gr_number: '7001' },
+    { cc: 4, gr_number: 'A-45' },
+    { cc: 5, gr_number: null },
+  ];
+
+  it('compares case, spaces and hyphens loosely', () => {
+    expect(grKey(' k-1 -123 ')).toBe('K1123');
+    const r = matchGrNumbers(students, ['k-1-123', 'kfa45', ' 7001 ']);
+    expect(r.matched.map((s) => s.cc)).toEqual([1, 2, 3]);
+    expect(r.not_found).toEqual([]);
+  });
+
+  it('a bare number finds the one G.R. ending in it, and is not found when several do', () => {
+    const r = matchGrNumbers(students, ['123', '0123', '45', '999']);
+    expect(r.matched.map((s) => s.cc)).toEqual([1]);
+    // "0123" is the same student again; "45" is ambiguous (KF-A45, A-45).
+    expect(r.not_found).toEqual(['45', '999']);
+  });
+
+  it('ignores blanks and repeats', () => {
+    const r = matchGrNumbers(students, [
+      '',
+      'K-1-123',
+      'k1123',
+      'nope',
+      'NOPE',
+    ]);
+    expect(r.matched.map((s) => s.cc)).toEqual([1]);
+    expect(r.not_found).toEqual(['nope']);
   });
 });
