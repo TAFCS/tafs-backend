@@ -209,6 +209,11 @@ describe('Counts as (TAFSD-780)', () => {
     ]);
     const applied = buildRun(OL, [{ node_id: 1, max_marks: null }, { node_id: 2, max_marks: 40, counts_as: 60 }, { node_id: 3, max_marks: 80, counts_as: 60 }], [], null);
     expect(row(applied, 1).weight_suggestion).toBeNull();
+    // Same proportions at a different total also counts as applied.
+    const scaled = buildRun(OL, [{ node_id: 1, max_marks: null }, { node_id: 2, max_marks: 40, counts_as: 50 }, { node_id: 3, max_marks: 80, counts_as: 50 }], [], null);
+    expect(row(scaled, 1).weight_suggestion).toBeNull();
+    // Equal max marks already match equal weights.
+    expect(row(buildRun(OL, [{ node_id: 1, max_marks: null }, { node_id: 2, max_marks: 50 }, { node_id: 3, max_marks: 50 }], [], null), 1).weight_suggestion).toBeNull();
   });
 
   it('no suggestion while a part has no max marks or no weight', () => {

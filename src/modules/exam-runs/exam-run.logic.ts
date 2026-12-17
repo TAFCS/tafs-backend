@@ -192,10 +192,11 @@ export function buildRun(nodes: RunNode[], items: RunItem[], slots: RunSlot[], c
     const sumMax = parts.reduce((a, k) => a + itemBy.get(k.id)!.max_marks!, 0);
     const out = parts.map((k) => ({ node_id: k.id, counts_as: Math.round(((k.weight! / 100) * sumMax) * 100) / 100 }));
     if (out.some((o) => !(o.counts_as > 0))) return null;
-    const applied = out.every((o) => {
-      const it = itemBy.get(o.node_id)!;
-      return (it.counts_as ?? it.max_marks) === o.counts_as;
-    });
+    // Already in those proportions (50 / 50 matches weights 50 / 50 whatever the subject's total): nothing to offer.
+    const shares = parts.map((k) => itemBy.get(k.id)!.counts_as ?? itemBy.get(k.id)!.max_marks!);
+    const sumShares = shares.reduce((a, b) => a + b, 0);
+    const sumWeights = parts.reduce((a, k) => a + k.weight!, 0);
+    const applied = parts.every((k, i) => Math.abs(shares[i] / sumShares - k.weight! / sumWeights) < 0.0005);
     return applied ? null : out;
   };
 
