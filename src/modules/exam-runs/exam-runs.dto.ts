@@ -83,6 +83,14 @@ export class RowDto {
   @Max(99999)
   max_marks?: number | null;
 
+  /** TAFSD-780: what this part adds to its parent's total. Omit to leave; null clears (counts as its max). */
+  @IsOptional()
+  @ValidateIf((_, v) => v !== null)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
+  @Max(99999)
+  counts_as?: number | null;
+
   @IsOptional()
   @ValidateNested()
   @Type(() => RowSlotDto)

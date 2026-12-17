@@ -680,6 +680,8 @@ model exam_run_items {
   run_id             Int
   node_id            Int
   max_marks          Decimal?           @db.Decimal(7, 2)
+  /// TAFSD-780: what this paper adds to its parent's total. Null: its own max_marks.
+  counts_as          Decimal?           @db.Decimal(7, 2)
   exam_runs          exam_runs          @relation(fields: [run_id], references: [id], onDelete: Cascade)
   subject_tree_nodes subject_tree_nodes @relation(fields: [node_id], references: [id], onDelete: Restrict)
 

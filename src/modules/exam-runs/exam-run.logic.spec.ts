@@ -159,3 +159,71 @@ describe('input checks', () => {
     expect(isDate('2028-02-29')).toBe(true);
   });
 });
+
+describe('Counts as (TAFSD-780)', () => {
+  // O Level ENGLISH: P1 out of 40 and P2 out of 80, each worth 50 of the subject.
+  const OL: RunNode[] = [node(1, 'ENGLISH'), node(2, 'Paper 1', 1, { weight: 50 }), node(3, 'Paper 2', 1, { weight: 50 }), node(4, 'MATHEMATICS')];
+  const row = (v: ReturnType<typeof buildRun>, id: number) => v.rows.find((r) => r.node_id === id)!;
+
+  it('a blank Counts as adds the raw max marks, exactly as before', () => {
+    const v = buildRun(OL, [{ node_id: 1, max_marks: null }, { node_id: 2, max_marks: 40 }, { node_id: 3, max_marks: 80 }], [], null);
+    expect(row(v, 1).total).toBe(120);
+    expect(row(v, 2).counts_as).toBeNull();
+  });
+
+  it('a parent adds up its parts by Counts as; each part keeps its own max', () => {
+    const v = buildRun(
+      OL,
+      [
+        { node_id: 1, max_marks: null },
+        { node_id: 2, max_marks: 40, counts_as: 50 },
+        { node_id: 3, max_marks: 80, counts_as: 50 },
+        { node_id: 4, max_marks: 100 },
+      ],
+      [],
+      null,
+    );
+    expect(row(v, 1).total).toBe(100);
+    expect(row(v, 2).total).toBe(40);
+    expect(row(v, 2).counts_as).toBe(50);
+    expect(v.grand_total).toBe(200);
+  });
+
+  it('mixes scaled and unscaled parts', () => {
+    const v = buildRun(OL, [{ node_id: 1, max_marks: null }, { node_id: 2, max_marks: 40, counts_as: 60 }, { node_id: 3, max_marks: 40 }], [], null);
+    expect(row(v, 1).total).toBe(100);
+  });
+
+  it('Counts as is editable only on a marked part under a ticked parent', () => {
+    const v = buildRun(OL, [{ node_id: 1, max_marks: null }, { node_id: 2, max_marks: 40 }, { node_id: 3, max_marks: 80 }, { node_id: 4, max_marks: 100 }], [], null);
+    expect(row(v, 2).counts_as_editable).toBe(true);
+    expect(row(v, 1).counts_as_editable).toBe(false);
+    expect(row(v, 4).counts_as_editable).toBe(false);
+  });
+
+  it('suggests Counts as from Subjects weights, and stops once applied', () => {
+    const items = [{ node_id: 1, max_marks: null }, { node_id: 2, max_marks: 40 }, { node_id: 3, max_marks: 80 }];
+    expect(row(buildRun(OL, items, [], null), 1).weight_suggestion).toEqual([
+      { node_id: 2, counts_as: 60 },
+      { node_id: 3, counts_as: 60 },
+    ]);
+    const applied = buildRun(OL, [{ node_id: 1, max_marks: null }, { node_id: 2, max_marks: 40, counts_as: 60 }, { node_id: 3, max_marks: 80, counts_as: 60 }], [], null);
+    expect(row(applied, 1).weight_suggestion).toBeNull();
+    // Same proportions at a different total also counts as applied.
+    const scaled = buildRun(OL, [{ node_id: 1, max_marks: null }, { node_id: 2, max_marks: 40, counts_as: 50 }, { node_id: 3, max_marks: 80, counts_as: 50 }], [], null);
+    expect(row(scaled, 1).weight_suggestion).toBeNull();
+    // Equal max marks already match equal weights.
+    expect(row(buildRun(OL, [{ node_id: 1, max_marks: null }, { node_id: 2, max_marks: 50 }, { node_id: 3, max_marks: 50 }], [], null), 1).weight_suggestion).toBeNull();
+  });
+
+  it('no suggestion while a part has no max marks or no weight', () => {
+    expect(row(buildRun(OL, [{ node_id: 1, max_marks: null }, { node_id: 2, max_marks: 40 }, { node_id: 3, max_marks: null }], [], null), 1).weight_suggestion).toBeNull();
+    expect(row(buildRun(TREE, [{ node_id: 1, max_marks: null }, { node_id: 2, max_marks: 50 }, { node_id: 3, max_marks: 30 }], [], null), 1).weight_suggestion).toBeNull();
+  });
+
+  it('warns when Counts as is set but the part has no max marks', () => {
+    const res = checkRun(OL, [{ node_id: 1, max_marks: null }, { node_id: 2, max_marks: null, counts_as: 50 }, { node_id: 3, max_marks: 80 }], [], [], []);
+    expect(res.warnings.map((w) => w.code)).toContain('COUNTS_AS_NO_MARKS');
+    expect(res.blocked).toEqual([]);
+  });
+});

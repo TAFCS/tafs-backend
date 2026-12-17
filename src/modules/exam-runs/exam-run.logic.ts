@@ -16,9 +16,12 @@ export type RunNode = {
   counts_toward_parent: boolean;
   counts_toward_total: boolean;
   excluded_campus_ids: number[];
+  /** Subjects' share of the parent, in percent (TAFSD-780 uses it only to suggest Counts as). */
+  weight?: number | null;
 };
 
-export type RunItem = { node_id: number; max_marks: number | null };
+/** counts_as (TAFSD-780): what a paper adds to its parent's total. Null or absent: its own max_marks. */
+export type RunItem = { node_id: number; max_marks: number | null; counts_as?: number | null };
 
 /** paper_date is YYYY-MM-DD; times are HH:MM or null. campus_id null = every campus. */
 export type RunSlot = {
@@ -128,7 +131,16 @@ export type RunRow = {
   ticked: boolean;
   /** The figure stored on this row (only on a lowest ticked MARKS row). */
   max_marks: number | null;
-  /** Its marks: the stored figure, or the sum of its ticked children. Null: no marks. */
+  /** TAFSD-780: what this row adds to its parent's total, when it differs from its max. */
+  counts_as: number | null;
+  /** True when Counts as can be typed on this row (marks are typed here and it has a ticked parent). */
+  counts_as_editable: boolean;
+  /**
+   * TAFSD-780: on a parent whose ticked parts all have max marks and a Subjects weight,
+   * the Counts as each part would get from those weights. Null otherwise, or when already applied.
+   */
+  weight_suggestion: { node_id: number; counts_as: number }[] | null;
+  /** Its marks: the stored figure, or the sum of its ticked children's Counts as. Null: no marks. */
   total: number | null;
   /** True when marks are typed on this row (ticked, MARKS, no ticked children). */
   marks_editable: boolean;
@@ -153,6 +165,13 @@ export function buildRun(nodes: RunNode[], items: RunItem[], slots: RunSlot[], c
   const campusBy = new Map(campusId == null ? [] : slots.filter((s) => s.campus_id === campusId).map((s) => [s.node_id, s]));
   const rows: RunRow[] = [];
 
+  const isLeaf = (n: RunNode) => itemBy.has(n.id) && n.grading_kind === 'MARKS' && !(kids.get(n.id) ?? []).some((k) => itemBy.has(k.id));
+  /** What a ticked row adds to its parent: its Counts as when it is a marked part, else its total. */
+  const contribution = (k: RunNode): number | null => {
+    const c = itemBy.get(k.id)?.counts_as;
+    if (c != null && isLeaf(k)) return c;
+    return totalOf(k);
+  };
   const totalOf = (n: RunNode): number | null => {
     if (!itemBy.has(n.id)) return null;
     const ticked = (kids.get(n.id) ?? []).filter((k) => itemBy.has(k.id));
@@ -160,12 +179,25 @@ export function buildRun(nodes: RunNode[], items: RunItem[], slots: RunSlot[], c
       let sum: number | null = null;
       for (const k of ticked) {
         if (!k.counts_toward_parent) continue;
-        const t = totalOf(k);
+        const t = contribution(k);
         if (t != null) sum = (sum ?? 0) + t;
       }
       return sum;
     }
     return n.grading_kind === 'MARKS' ? (itemBy.get(n.id)!.max_marks ?? null) : null;
+  };
+  const suggestionFor = (n: RunNode): RunRow['weight_suggestion'] => {
+    const parts = (kids.get(n.id) ?? []).filter((k) => itemBy.has(k.id) && k.counts_toward_parent);
+    if (parts.length < 2 || !parts.every((k) => isLeaf(k) && itemBy.get(k.id)!.max_marks != null && k.weight != null)) return null;
+    const sumMax = parts.reduce((a, k) => a + itemBy.get(k.id)!.max_marks!, 0);
+    const out = parts.map((k) => ({ node_id: k.id, counts_as: Math.round(((k.weight! / 100) * sumMax) * 100) / 100 }));
+    if (out.some((o) => !(o.counts_as > 0))) return null;
+    // Already in those proportions (50 / 50 matches weights 50 / 50 whatever the subject's total): nothing to offer.
+    const shares = parts.map((k) => itemBy.get(k.id)!.counts_as ?? itemBy.get(k.id)!.max_marks!);
+    const sumShares = shares.reduce((a, b) => a + b, 0);
+    const sumWeights = parts.reduce((a, k) => a + k.weight!, 0);
+    const applied = parts.every((k, i) => Math.abs(shares[i] / sumShares - k.weight! / sumWeights) < 0.0005);
+    return applied ? null : out;
   };
 
   const walk = (parent: number | null, depth: number, inherited: EffectiveSlot | null) => {
@@ -188,6 +220,9 @@ export function buildRun(nodes: RunNode[], items: RunItem[], slots: RunSlot[], c
         grading_kind: n.grading_kind,
         ticked: !!item,
         max_marks: item?.max_marks ?? null,
+        counts_as: item?.counts_as ?? null,
+        counts_as_editable: isLeaf(n) && n.parent_id != null && itemBy.has(n.parent_id),
+        weight_suggestion: item && tickedKids.length ? suggestionFor(n) : null,
         total: totalOf(n),
         marks_editable: !!item && n.grading_kind === 'MARKS' && tickedKids.length === 0,
         own_slot: own,
@@ -269,7 +304,7 @@ function paperMarks(rows: RunRow[], paperNodeId: number): number | null {
 
 export type CheckCampus = { id: number; name: string };
 export type ClosedDay = { campus_id: number; date: string; label: string };
-export type CheckWarning = { code: 'MISSING_MARKS' | 'NO_DATE' | 'OVERLAP' | 'SUNDAY' | 'CLOSED_DAY'; message: string; node_id?: number; campus_id?: number | null };
+export type CheckWarning = { code: 'MISSING_MARKS' | 'COUNTS_AS_NO_MARKS' | 'NO_DATE' | 'OVERLAP' | 'SUNDAY' | 'CLOSED_DAY'; message: string; node_id?: number; campus_id?: number | null };
 export type CheckResult = { blocked: string[]; warnings: CheckWarning[] };
 
 const fmtDate = (d: string) => {
@@ -308,6 +343,13 @@ export function checkRun(
   for (const r of all.rows) {
     if (r.marks_editable && r.max_marks == null) {
       warnings.push({ code: 'MISSING_MARKS', node_id: r.node_id, message: `${pathOf(all.rows, r.node_id)} has no marks.` });
+    }
+    if (r.counts_as != null && r.max_marks == null) {
+      warnings.push({
+        code: 'COUNTS_AS_NO_MARKS',
+        node_id: r.node_id,
+        message: `${pathOf(all.rows, r.node_id)} counts as ${r.counts_as} but has no max marks.`,
+      });
     }
   }
 
