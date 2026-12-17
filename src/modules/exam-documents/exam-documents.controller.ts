@@ -397,10 +397,20 @@ export class ExamDocumentNotificationsController {
 
     @Get()
     @ApiOperation({ summary: "The family's exam document cards, newest first, 20 at a time (cursor: the last id)" })
-    async list(@CurrentUser() user: IJwtParentPayload, @Query('cursor') cursor?: string) {
+    async list(
+        @CurrentUser() user: IJwtParentPayload,
+        @Query('cursor') cursor?: string,
+        @Query('student_cc') studentCc?: string,
+    ) {
         const c = cursor ? parseInt(cursor, 10) : undefined;
+        // TAFSD-776: optional, one child's cards; 403 ALUMNI_LOCKED for a graduate who owes fees.
+        const cc = studentCc ? parseInt(studentCc, 10) : undefined;
         return createApiResponse(
-            await this.service.familyNotifications(user.familyId, Number.isFinite(c) ? c : undefined),
+            await this.service.familyNotifications(
+                user.familyId,
+                Number.isFinite(c) ? c : undefined,
+                Number.isFinite(cc) ? cc : undefined,
+            ),
             HttpStatus.OK,
             'Exam documents fetched',
         );

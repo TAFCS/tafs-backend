@@ -1,3 +1,4 @@
+import { isDepartureStatus } from '../../constants/student-return-mode.constant';
 import { ConflictException, Inject, Injectable, Logger, forwardRef } from '@nestjs/common';
 import {
   attendance_student_daily,
@@ -1616,9 +1617,12 @@ export class ZkAttendanceProcessorService {
   ): Promise<boolean> {
     const student = await this.prisma.students.findUnique({
       where: { cc: studentCc },
-      select: { full_name: true, family_id: true },
+      select: { full_name: true, family_id: true, status: true },
     });
     if (!student?.family_id) return false;
+    // TAFSD-758: no arrival / departure push for a child who left, was expelled
+    // or graduated. Staff still get the non-enrolled scan flag.
+    if (isDepartureStatus(student.status)) return false;
 
     const time = scanRow.scan_time.toLocaleTimeString('en-US', {
       hour: '2-digit',

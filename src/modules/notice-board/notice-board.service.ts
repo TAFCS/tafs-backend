@@ -10,6 +10,10 @@ import {
 import { renderNotification } from '../../utils/notification-templates.util';
 import { NoticePostStatus, Prisma, StaffRole, student_status } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
+import {
+  noticePostWhereForChild,
+  noticeStudentWhereForPost,
+} from '../../common/student-departure';
 import { StorageService } from '../../common/storage/storage.service';
 import { FcmService } from '../../common/fcm/fcm.service';
 import { ScopeService } from '../../common/scope/scope.service';
@@ -208,18 +212,28 @@ export class NoticeBoardService {
     // showed a family with a child in O-I B and a sibling in any class's
     // section A the homework sent to O-I A. A family with no children left
     // still sees school-wide notices.
+    //
+    // TAFSD-758: departed children match by `noticeMatchesChild`
+    // (student-departure.ts): a post naming their status reaches them, a
+    // graduate also gets school-wide posts, a LEFT / EXPELLED child nothing else.
+    // So a family whose children all left stops getting notices.
     type PostWhere = Prisma.notice_board_postsWhereInput;
-    const emptyOr = (empty: PostWhere, has: PostWhere | null): PostWhere => ({ OR: has ? [empty, has] : [empty] });
-    const perChild: PostWhere[] = (students.length ? students : [null]).map((s) => ({
-      AND: [
-        emptyOr({ campus_ids: { isEmpty: true } }, s?.campus_id ? { campus_ids: { has: s.campus_id } } : null),
-        emptyOr({ class_ids: { isEmpty: true } }, s?.class_id ? { class_ids: { has: s.class_id } } : null),
-        emptyOr({ section_ids: { isEmpty: true } }, s?.section_id ? { section_ids: { has: s.section_id } } : null),
-        emptyOr({ student_statuses: { isEmpty: true } }, s?.status ? { student_statuses: { has: s.status } } : null),
-        emptyOr({ academic_years: { isEmpty: true } }, s?.academic_year ? { academic_years: { has: s.academic_year } } : null),
-      ],
-    }));
-    const scopeFilter: PostWhere = { student_ccs: { isEmpty: true }, OR: perChild };
+    const perChild: PostWhere[] = students.length
+      ? students
+          .map((s) => noticePostWhereForChild(s))
+          .filter((w): w is PostWhere => w != null)
+      : [
+          noticePostWhereForChild({
+            status: null,
+            campus_id: null,
+            class_id: null,
+            section_id: null,
+            academic_year: null,
+          })!,
+        ];
+    const scopeFilter: PostWhere | null = perChild.length
+      ? { student_ccs: { isEmpty: true }, OR: perChild }
+      : null;
 
     const where = {
       deleted_at: null,
@@ -227,7 +241,7 @@ export class NoticeBoardService {
       notification_only: false,
       OR: [
         ...(studentCcs.length ? [{ student_ccs: { hasSome: studentCcs } }] : []),
-        scopeFilter,
+        ...(scopeFilter ? [scopeFilter] : []),
       ],
       AND: [
         {
@@ -796,8 +810,8 @@ export class NoticeBoardService {
    * Resolve which families should receive a notice push / socket event.
    * Must match getPostsForFamily visibility:
    * - student_ccs set → ONLY those students' families (exclusive)
-   * - else campus/class/section → matching families
-   * - else → school-wide
+   * - else families with one child matching `noticeMatchesChild` (TAFSD-758),
+   *   which also covers school-wide posts
    */
   private async _resolveAudienceFamilyIds(post: {
     campus_ids: unknown;
@@ -833,37 +847,24 @@ export class NoticeBoardService {
       ];
     }
 
-    const hasScope =
-      campusIds.length > 0 || classIds.length > 0 || sectionIds.length > 0 ||
-      studentStatuses.length > 0 || academicYears.length > 0;
-
-    if (hasScope) {
-      const families = await this.prisma.families.findMany({
-        where: {
-          deleted_at: null,
-          students: {
-            some: {
-              deleted_at: null,
-              AND: [
-                campusIds.length ? { campus_id: { in: campusIds } } : {},
-                classIds.length ? { class_id: { in: classIds } } : {},
-                sectionIds.length ? { section_id: { in: sectionIds } } : {},
-                studentStatuses.length ? { status: { in: studentStatuses } } : {},
-                academicYears.length ? { academic_year: { in: academicYears } } : {},
-              ],
-            },
-          },
-        },
-        select: { id: true },
-      });
-      return families.map((f) => f.id);
-    }
-
-    // School-wide notice: no audience filters set.
+    // TAFSD-758: one child matching `noticeMatchesChild` brings the family in,
+    // the same rule as the feed. School-wide posts reach enrolled children and
+    // graduates; LEFT / EXPELLED only when the post names their status.
     const families = await this.prisma.families.findMany({
       where: {
         deleted_at: null,
-        students: { some: { deleted_at: null } },
+        students: {
+          some: {
+            deleted_at: null,
+            ...noticeStudentWhereForPost({
+              campus_ids: campusIds,
+              class_ids: classIds,
+              section_ids: sectionIds,
+              student_statuses: studentStatuses,
+              academic_years: academicYears,
+            }),
+          },
+        },
       },
       select: { id: true },
     });

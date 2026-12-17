@@ -30,6 +30,25 @@ export class AppPortalController {
     @Query('month') month: string, // YYYY-MM
   ) {
     await this.appPortalService.assertStudentInFamily(cc, user.familyId);
-    return this.appPortalService.getStudentAttendanceHistory(cc, month);
+    const departure = await this.appPortalService.departureUnlessLocked(cc);
+    return this.appPortalService.getStudentAttendanceHistory(
+      cc,
+      month,
+      departure?.left_on ?? null,
+    );
+  }
+
+  /**
+   * TAFSD-776: a graduate's alumni portal (card, "Your years at TAFS", alumni
+   * notices). 404 for a child who did not graduate, 403 ALUMNI_LOCKED with the
+   * amount while the graduate still owes fees.
+   */
+  @Get('student/:cc/alumni')
+  async getAlumniPortal(
+    @Param('cc', ParseIntPipe) cc: number,
+    @CurrentUser() user: IJwtParentPayload,
+  ) {
+    await this.appPortalService.assertStudentInFamily(cc, user.familyId);
+    return this.appPortalService.getAlumniPortal(cc, user.familyId);
   }
 }

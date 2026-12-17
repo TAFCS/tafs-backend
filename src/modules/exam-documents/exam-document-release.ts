@@ -23,12 +23,13 @@ export function cleanReleaseMessage(message: string | null | undefined): string 
     return m ? m.slice(0, RELEASE_MESSAGE_MAX) : null;
 }
 
-export type ReleaseOutcome = 'RELEASED' | 'ALREADY_RELEASED' | 'NOT_ISSUED' | 'NO_FAMILY' | 'NOT_FOUND';
+export type ReleaseOutcome = 'RELEASED' | 'ALREADY_RELEASED' | 'NOT_ISSUED' | 'DEPARTED' | 'NO_FAMILY' | 'NOT_FOUND';
 
 export const RELEASE_OUTCOME_LABEL: Record<ReleaseOutcome, string> = {
     RELEASED: 'Released',
     ALREADY_RELEASED: 'Already released',
     NOT_ISSUED: 'Not issued yet',
+    DEPARTED: 'No longer enrolled (left, expelled or graduated)',
     NO_FAMILY: 'No parent account linked',
     NOT_FOUND: 'Not found, or outside your access',
 };
@@ -39,10 +40,13 @@ export function releaseOutcome(s: {
     hasDocument: boolean;
     releasedAt: Date | null;
     familyId: number | null;
+    /** TAFSD-758: left, expelled or graduated. No release row, no push. */
+    departed?: boolean;
 }): ReleaseOutcome {
     if (!s.found) return 'NOT_FOUND';
     if (!s.hasDocument) return 'NOT_ISSUED';
     if (s.releasedAt) return 'ALREADY_RELEASED';
+    if (s.departed) return 'DEPARTED';
     if (!s.familyId) return 'NO_FAMILY';
     return 'RELEASED';
 }

@@ -48,6 +48,13 @@ export class HttpExceptionFilter implements ExceptionFilter {
       if ('storeUrl' in exceptionResponse) {
         payload.storeUrl = (exceptionResponse as any).storeUrl;
       }
+      // TAFSD-776: ALUMNI_LOCKED carries the amount that unlocks it.
+      if (
+        (exceptionResponse as any).code === 'ALUMNI_LOCKED' &&
+        'data' in exceptionResponse
+      ) {
+        payload.data = (exceptionResponse as any).data;
+      }
     }
 
     const isMaintenance503 =

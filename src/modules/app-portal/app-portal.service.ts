@@ -10,6 +10,13 @@ import { CalendarDayResolverService } from '../hr/calendar/calendar-day-resolver
 import { resolveStudentAttendanceStatus, getTodayKeyKarachi } from '../attendance/student-attendance-status.util';
 import { AttendancePolicyResolverService } from '../attendance/attendance-policy-resolver.service';
 import { TeachingGroupsService } from '../timetables/teaching-groups.service';
+import {
+  AlumniLockedException,
+  StudentDeparture,
+  departureOf,
+  isOnOrBeforeLeaving,
+  noticePostWhereForChild,
+} from '../../common/student-departure';
 
 @Injectable()
 export class AppPortalService {
@@ -224,6 +231,257 @@ export class AppPortalService {
     };
   }
 
+  // ── Alumni portal (TAFSD-776) ─────────────────────────────────────────────
+
+  /**
+   * The graduate's alumni portal: a card, "Your years at TAFS" and the alumni
+   * notices (the posts the main feed's rule gives a graduate: those naming
+   * GRADUATED, and school-wide ones). 404 when the child did not graduate,
+   * 403 ALUMNI_LOCKED while they still owe fees.
+   */
+  async getAlumniPortal(studentCc: number, familyId: number) {
+    const departure = await departureOf(this.prisma, studentCc);
+    if (departure?.kind !== 'ALUMNI') {
+      throw new NotFoundException('The alumni portal is for graduates only');
+    }
+    if (departure.alumni_locked)
+      throw new AlumniLockedException(departure.alumni_dues);
+
+    const student = await this.prisma.students.findUnique({
+      where: { cc: studentCc },
+      select: {
+        cc: true,
+        full_name: true,
+        gr_number: true,
+        photograph_url: true,
+        doa: true,
+        status: true,
+        campus_id: true,
+        class_id: true,
+        section_id: true,
+        academic_year: true,
+        campuses: { select: { campus_name: true } },
+      },
+    });
+    if (!student)
+      throw new NotFoundException(`Student with CC ${studentCc} not found`);
+
+    const [timeline, notices] = await Promise.all([
+      this.alumniTimeline(studentCc, student.doa, departure),
+      this.alumniNotices(student, familyId),
+    ]);
+
+    return {
+      student_cc: studentCc,
+      card: {
+        full_name: student.full_name,
+        initials: initialsOf(student.full_name),
+        photograph_url: student.photograph_url,
+        class_of: departure.graduated_year,
+        graduated_class: departure.graduated_class,
+        campus: student.campuses?.campus_name ?? null,
+        gr_number: student.gr_number,
+        graduated_on: departure.left_on,
+      },
+      timeline,
+      notices,
+    };
+  }
+
+  /**
+   * Joined, each academic year with its class and attendance %, graduated.
+   * Built from student_progression_periods; a year's attendance counts days
+   * present or late out of days present, late or absent (excused days left out),
+   * from the daily biometric record or, for roll-call classes, the roll records.
+   */
+  private async alumniTimeline(
+    studentCc: number,
+    doa: Date | null,
+    departure: StudentDeparture,
+  ) {
+    const periods = await this.prisma.student_progression_periods.findMany({
+      where: { student_cc: studentCc },
+      orderBy: { valid_from: 'asc' },
+      select: {
+        academic_year: true,
+        change_type: true,
+        valid_from: true,
+        valid_to: true,
+        classes: { select: { description: true } },
+        campuses: { select: { campus_name: true } },
+      },
+    });
+
+    const day = (d: Date) => d.toISOString().slice(0, 10);
+    const enrolled = periods.filter(
+      (p) =>
+        p.change_type !== 'GRADUATED' &&
+        p.change_type !== 'LEFT' &&
+        p.change_type !== 'EXPELLED',
+    );
+    const years = new Map<
+      string,
+      {
+        academic_year: string;
+        class_name: string | null;
+        campus: string | null;
+        from: Date;
+        to: Date;
+      }
+    >();
+    for (const p of enrolled) {
+      const key = p.academic_year ?? 'unknown';
+      const to = p.valid_to ?? new Date();
+      const y = years.get(key);
+      if (!y) {
+        years.set(key, {
+          academic_year: key,
+          class_name: p.classes?.description ?? null,
+          campus: p.campuses?.campus_name ?? null,
+          from: p.valid_from,
+          to,
+        });
+      } else {
+        // The class they finished the year in.
+        y.class_name = p.classes?.description ?? y.class_name;
+        y.campus = p.campuses?.campus_name ?? y.campus;
+        if (to > y.to) y.to = to;
+      }
+    }
+
+    const rangeFrom = enrolled[0]?.valid_from ?? null;
+    const rangeTo = departure.left_on
+      ? new Date(`${departure.left_on}T23:59:59Z`)
+      : new Date();
+    const [daily, roll] = rangeFrom
+      ? await Promise.all([
+          this.prisma.attendance_student_daily.findMany({
+            where: {
+              student_cc: studentCc,
+              date: { gte: rangeFrom, lte: rangeTo },
+            },
+            select: { date: true, status: true },
+          }),
+          this.prisma.attendance_roll_records.findMany({
+            where: {
+              student_cc: studentCc,
+              attendance_roll_sessions: {
+                session_date: { gte: rangeFrom, lte: rangeTo },
+              },
+            },
+            select: {
+              status: true,
+              attendance_roll_sessions: { select: { session_date: true } },
+            },
+          }),
+        ])
+      : [[], []];
+    const marks: { date: Date; status: string }[] = [
+      ...daily.map((d) => ({ date: d.date, status: d.status as string })),
+      ...roll.map((r) => ({
+        date: r.attendance_roll_sessions.session_date,
+        status: r.status as string,
+      })),
+    ];
+
+    const percent = (from: Date, to: Date): number | null => {
+      let attended = 0;
+      let counted = 0;
+      for (const m of marks) {
+        if (m.date < from || m.date > to) continue;
+        if (m.status === 'PRESENT' || m.status === 'LATE') attended++;
+        if (
+          m.status === 'PRESENT' ||
+          m.status === 'LATE' ||
+          m.status === 'ABSENT'
+        )
+          counted++;
+      }
+      return counted ? Math.round((attended / counted) * 1000) / 10 : null;
+    };
+
+    const joinedOn = doa ? day(doa) : rangeFrom ? day(rangeFrom) : null;
+    const yearList = [...years.values()];
+    return [
+      ...(joinedOn
+        ? [
+            {
+              kind: 'JOINED' as const,
+              date: joinedOn,
+              academic_year: yearList[0]?.academic_year ?? null,
+              class_name: yearList[0]?.class_name ?? null,
+              campus: yearList[0]?.campus ?? null,
+              attendance_percent: null,
+            },
+          ]
+        : []),
+      ...yearList.map((y) => ({
+        kind: 'YEAR' as const,
+        date: day(y.from),
+        academic_year: y.academic_year,
+        class_name: y.class_name,
+        campus: y.campus,
+        attendance_percent: percent(y.from, y.to),
+      })),
+      {
+        kind: 'GRADUATED' as const,
+        date: departure.left_on,
+        academic_year: yearList[yearList.length - 1]?.academic_year ?? null,
+        class_name: departure.graduated_class,
+        campus: yearList[yearList.length - 1]?.campus ?? null,
+        attendance_percent: null,
+      },
+    ];
+  }
+
+  /** The posts a graduate sees: naming GRADUATED, or school-wide. Newest first, 30. */
+  private async alumniNotices(
+    student: {
+      status: string;
+      campus_id: number | null;
+      class_id: number | null;
+      section_id: number | null;
+      academic_year: string | null;
+    },
+    familyId: number,
+  ) {
+    const match = noticePostWhereForChild(student);
+    if (!match) return [];
+    const posts = await this.prisma.notice_board_posts.findMany({
+      where: {
+        deleted_at: null,
+        status: 'APPROVED',
+        notification_only: false,
+        student_ccs: { isEmpty: true },
+        AND: [
+          match,
+          { OR: [{ expires_at: null }, { expires_at: { gt: new Date() } }] },
+        ],
+      },
+      orderBy: { posted_at: 'desc' },
+      take: 30,
+      select: {
+        id: true,
+        title: true,
+        body: true,
+        media_urls: true,
+        media_types: true,
+        is_pinned: true,
+        posted_at: true,
+        student_statuses: true,
+        post_reads: {
+          where: { family_id: familyId },
+          select: { read_at: true },
+        },
+      },
+    });
+    return posts.map(({ post_reads, student_statuses, ...p }) => ({
+      ...p,
+      for_alumni: student_statuses.includes('GRADUATED'),
+      read_at: post_reads[0]?.read_at ?? null,
+    }));
+  }
+
   private getMonthLabel(month: number): string {
     const labels = [
       'January', 'February', 'March', 'April', 'May', 'June',
@@ -232,7 +490,38 @@ export class AppPortalService {
     return labels[month - 1] || 'Unknown';
   }
 
-  async getStudentAttendanceHistory(studentCc: number, monthStr: string) {
+  /**
+   * TAFSD-758 / 776: the child's departure, refusing a locked graduate's
+   * records with 403 ALUMNI_LOCKED. Fees, chat and the profile never call this.
+   */
+  async departureUnlessLocked(
+    studentCc: number,
+  ): Promise<StudentDeparture | null> {
+    const dep = await departureOf(this.prisma, studentCc);
+    if (dep?.alumni_locked) throw new AlumniLockedException(dep.alumni_dues);
+    return dep;
+  }
+
+  /**
+   * The month's attendance. TAFSD-758: a departed child with a leaving date gets
+   * only the days on or before it, and `left_on` so the calendar can mark it.
+   */
+  async getStudentAttendanceHistory(
+    studentCc: number,
+    monthStr: string,
+    leftOn: string | null = null,
+  ) {
+    const history = await this.attendanceMonth(studentCc, monthStr);
+    return {
+      ...history,
+      left_on: leftOn,
+      days: history.days.filter((d: { date: string }) =>
+        isOnOrBeforeLeaving(d.date, leftOn),
+      ),
+    };
+  }
+
+  private async attendanceMonth(studentCc: number, monthStr: string) {
     if (!monthStr || !/^\d{4}-\d{2}$/.test(monthStr)) {
       throw new Error('Invalid month format. Expected YYYY-MM');
     }
@@ -570,4 +859,13 @@ export class AppPortalService {
       days,
     };
   }
+}
+
+/** "Ayesha Khan Siddiqui" -> "AS": first and last word. */
+export function initialsOf(name: string | null | undefined): string {
+  const words = (name ?? '').trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return '';
+  const first = words[0][0] ?? '';
+  const last = words.length > 1 ? (words[words.length - 1][0] ?? '') : '';
+  return (first + last).toUpperCase();
 }
