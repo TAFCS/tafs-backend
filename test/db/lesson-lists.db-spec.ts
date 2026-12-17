@@ -34,6 +34,8 @@ const ALL = [KEEPS, DROPS, UNMARKED, LEAVES];
 // 2026-11-02 is a Monday.
 const MONDAY = '2026-11-02';
 const WEDNESDAY = '2026-11-04';
+const SATURDAY = '2026-11-07';
+const SUNDAY = '2026-11-08';
 const MONTH = '2026-11';
 
 /** The year the parent app reads today's timetable for. */
@@ -539,6 +541,97 @@ describe('the parent app keeps every lesson the child was marked in', () => {
     } finally {
       await prisma.academic_calendar_days.deleteMany({});
     }
+  });
+});
+
+// TAFSD-790: AS/A2 has lessons on Saturdays, which the calendar calls a weekend.
+describe('the parent app treats a Saturday with lessons as a school day', () => {
+  const declare = (date: string, day_type: 'HOLIDAY' | 'WEEKEND') =>
+    prisma.academic_calendar_days.create({
+      data: {
+        campus_id: CAMPUS_A,
+        date: new Date(date),
+        applies_to: 'STUDENT',
+        day_type,
+        description: 'Declared',
+      },
+    });
+  afterEach(async () => {
+    await prisma.academic_calendar_days.deleteMany({});
+  });
+
+  it('shows a marked lesson and the day’s status, absences included', async () => {
+    await slot(theory, 6, 1);
+    await slot(mathsGroup, 6, 2);
+    await lesson(theory, SATURDAY, 1, {
+      [KEEPS]: 'PRESENT',
+      [DROPS]: 'ABSENT',
+    });
+    await lesson(mathsGroup, SATURDAY, 2, {
+      [KEEPS]: 'PRESENT',
+      [DROPS]: 'PRESENT',
+    });
+    expect(await day(KEEPS, SATURDAY)).toMatchObject({
+      status: 'PRESENT',
+      holiday_type: null,
+      holiday_description: null,
+    });
+    expect((await day(DROPS, SATURDAY)).status).toBe('ABSENT');
+    expect(await lessonsOn(DROPS, SATURDAY)).toEqual([
+      [1, 'BIOLOGY', 'ABSENT'],
+      [2, 'MATHEMATICS', 'PRESENT'],
+    ]);
+  });
+
+  it('shows a marked lesson that today’s timetable no longer has', async () => {
+    await lesson(theory, SATURDAY, 1, { [KEEPS]: 'PRESENT' });
+    expect(await lessonsOn(KEEPS, SATURDAY)).toEqual([
+      [1, 'BIOLOGY', 'PRESENT'],
+    ]);
+    expect((await day(KEEPS, SATURDAY)).holiday_type).toBeNull();
+  });
+
+  it('lists a timetabled lesson that has not been marked, like any other day', async () => {
+    await slot(theory, 6, 1);
+    expect(await lessonsOn(KEEPS, SATURDAY)).toEqual([
+      [1, 'BIOLOGY', 'NOT_MARKED'],
+    ]);
+    expect(await day(KEEPS, SATURDAY)).toMatchObject({
+      status: null,
+      holiday_type: null,
+    });
+  });
+
+  it('stays a weekend for a child with no lesson that day', async () => {
+    await lesson(theory, SATURDAY, 1, { [DROPS]: 'PRESENT' });
+    expect(await day(KEEPS, SATURDAY)).toMatchObject({
+      status: null,
+      holiday_type: 'WEEKEND',
+      periods: [],
+    });
+  });
+
+  it.each(['HOLIDAY', 'WEEKEND'] as const)(
+    'stays off when the school declares it a %s',
+    async (type) => {
+      await slot(theory, 6, 1);
+      await lesson(theory, SATURDAY, 1, { [KEEPS]: 'ABSENT' });
+      await declare(SATURDAY, type);
+      expect(await day(KEEPS, SATURDAY)).toMatchObject({
+        status: null,
+        holiday_type: type,
+        holiday_description: 'Declared',
+        periods: [],
+      });
+    },
+  );
+
+  it('leaves Sunday a weekend', async () => {
+    await slot(theory, 0, 1);
+    expect(await day(KEEPS, SUNDAY)).toMatchObject({
+      holiday_type: 'WEEKEND',
+      periods: [],
+    });
   });
 });
 

@@ -20,7 +20,7 @@ import {
 import { RollCallAnnouncementsService } from './roll-call-announcements.service';
 import {
   CalendarDayResolverService,
-  ResolvedCalendarDay,
+  isRollCallWorkingDay,
 } from '../hr/calendar/calendar-day-resolver.service';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { auditActorLabel } from '../../common/utils/audit-actor.util';
@@ -80,25 +80,6 @@ export class RollSessionsService {
     if (modes.length > 0) return modes.map((m) => m.class_id);
     // Graceful fallback if the table is empty (fresh deploy before seed)
     return DEFAULT_ROLL_CALL_CLASS_IDS;
-  }
-
-  /**
-   * Roll-call classes (A-Level AS/A2) hold Saturday lessons, but the generic
-   * Mon–Fri weekend default has no idea of that and reports Saturday as a day
-   * off. Treat that *default* Saturday weekend as a working day for roll call.
-   * Sunday stays off, and an explicit calendar HOLIDAY/WEEKEND row for the
-   * date (source 'CALENDAR' — a real declared day off) still wins.
-   */
-  private isRollCallWorkingDay(
-    dayResolved: ResolvedCalendarDay,
-    sessionDate: Date,
-  ): boolean {
-    if (dayResolved.isWorkingDay) return true;
-    return (
-      dayResolved.source === 'DEFAULT' &&
-      dayResolved.dayType === 'WEEKEND' &&
-      sessionDate.getUTCDay() === 6
-    );
   }
 
   private async assertCampusSection(
@@ -457,7 +438,7 @@ export class RollSessionsService {
     // one-off days); never auto-skip them based on the calendar.
     if (
       opts.sessionKind !== RollSessionKind.MAKEUP &&
-      !this.isRollCallWorkingDay(dayResolved, sessionDate)
+      !isRollCallWorkingDay(dayResolved, sessionDate)
     ) {
       const skipReason = `Holiday: ${dayResolved.description ?? dayResolved.dayType ?? 'Day off'}`;
       const session = await this.prisma.attendance_roll_sessions.create({
@@ -552,7 +533,7 @@ export class RollSessionsService {
     );
     if (
       session.session_kind !== RollSessionKind.MAKEUP &&
-      !this.isRollCallWorkingDay(dayResolved, session.session_date) &&
+      !isRollCallWorkingDay(dayResolved, session.session_date) &&
       dto.records?.length
     ) {
       throw new BadRequestException(
@@ -801,7 +782,7 @@ export class RollSessionsService {
           session.section_id,
           today,
         );
-        const reason = !this.isRollCallWorkingDay(dayResolved, today)
+        const reason = !isRollCallWorkingDay(dayResolved, today)
           ? `Holiday: ${dayResolved.description ?? dayResolved.dayType ?? 'Day off'}`
           : `Auto-skipped: roll call not submitted by ${cutoffTime}`;
 

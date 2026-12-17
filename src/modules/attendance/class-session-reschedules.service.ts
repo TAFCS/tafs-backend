@@ -30,7 +30,7 @@ import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { auditActorLabel } from '../../common/utils/audit-actor.util';
 import {
   CalendarDayResolverService,
-  ResolvedCalendarDay,
+  isRollCallWorkingDay,
 } from '../hr/calendar/calendar-day-resolver.service';
 import { StaffLessonExcuseService } from './staff-lesson-excuse.service';
 
@@ -91,19 +91,6 @@ export class ClassSessionReschedulesService {
     private readonly staffLessonExcuse: StaffLessonExcuseService,
     private readonly scope: ScopeService,
   ) {}
-
-  /** Same Saturday exception as roll-sessions.service — A-Level roll call runs Sat. */
-  private isRollCallWorkingDay(
-    dayResolved: ResolvedCalendarDay,
-    sessionDate: Date,
-  ): boolean {
-    if (dayResolved.isWorkingDay) return true;
-    return (
-      dayResolved.source === 'DEFAULT' &&
-      dayResolved.dayType === 'WEEKEND' &&
-      sessionDate.getUTCDay() === 6
-    );
-  }
 
   private academicYearStartDate(academicYear: string): Date {
     const [startYear] = academicYear.split('-').map(Number);
@@ -332,7 +319,7 @@ export class ClassSessionReschedulesService {
               cursor,
             );
             if (
-              this.isRollCallWorkingDay(dayResolved, cursor) &&
+              isRollCallWorkingDay(dayResolved, cursor) &&
               !findRegularSubmitted(iso, slot.id, slot.block_number)
             ) {
               missedDates.push(iso);
@@ -610,7 +597,7 @@ export class ClassSessionReschedulesService {
           sectionId,
           date,
         );
-        if (!this.isRollCallWorkingDay(dayResolved, date)) {
+        if (!isRollCallWorkingDay(dayResolved, date)) {
           const offDay = validSlotIds.map(() => 'off_day' as const);
           dates.push({
             date: iso,
