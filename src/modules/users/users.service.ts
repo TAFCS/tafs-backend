@@ -17,6 +17,8 @@ import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
 import { SetPermissionDto } from './dto/set-permission.dto';
 import { UpdateRolePermissionDto } from './dto/update-role-permission.dto';
+import { SearchUsersQueryDto } from './dto/search-users-query.dto';
+import { employeeCodePatternsFromDigits } from '../hr/employees/employee-code.util';
 import { v4 as uuidv4 } from 'uuid';
 import { StaffRole } from '@prisma/client';
 import { encryptSecret, decryptSecret } from '../../common/utils/reversible-secret.util';
@@ -204,12 +206,28 @@ export class UsersService {
    * it on the Job tab, but holding People & Access is no reason to see every
    * salary (TAFSD-373), so it is left out for anyone without that action.
    */
+  private canSeePay(actingUser?: IJwtStaffPayload): boolean {
+    if (!actingUser || isSuperAdmin(actingUser)) return true;
+    return (actingUser.actions ?? []).includes('hr.employee_directory#schedule_pay.view');
+  }
+
+  /**
+   * CNIC and email are Employee Directory data: People & Access never shows
+   * them. Letting its search match on them would let anyone holding only
+   * People & Access confirm (or, with a contains match, rebuild digit by digit)
+   * a colleague's CNIC, so they are searchable only for a caller who could read
+   * them in the Employee Directory anyway.
+   */
+  private canSeeIdentity(actingUser?: IJwtStaffPayload): boolean {
+    if (!actingUser || isSuperAdmin(actingUser)) return true;
+    return (actingUser.actions ?? []).includes('hr.employee_directory#view');
+  }
+
   private redactPay<T extends { employee_profile?: { monthly_pay?: unknown; payroll_enabled?: unknown } | null }>(
     users: T[],
     actingUser?: IJwtStaffPayload,
   ): T[] {
-    if (!actingUser || isSuperAdmin(actingUser)) return users;
-    if ((actingUser.actions ?? []).includes('hr.employee_directory#schedule_pay.view')) return users;
+    if (this.canSeePay(actingUser)) return users;
     return users.map((u) => {
       if (!u.employee_profile) return u;
       const { monthly_pay: _pay, payroll_enabled: _enabled, ...profile } = u.employee_profile;
@@ -266,6 +284,124 @@ export class UsersService {
       },
     });
     return this.redactPay(users, actingUser);
+  }
+
+  /**
+   * TAFSD-793: GET users/search-simple, the People & Access search box.
+   * Matches what people type: name, username, and on the linked employee its
+   * name and code (raw device PIN digits rebuilt into code patterns, as the
+   * employee search does); email and CNIC (with or without dashes) only for a
+   * caller who may read them in the Employee Directory (canSeeIdentity). Narrowed by
+   * the page's filters and scoped exactly like listUsers, so it never finds
+   * someone the list would hide. An empty q returns []. Returns only what
+   * identifies a person; the list returns full rows.
+   */
+  async searchSimple(query: SearchUsersQueryDto, actingUser?: IJwtStaffPayload) {
+    const SEARCH_SIMPLE_LIMIT = 20;
+    const q = (query.q ?? '').trim();
+    if (!q) return [];
+
+    const contains = (value: string) => ({ contains: value, mode: Prisma.QueryMode.insensitive });
+    const equals = (value: string) => ({ equals: value, mode: Prisma.QueryMode.insensitive });
+    const identity = this.canSeeIdentity(actingUser);
+    const profileMatch: Prisma.employee_profilesWhereInput[] = [
+      { full_name: contains(q) },
+      { employee_code: contains(q) },
+      ...(identity ? [{ cnic: contains(q) }] : []),
+    ];
+    const digits = q.replace(/[\s-]/g, '');
+    if (/^\d+$/.test(digits)) {
+      for (const pattern of employeeCodePatternsFromDigits(digits)) {
+        profileMatch.push({ employee_code: contains(pattern) });
+      }
+      // CNICs are stored as 12345-1234567-1; people often type the 13 digits.
+      if (identity && digits.length === 13) {
+        profileMatch.push({ cnic: contains(`${digits.slice(0, 5)}-${digits.slice(5, 12)}-${digits.slice(12)}`) });
+      }
+    }
+
+    const base: Prisma.usersWhereInput[] = [this.whereForUsers(actingUser), ...this.searchNarrowing(query, actingUser)];
+    const select = {
+      id: true,
+      full_name: true,
+      username: true,
+      role: true,
+      is_active: true,
+      employee_profile: { select: { id: true, employee_code: true } },
+    } as const;
+    const orderBy: Prisma.usersOrderByWithRelationInput[] = [{ is_active: 'desc' }, { full_name: 'asc' }];
+
+    // 1. Exactly the username or employee code typed, first.
+    const exact = await this.prisma.users.findMany({
+      where: { AND: [...base, { OR: [{ username: equals(q) }, { employee_profile: { employee_code: equals(q) } }] }] },
+      select,
+      orderBy,
+      take: SEARCH_SIMPLE_LIMIT,
+    });
+
+    // 2. Everything else the text could mean.
+    const others = await this.prisma.users.findMany({
+      where: {
+        AND: [
+          ...base,
+          {
+            OR: [
+              { full_name: contains(q) },
+              { username: contains(q) },
+              ...(identity ? [{ email: contains(q) }] : []),
+              { employee_profile: { OR: profileMatch } },
+            ],
+          },
+          ...(exact.length ? [{ id: { notIn: exact.map((u) => u.id) } }] : []),
+        ],
+      },
+      select,
+      orderBy,
+      take: SEARCH_SIMPLE_LIMIT - exact.length,
+    });
+
+    return [...exact, ...others].map((u) => ({
+      id: u.id,
+      full_name: u.full_name,
+      username: u.username,
+      role: u.role,
+      is_active: u.is_active,
+      employee_id: u.employee_profile?.id ?? null,
+      employee_code: u.employee_profile?.employee_code ?? null,
+    }));
+  }
+
+  /**
+   * The People & Access filters as where-clauses. Campus is the linked
+   * employee's, else the account's own, the way whereForUsers reads it. Payroll
+   * narrows only for a caller who may see pay; for anyone else it would reveal
+   * who is paid, so it is ignored.
+   */
+  private searchNarrowing(query: SearchUsersQueryDto, actingUser?: IJwtStaffPayload): Prisma.usersWhereInput[] {
+    const where: Prisma.usersWhereInput[] = [];
+    if (query.role?.length) where.push({ role: { in: query.role } });
+    const status = [...new Set(query.status ?? [])];
+    if (status.length === 1) where.push({ is_active: status[0] === 'active' });
+    if (query.campus_id?.length) {
+      where.push({
+        OR: [
+          { employee_profile: { campus_id: { in: query.campus_id } } },
+          { employee_profile: null, campus_id: { in: query.campus_id } },
+        ],
+      });
+    }
+    if (query.department_id?.length) {
+      where.push({ employee_profile: { department_id: { in: query.department_id } } });
+    }
+    const payroll = [...new Set(query.payroll ?? [])];
+    if (payroll.length === 1 && this.canSeePay(actingUser)) {
+      where.push(
+        payroll[0] === 'on'
+          ? { employee_profile: { payroll_enabled: true } }
+          : { OR: [{ employee_profile: null }, { employee_profile: { payroll_enabled: false } }] },
+      );
+    }
+    return where;
   }
 
   async findUserById(id: string, actingUser?: IJwtStaffPayload) {

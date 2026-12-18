@@ -22,6 +22,7 @@ import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
 import { SetPermissionDto } from './dto/set-permission.dto';
 import { UpdateRolePermissionDto } from './dto/update-role-permission.dto';
+import { SearchUsersQueryDto } from './dto/search-users-query.dto';
 import { createApiResponse } from '../../utils/serializer.util';
 import { CurrentUser } from '../../decorators/current-user.decorator';
 import type { IJwtStaffPayload } from '../auth/interfaces/jwt-payload.interface';
@@ -38,6 +39,16 @@ export class UsersController {
   async listUsers(@CurrentUser() caller: IJwtStaffPayload) {
     const users = await this.usersService.listUsers(caller);
     return createApiResponse(users, HttpStatus.OK, 'Users retrieved successfully');
+  }
+
+  // TAFSD-793: the People & Access search box. Guarded and scoped exactly like
+  // the list above, so it can never find someone the list would hide.
+  @Get('search-simple')
+  @CheckPolicies((ability) => ability.can(Action.Read, 'User'))
+  @RequireAction('system.people_access#view')
+  async searchSimple(@Query() query: SearchUsersQueryDto, @CurrentUser() caller: IJwtStaffPayload) {
+    const users = await this.usersService.searchSimple(query, caller);
+    return createApiResponse(users, HttpStatus.OK, 'Search results retrieved successfully');
   }
 
   // Shared with the Employee Directory's own Portal Account tab (already
