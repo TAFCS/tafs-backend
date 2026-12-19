@@ -1286,10 +1286,12 @@ export class ClassSessionReschedulesService {
       },
       select: { student_id: true },
     });
-    const rosterCcs = new Set(roster.map((r) => r.student_id));
     const makeupByCc = new Map(
       makeupSession.attendance_roll_records.map((r) => [r.student_cc, r]),
     );
+    // The makeup's own list: who takes the subject now, plus anyone marked in it
+    // (TAFSD-787).
+    const rosterCcs = new Set([...roster.map((r) => r.student_id), ...makeupByCc.keys()]);
 
     let excusedStudentCount = 0;
     let absentStudentCount = 0;

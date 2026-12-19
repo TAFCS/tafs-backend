@@ -264,41 +264,32 @@ export class RollSessionsService {
     });
   }
 
-  private async getRosterStudents(
-    campusId: number,
-    classId: number,
-    sectionId: number | null,
-    teachingGroupId: number | null,
-  ) {
-    if (teachingGroupId) {
-      const enrollments = await this.prisma.student_subject_enrollments.findMany({
-        where: {
-          teaching_group_id: teachingGroupId,
-          students: { status: ENROLLED, deleted_at: null },
-        },
-        select: {
-          students: {
-            select: {
-              cc: true,
-              full_name: true,
-              gr_number: true,
-              class_id: true,
-              section_id: true,
-            },
-          },
-        },
-        orderBy: { students: { full_name: 'asc' } },
-      });
-      return enrollments.map((e) => e.students);
-    }
-
+  /**
+   * A lesson's list: everyone who takes it now, plus anyone already marked on
+   * it. A student who drops the subject or leaves the school keeps their mark
+   * (TAFSD-787).
+   */
+  private async getRosterStudents(session: {
+    id: number;
+    campus_id: number;
+    class_id: number;
+    section_id: number | null;
+    teaching_group_id: number | null;
+  }) {
+    const takesIt: Prisma.studentsWhereInput = session.teaching_group_id
+      ? { student_subject_enrollments: { some: { teaching_group_id: session.teaching_group_id } } }
+      : {
+          campus_id: session.campus_id,
+          class_id: session.class_id,
+          section_id: session.section_id,
+        };
     return this.prisma.students.findMany({
       where: {
-        campus_id: campusId,
-        class_id: classId,
-        section_id: sectionId,
-        status: ENROLLED,
         deleted_at: null,
+        OR: [
+          { ...takesIt, status: ENROLLED },
+          { attendance_roll_records: { some: { session_id: session.id } } },
+        ],
       },
       select: {
         cc: true,
@@ -326,12 +317,7 @@ export class RollSessionsService {
 
   private async enrichWithRoster(session: any) {
     session = this.withResolvedSubjectTeacher(session);
-    const roster = await this.getRosterStudents(
-      session.campus_id,
-      session.class_id,
-      session.section_id,
-      session.teaching_group_id,
-    );
+    const roster = await this.getRosterStudents(session);
     const markedByCc = new Map(
       (session.attendance_roll_records ?? []).map((r: any) => [r.student_cc, r]),
     );
@@ -590,13 +576,10 @@ export class RollSessionsService {
       });
     }
 
+    const roster =
+      dto.records?.length || dto.submit ? await this.getRosterStudents(session) : [];
+
     if (dto.records?.length) {
-      const roster = await this.getRosterStudents(
-        session.campus_id,
-        session.class_id,
-        session.section_id,
-        session.teaching_group_id,
-      );
       const rosterCcs = new Set(roster.map((s) => s.cc));
 
       for (const mark of dto.records) {
@@ -627,25 +610,18 @@ export class RollSessionsService {
     }
 
     if (dto.submit) {
-      const recordCount = await this.prisma.attendance_roll_records.count({
-        where: { session_id: id },
-      });
-      const rosterCount = session.teaching_group_id
-        ? await this.prisma.student_subject_enrollments.count({
-            where: {
-              teaching_group_id: session.teaching_group_id,
-              students: { status: ENROLLED, deleted_at: null },
-            },
+      // Counted student by student, so the mark of someone who has dropped the
+      // subject can't stand in for one that is missing.
+      const marked = new Set(
+        (
+          await this.prisma.attendance_roll_records.findMany({
+            where: { session_id: id },
+            select: { student_cc: true },
           })
-        : await this.prisma.students.count({
-            where: {
-              campus_id: session.campus_id,
-              class_id: session.class_id,
-              section_id: session.section_id,
-              status: ENROLLED,
-              deleted_at: null,
-            },
-          });
+        ).map((r) => r.student_cc),
+      );
+      const rosterCount = roster.length;
+      const recordCount = roster.filter((s) => marked.has(s.cc)).length;
 
       if (recordCount < rosterCount) {
         throw new BadRequestException(

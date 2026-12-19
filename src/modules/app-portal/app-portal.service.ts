@@ -9,6 +9,7 @@ import { Prisma, RollRecordStatus, AttendanceSource } from '@prisma/client';
 import { CalendarDayResolverService } from '../hr/calendar/calendar-day-resolver.service';
 import { resolveStudentAttendanceStatus, getTodayKeyKarachi } from '../attendance/student-attendance-status.util';
 import { AttendancePolicyResolverService } from '../attendance/attendance-policy-resolver.service';
+import { ClassPeriodsService } from '../timetables/class-periods.service';
 import { TeachingGroupsService } from '../timetables/teaching-groups.service';
 import {
   AlumniLockedException,
@@ -25,6 +26,7 @@ export class AppPortalService {
     private readonly calendarResolver: CalendarDayResolverService,
     private readonly policyResolver: AttendancePolicyResolverService,
     private readonly teachingGroups: TeachingGroupsService,
+    private readonly classPeriods: ClassPeriodsService,
   ) {}
 
   /**
@@ -756,7 +758,11 @@ export class AppPortalService {
 
   /** Attendance history for AS/A2-style roll-call classes: each day's
    * scheduled periods (from the student's teaching-group enrollments)
-   * annotated with that day's actual roll-call status, if taken. */
+   * annotated with that day's actual roll-call status, if taken.
+   *
+   * TAFSD-787: plus every lesson the child was marked in that today's timetable
+   * doesn't place there, because they dropped the subject, left, or the
+   * timetable moved. */
   private async getStudentRollCallHistory(
     studentCc: number,
     student: { campus_id: number | null; class_id: number | null; section_id: number | null },
@@ -777,8 +783,11 @@ export class AppPortalService {
     );
     const sessions = await this.prisma.attendance_roll_sessions.findMany({
       where: {
-        teaching_group_id: { in: groupIds },
         session_date: { gte: dateFrom, lte: dateTo },
+        OR: [
+          { teaching_group_id: { in: groupIds } },
+          { attendance_roll_records: { some: { student_cc: studentCc } } },
+        ],
       },
       include: {
         attendance_roll_records: { where: { student_cc: studentCc } },
@@ -789,14 +798,40 @@ export class AppPortalService {
         // fall back to the live lookup same as a day with no session yet.
         subjects: { select: { id: true, name: true, code: true } },
         employee_profiles: { select: { id: true, full_name: true } },
+        teaching_groups: {
+          select: {
+            subjects: { select: { id: true, name: true, code: true } },
+            employee_profiles: { select: { id: true, full_name: true } },
+          },
+        },
       },
     });
-    const sessionByKey = new Map(
-      sessions.map((s) => [
-        `${s.session_date.toISOString().slice(0, 10)}|${s.teaching_group_id}|${s.period}`,
-        s,
-      ]),
+    type Session = (typeof sessions)[number];
+    const dateOf = (s: Session) => s.session_date.toISOString().slice(0, 10);
+    const isMarked = (s: Session) => s.attendance_roll_records.length > 0;
+    const sessionByKey = new Map<string, Session>();
+    for (const s of sessions) {
+      const key = `${dateOf(s)}|${s.teaching_group_id}|${s.period}`;
+      const held = sessionByKey.get(key);
+      // A group can meet twice in one period: keep the one the child was marked in.
+      if (!held || !isMarked(held) || isMarked(s)) sessionByKey.set(key, s);
+    }
+    const markedByDate = new Map<string, Session[]>();
+    for (const s of sessions.filter(isMarked)) {
+      markedByDate.set(dateOf(s), [...(markedByDate.get(dateOf(s)) ?? []), s]);
+    }
+    const bells = await this.classPeriods.resolveMany(
+      sessions
+        .filter(isMarked)
+        .map((s) => ({ campus_id: s.campus_id, class_id: s.class_id, block_number: s.period })),
     );
+    const outcomeOf = (s: Session | undefined) => ({
+      status:
+        s?.status === 'SKIPPED'
+          ? 'SKIPPED'
+          : (s?.attendance_roll_records[0]?.status ?? 'NOT_MARKED'),
+      skip_reason: s?.status === 'SKIPPED' ? s.skip_reason : null,
+    });
 
     const calendarMap =
       student.campus_id != null
@@ -821,10 +856,10 @@ export class AppPortalService {
       const { holiday_type, holiday_description } = this.calendarResolver.toHolidayDisplay(resolved);
 
       const daySlots = resolved.isWorkingDay ? slotsByDay.get(d.getUTCDay()) ?? [] : [];
-      const periods = daySlots.map((slot) => {
+      const placed = new Set<number>();
+      const scheduled = daySlots.map((slot) => {
         const session = sessionByKey.get(`${key}|${slot.teaching_group_id}|${slot.block_number}`);
-        const record = session?.attendance_roll_records?.[0];
-        const status = session?.status === 'SKIPPED' ? 'SKIPPED' : record?.status ?? 'NOT_MARKED';
+        if (session) placed.add(session.id);
         return {
           block_number: slot.block_number,
           start_time: slot.start_time,
@@ -833,18 +868,35 @@ export class AppPortalService {
           subject: session?.subjects ?? slot.subject,
           teacher: session?.employee_profiles ?? slot.teacher,
           room: slot.room,
-          status,
-          skip_reason: session?.status === 'SKIPPED' ? session.skip_reason : null,
+          ...outcomeOf(session),
         };
       });
+      const unplaced = (resolved.isWorkingDay ? markedByDate.get(key) ?? [] : [])
+        .filter((s) => !placed.has(s.id))
+        .map((s) => {
+          const bell = bells.get(`${s.campus_id}:${s.class_id}:${s.period}`);
+          return {
+            block_number: s.period,
+            start_time: bell?.start_time ?? null,
+            end_time: bell?.end_time ?? null,
+            label: bell?.label ?? null,
+            subject: s.subjects ?? s.teaching_groups?.subjects ?? null,
+            teacher: s.employee_profiles ?? s.teaching_groups?.employee_profiles ?? null,
+            room: null,
+            ...outcomeOf(s),
+          };
+        });
+      const periods = [...scheduled, ...unplaced].sort((a, b) => a.block_number - b.block_number);
 
       // Day-level rollup so the existing calendar month-grid (built around
-      // one status per day) keeps working unchanged.
+      // one status per day) keeps working unchanged. Present in one lesson is
+      // a day at school, even when another has no mark: the parent app draws
+      // EXCUSED as a holiday.
       let status: string | null = null;
       if (resolved.isWorkingDay && periods.length > 0) {
         if (periods.some((p) => p.status === 'ABSENT')) status = 'ABSENT';
         else if (periods.some((p) => p.status === 'LATE')) status = 'LATE';
-        else if (periods.every((p) => p.status === 'PRESENT')) status = 'PRESENT';
+        else if (periods.some((p) => p.status === 'PRESENT')) status = 'PRESENT';
         else if (periods.every((p) => p.status === 'NOT_MARKED')) status = null;
         else status = 'EXCUSED';
       }

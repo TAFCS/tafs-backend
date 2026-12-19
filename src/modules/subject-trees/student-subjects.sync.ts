@@ -197,7 +197,8 @@ export async function openChoicesForGroup(
 /**
  * After students leave a group (or it is deactivated): end their choice for its
  * subject, except for students another active group of the same class, subject
- * and year still holds.
+ * and year still holds. `sharedList` drops that exception: in AS/A2 those groups
+ * are one list, so leaving one leaves the subject (TAFSD-787).
  */
 export async function endChoicesForGroup(
   db: Db,
@@ -206,6 +207,7 @@ export async function endChoicesForGroup(
   academicYear: string,
   today: Date,
   by: string,
+  { sharedList = false }: { sharedList?: boolean } = {},
 ) {
   const key = {
     class_id: group.class_id,
@@ -215,19 +217,21 @@ export async function endChoicesForGroup(
   const nodeId = (await subjectNodesFor(db, [key])).get(keyOf(key)) ?? null;
   if (nodeId == null || !studentIds.length)
     return { node_id: nodeId, ended: 0, kept: 0 };
-  const held = await db.student_subject_enrollments.findMany({
-    where: {
-      student_id: { in: [...studentIds] },
-      academic_year: academicYear,
-      teaching_group_id: { not: group.id },
-      teaching_groups: {
-        is_active: true,
-        class_id: group.class_id,
-        subject_id: group.subject_id,
-      },
-    },
-    select: { student_id: true },
-  });
+  const held = sharedList
+    ? []
+    : await db.student_subject_enrollments.findMany({
+        where: {
+          student_id: { in: [...studentIds] },
+          academic_year: academicYear,
+          teaching_group_id: { not: group.id },
+          teaching_groups: {
+            is_active: true,
+            class_id: group.class_id,
+            subject_id: group.subject_id,
+          },
+        },
+        select: { student_id: true },
+      });
   const keep = new Set(held.map((h) => h.student_id));
   const leaving = studentIds.filter((s) => !keep.has(s));
   const ended = await endChoices(

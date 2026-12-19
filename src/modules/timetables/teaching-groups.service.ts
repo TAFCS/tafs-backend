@@ -13,6 +13,7 @@ import { ScopeService } from '../../common/scope/scope.service';
 import { auditActorLabel } from '../../common/utils/audit-actor.util';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { pktToday } from '../../common/utils/pkt-time.util';
+import { isALevelClass } from '../../common/utils/school-heading.util';
 import { endChoicesForGroup, openChoicesForGroup } from '../subject-trees/student-subjects.sync';
 import { BulkEnrollDto, CreateTeachingGroupDto, UpdateTeachingGroupDto } from './dto/teaching-groups.dto';
 import { ClassPeriodsService } from './class-periods.service';
@@ -264,40 +265,80 @@ export class TeachingGroupsService {
     return this.getRoster(id, user);
   }
 
+  /**
+   * The active groups whose list a student leaves when they leave `group`. In
+   * AS/A2 a subject's groups (theory, practical) are one list, so it is all of
+   * them. Elsewhere two groups of a subject hold different students (SR-I
+   * Islamiyat by section), so it is this one alone (TAFSD-787).
+   */
+  private async groupsSharingList(
+    tx: Prisma.TransactionClient,
+    group: { id: number; campus_id: number; class_id: number; subject_id: number; academic_year: string; is_active: boolean },
+  ): Promise<{ ids: number[]; sharedList: boolean }> {
+    const cls = await tx.classes.findUnique({
+      where: { id: group.class_id },
+      select: { academic_system: true },
+    });
+    if (!group.is_active || !isALevelClass(group.class_id, null, null, cls?.academic_system)) {
+      return { ids: [group.id], sharedList: false };
+    }
+    const groups = await tx.teaching_groups.findMany({
+      where: {
+        campus_id: group.campus_id,
+        class_id: group.class_id,
+        subject_id: group.subject_id,
+        academic_year: group.academic_year,
+        is_active: true,
+      },
+      select: { id: true },
+    });
+    return { ids: groups.map((g) => g.id), sharedList: true };
+  }
+
   async removeEnrollment(id: number, studentId: number, user: IJwtStaffPayload) {
     const group = await this.assertGroupAccess(id, user);
     const by = auditActorLabel(user);
 
     // TAFSD-778: leaving the group ends the subject choice, unless another
     // active group of the same subject still holds the student.
-    const ended = await this.prisma.$transaction(async (tx) => {
+    const { ended, left } = await this.prisma.$transaction(async (tx) => {
+      const { ids, sharedList } = await this.groupsSharingList(tx, group);
       const rows = await tx.student_subject_enrollments.findMany({
-        where: { teaching_group_id: id, student_id: studentId },
-        select: { academic_year: true },
+        where: { teaching_group_id: { in: ids }, student_id: studentId },
+        select: { teaching_group_id: true, academic_year: true },
       });
-      if (rows.length === 0) {
+      if (!rows.some((r) => r.teaching_group_id === id)) {
         throw new NotFoundException('Enrollment not found');
       }
       await tx.student_subject_enrollments.deleteMany({
-        where: { teaching_group_id: id, student_id: studentId },
+        where: { teaching_group_id: { in: ids }, student_id: studentId },
       });
-      if (!group.is_active) return 0;
+      const left = [...new Set(rows.map((r) => r.teaching_group_id))];
+      if (!group.is_active) return { ended: 0, left };
       let n = 0;
       for (const year of new Set(rows.map((r) => r.academic_year))) {
-        n += (await endChoicesForGroup(tx, group, [studentId], year, pktToday(), by)).ended;
+        n += (
+          await endChoicesForGroup(tx, group, [studentId], year, pktToday(), by, { sharedList })
+        ).ended;
       }
-      return n;
+      return { ended: n, left };
     }, SYNC_TX);
 
-    void this.auditLogs.log({
-      entity_type: 'TEACHING_GROUP',
-      entity_id: String(id),
-      action: 'UNENROLLED',
-      changed_by: by,
-      note: `Removed student #${studentId} from teaching group #${id}.${ended ? ' Their subject choice ended today.' : ''}`,
-    });
+    const others = left.filter((g) => g !== id);
+    for (const groupId of left) {
+      void this.auditLogs.log({
+        entity_type: 'TEACHING_GROUP',
+        entity_id: String(groupId),
+        action: 'UNENROLLED',
+        changed_by: by,
+        note:
+          groupId === id
+            ? `Removed student #${studentId} from teaching group #${id}.${others.length ? ` Also left #${others.join(', #')}: one list for the subject.` : ''}${ended ? ' Their subject choice ended today.' : ''}`
+            : `Removed student #${studentId} from teaching group #${groupId}, together with #${id}: one list for the subject.`,
+      });
+    }
 
-    return { removed: true, choice_ended: ended > 0 };
+    return { removed: true, choice_ended: ended > 0, also_left: others };
   }
 
   /**
