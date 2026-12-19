@@ -183,6 +183,8 @@ model campuses {
   sub_campuses                       sub_campuses[]
   subject_node_campus_exclusions     subject_node_campus_exclusions[]
   exam_run_slots                     exam_run_slots[]
+  admission_applications             admission_applications[]
+  admission_test_campus_rule         admission_test_campus_rules?
 }
 
 model class_fee_schedule {
@@ -232,6 +234,9 @@ model classes {
   ec_class_fee_schedule              ec_class_fee_schedule[]
   ec_vouchers                        ec_vouchers[]
   subject_trees                      subject_trees[]
+  admission_applications             admission_applications[]             @relation("AdmissionAppliedClass")
+  admission_offers                   admission_applications[]             @relation("AdmissionOfferedClass")
+  admission_test_setups              admission_test_setups[]
 }
 
 model segments {
@@ -496,6 +501,8 @@ model subjects {
   timetable_slots                 timetable_slots[]
   subject_tree_nodes              subject_tree_nodes[]
   employee_class_section_subjects employee_class_section_subjects[]
+  admission_test_setup_subjects   admission_test_setup_subjects[]
+  admission_application_marks     admission_application_marks[]
 
   @@unique([name])
 }
@@ -1197,6 +1204,7 @@ model students {
   ec_vouchers             ec_vouchers[]
   ec_deposits             ec_deposits[]
   student_subject_choices student_subject_choices[]
+  admission_application   admission_applications?
 
   @@index([campus_id], map: "idx_students_campus_id")
   @@index([class_id], map: "idx_students_class_id")
@@ -4689,4 +4697,145 @@ model voucher_run_students {
   @@index([student_id, status], map: "idx_voucher_run_students_student_status")
   @@index([cleared_by_deposit_id], map: "idx_voucher_run_students_deposit")
   @@index([late_job_id], map: "idx_voucher_run_students_late_job")
+}
+
+/// TAFSD-749 (admission tests, TAFSD-733): where an admission application stands.
+/// Moves only by a person's action; nothing runs on a timer.
+enum AdmissionApplicationStatus {
+  BOOKED
+  ABSENT
+  PASSED
+  FAILED
+  REGISTERED
+  CLOSED
+}
+
+/// TAFSD-749: how a class's admission test is decided: marks per subject, or Pass/Fail only.
+enum AdmissionTestResultMode {
+  MARKS
+  PASS_FAIL
+}
+
+/// TAFSD-749: one child booked for an admission test. Not a student: there is no CC
+/// and no students row until Form #1 is submitted (TAFSD-753 sets student_cc).
+/// app_no is AT-<session short>-<0001>, running per session (allocated in TAFSD-750).
+model admission_applications {
+  id                      Int                           @id @default(autoincrement())
+  app_no                  String                        @unique @db.VarChar(20)
+  /// The academic year the child joins, e.g. 2027-2028.
+  session                 String                        @db.VarChar(10)
+  campus_id               Int
+  class_id                Int
+  /// The class offered after the test; defaults to class_id when the result is recorded.
+  offered_class_id        Int?
+  discipline              String?                       @db.VarChar(50)
+  full_name               String                        @db.VarChar(150)
+  dob                     DateTime?                     @db.Date
+  gender                  String?                       @db.VarChar(10)
+  parent_name             String?                       @db.VarChar(150)
+  parent_phone            String?                       @db.VarChar(30)
+  is_overseas             Boolean                       @default(false)
+  photo_url               String?
+  status                  AdmissionApplicationStatus    @default(BOOKED)
+  test_date               DateTime?                     @db.Date
+  /// HH:mm, 24-hour.
+  test_time               String?                       @db.VarChar(5)
+  venue                   String?
+  /// Subjects, max marks, syllabus, time, venue and instructions as booked, so a reprinted slip never changes.
+  setup_snapshot          Json?
+  result_note             String?
+  offer_issued_at         DateTime?                     @db.Timestamp(6)
+  student_cc              Int?                          @unique
+  /// A retake points at the earlier application (duplicate warning, TAFSD-750).
+  previous_application_id Int?
+  created_by              String?                       @db.VarChar(100)
+  updated_by              String?                       @db.VarChar(100)
+  created_at              DateTime                      @default(now()) @db.Timestamp(6)
+  updated_at              DateTime                      @updatedAt @db.Timestamp(6)
+  campuses                campuses                      @relation(fields: [campus_id], references: [id], onDelete: Restrict)
+  classes                 classes                       @relation("AdmissionAppliedClass", fields: [class_id], references: [id], onDelete: Restrict)
+  offered_class           classes?                      @relation("AdmissionOfferedClass", fields: [offered_class_id], references: [id], onDelete: Restrict)
+  student                 students?                     @relation(fields: [student_cc], references: [cc], onDelete: SetNull)
+  previous_application    admission_applications?       @relation("AdmissionRetake", fields: [previous_application_id], references: [id], onDelete: SetNull)
+  retakes                 admission_applications[]      @relation("AdmissionRetake")
+  marks                   admission_application_marks[]
+
+  @@index([campus_id, test_date])
+  @@index([class_id])
+  @@index([status])
+  @@index([session])
+  @@index([parent_phone])
+  @@index([previous_application_id])
+}
+
+/// TAFSD-749: marks one applicant got in one subject. max_marks is copied from the setup at booking.
+model admission_application_marks {
+  id             Int                    @id @default(autoincrement())
+  application_id Int
+  subject_id     Int
+  max_marks      Decimal                @db.Decimal(7, 2)
+  marks          Decimal?               @db.Decimal(7, 2)
+  application    admission_applications @relation(fields: [application_id], references: [id], onDelete: Cascade)
+  subjects       subjects               @relation(fields: [subject_id], references: [id], onDelete: Restrict)
+
+  @@unique([application_id, subject_id])
+  @@index([subject_id])
+}
+
+/// TAFSD-749: a class's admission test. The row with discipline null is the class's own
+/// setup and holds its discipline list; a row per discipline overrides the subjects and
+/// syllabus for that discipline. One null-discipline row per class is enforced by the
+/// partial unique index admission_test_setups_class_base_key (migration only).
+model admission_test_setups {
+  id          Int                             @id @default(autoincrement())
+  class_id    Int
+  discipline  String?                         @db.VarChar(50)
+  result_mode AdmissionTestResultMode         @default(MARKS)
+  /// Percent of the total marks needed to pass. Only a suggestion; a person decides.
+  pass_mark   Decimal?                        @db.Decimal(5, 2)
+  /// The class's disciplines (on the null-discipline row).
+  disciplines String[]                        @default([])
+  created_by  String?                         @db.VarChar(100)
+  updated_by  String?                         @db.VarChar(100)
+  created_at  DateTime                        @default(now()) @db.Timestamp(6)
+  updated_at  DateTime                        @updatedAt @db.Timestamp(6)
+  classes     classes                         @relation(fields: [class_id], references: [id], onDelete: Cascade)
+  subjects    admission_test_setup_subjects[]
+
+  @@unique([class_id, discipline])
+}
+
+/// TAFSD-749: one subject of a class's admission test.
+model admission_test_setup_subjects {
+  id            Int                   @id @default(autoincrement())
+  setup_id      Int
+  subject_id    Int
+  max_marks     Decimal               @db.Decimal(7, 2)
+  /// Typed by academic staff; printed on the test slip's syllabus page.
+  syllabus_text String?
+  sort          Int                   @default(0)
+  setup         admission_test_setups @relation(fields: [setup_id], references: [id], onDelete: Cascade)
+  subjects      subjects              @relation(fields: [subject_id], references: [id], onDelete: Restrict)
+
+  @@unique([setup_id, subject_id])
+  @@index([subject_id])
+}
+
+/// TAFSD-749: a campus's test-date rules. No row: the defaults (3 days, 09:00, the campus
+/// address, no cap). venue null means the campus address.
+model admission_test_campus_rules {
+  id                Int      @id @default(autoincrement())
+  campus_id         Int      @unique
+  min_gap_days      Int      @default(3)
+  /// HH:mm, 24-hour.
+  test_time         String   @default("09:00") @db.VarChar(5)
+  venue             String?
+  /// Null: no cap on bookings per Saturday.
+  max_per_saturday  Int?
+  instructions_text String?
+  created_by        String?  @db.VarChar(100)
+  updated_by        String?  @db.VarChar(100)
+  created_at        DateTime @default(now()) @db.Timestamp(6)
+  updated_at        DateTime @updatedAt @db.Timestamp(6)
+  campuses          campuses @relation(fields: [campus_id], references: [id], onDelete: Cascade)
 }

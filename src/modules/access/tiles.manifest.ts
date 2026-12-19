@@ -819,6 +819,20 @@ const EXAM_DOCUMENTS_ACTIONS: TileAction[] = [
   { id: 'unissue', label: 'Un-issue documents', description: 'Takes back issued admit cards and statements of entry, so those students show as not issued and the schedule can be emptied and deleted. Released ones leave the parent app without a notification. Recorded in the activity log', implies: ['view'] },
 ];
 
+// TAFSD-733/749: Admission Tests. A child is booked for a Saturday test before
+// Form #1; the application is not a student (no CC). Default-deny like every web
+// tile, granted per person; no legacy capability bridges into it. Campus scope
+// applies to every application and campus rule.
+// MAINTENANCE: adding a route/feature to this tile? Give it its own action above and @RequireAction it on the route -- new surfaces are not covered automatically. See the `actions` field doc on TileManifestEntry.
+const ADMISSION_TESTS_ACTIONS: TileAction[] = [
+  { id: 'view', label: 'Open Admission Tests', description: 'See applications, test days and each class\'s test setup', default: true },
+  { id: 'book', label: 'Book a test', description: 'Book a child for a Saturday test, take the photo, print the slip and send it on WhatsApp', implies: ['view'] },
+  { id: 'record_results', label: 'Record test results', description: 'Mark present or absent, enter marks, click Pass or Fail and set the offered class', implies: ['view'] },
+  { id: 'issue_offer', label: 'Print offer letters', description: 'Print the offer letter for a passed applicant and send it on WhatsApp', implies: ['view'] },
+  { id: 'manage_settings', label: 'Edit test settings', description: 'Each class\'s subjects, max marks, syllabus, result mode, pass mark and disciplines; each campus\'s test-day rules. Recorded in the activity log', implies: ['view'] },
+  { id: 'override', label: 'Change a recorded result', description: 'Change a locked result, close or reopen an application. Recorded in the activity log', implies: ['view'] },
+];
+
 // Transfers had NO guard of any kind: TransferController carried no
 // @UseGuards, so every route -- including the one that rewrites a student's
 // class, campus and GR number -- was reachable without a login. It is now
@@ -1256,6 +1270,7 @@ export const TILES_MANIFEST: TileManifestEntry[] = [
   { id: 'student.transfers', module: 'student', label: 'Transfers', description: 'Inter-school movements', href: '/transfers', capabilities: ['academic.transfers.view'], actions: TRANSFERS_ACTIONS, legacyFullAccessCapabilities: ['academic.transfers.execute'] },
   { id: 'student.academic_actions', module: 'student', label: 'Academic Actions', description: 'Bulk promotions and actions', href: '/bulk-promote', capabilities: ['academic.bulk_promote.execute'], actions: ACADEMIC_ACTIONS_ACTIONS, legacyFullAccessCapabilities: ['academic.bulk_promote.execute'] },
   { id: 'student.section_allocation', module: 'student', label: 'Section Allocation Rules', description: 'Capacity and gender limits per campus/class/section', href: '/campuses/allocation-rules', capabilities: ['academic.campuses.view'], actions: SECTION_ALLOCATION_ACTIONS, legacyFullAccessCapabilities: ['academic.campuses.edit'] },
+  { id: 'student.admission_tests', module: 'student', label: 'Admission Tests', description: 'Book Saturday admission tests, record results and set each class\'s test', href: '/admission-tests', capabilities: ['students.admission_tests.view'], actions: ADMISSION_TESTS_ACTIONS },
   { id: 'student.exam_documents', module: 'student', label: 'Exam Documents', description: 'Exam schedules, admit cards and statements of entry for students with dues cleared', href: '/exam-documents', capabilities: ['students.exam_documents.view'], actions: EXAM_DOCUMENTS_ACTIONS },
   { id: 'student.house_balancer', module: 'student', label: 'House Balancer', description: 'Random evenly balanced house redistribution', href: '/house-balancer', capabilities: ['academic.campuses.view'], actions: HOUSE_BALANCER_ACTIONS, legacyFullAccessCapabilities: ['academic.campuses.edit'] },
 

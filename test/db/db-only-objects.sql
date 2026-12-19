@@ -169,3 +169,17 @@ DROP INDEX "teaching_groups_scope_key";
 CREATE UNIQUE INDEX "teaching_groups_scope_key"
   ON "teaching_groups"("campus_id", "class_id", "subject_id", "employee_id", "academic_year", "paper_node_id")
   NULLS NOT DISTINCT;
+
+-- ── 20261219120000_tafsd749_admission_tests ────────────────────────────────
+-- One class-wide setup (discipline null) per class; @@unique([class_id, discipline]) lets NULLs repeat.
+CREATE UNIQUE INDEX "admission_test_setups_class_base_key" ON "admission_test_setups"("class_id") WHERE "discipline" IS NULL;
+ALTER TABLE "admission_test_setups" ADD CONSTRAINT "admission_test_setups_pass_mark_chk"
+  CHECK ("pass_mark" IS NULL OR ("pass_mark" >= 0 AND "pass_mark" <= 100));
+ALTER TABLE "admission_test_setup_subjects" ADD CONSTRAINT "admission_test_setup_subjects_max_marks_chk" CHECK ("max_marks" > 0);
+ALTER TABLE "admission_test_campus_rules" ADD CONSTRAINT "admission_test_campus_rules_chk"
+  CHECK ("min_gap_days" >= 0 AND ("max_per_saturday" IS NULL OR "max_per_saturday" > 0)
+         AND "test_time" ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$');
+ALTER TABLE "admission_application_marks" ADD CONSTRAINT "admission_application_marks_chk"
+  CHECK ("max_marks" > 0 AND ("marks" IS NULL OR ("marks" >= 0 AND "marks" <= "max_marks")));
+ALTER TABLE "admission_applications" ADD CONSTRAINT "admission_applications_test_time_chk"
+  CHECK ("test_time" IS NULL OR "test_time" ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$');
