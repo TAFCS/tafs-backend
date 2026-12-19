@@ -332,7 +332,7 @@ describe('class test setup', () => {
 
     const listed = await as(VIEWER).get('/admission-tests/settings/classes');
     expect(
-      classRows(listed).find((c) => c.class_id === CLASS_AUG).setup
+      classRows(listed).find((c) => c.class_id === CLASS_AUG)!.setup!
         .own_discipline_setups,
     ).toEqual(['Computer']);
 
